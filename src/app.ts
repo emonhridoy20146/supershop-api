@@ -24,6 +24,7 @@ import { regionsRouter } from "./modules/org/regions.routes";
 import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
 import { supplierProductsRouter, suppliersRouter } from "./modules/suppliers/suppliers.routes";
+import { savedViewsRouter } from "./modules/saved-views/saved-views.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -77,6 +78,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/locations", locationsRouter);
   app.use("/api/v1/stock", stockRouter);
   app.use("/api/v1/stock-relocations", stockRelocationsRouter);
+  app.use("/api/v1/saved-views", savedViewsRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
   app.use("/api/v1/suppliers", suppliersRouter);

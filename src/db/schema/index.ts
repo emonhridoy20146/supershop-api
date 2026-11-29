@@ -6,5 +6,6 @@ export * from "./files";
 export * from "./inventory";
 export * from "./org";
 export * from "./purchasing";
+export * from "./saved-views";
 export * from "./suppliers";
 export * from "./users";
