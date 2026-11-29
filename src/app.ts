@@ -28,6 +28,7 @@ import { repacksRouter } from "./modules/inventory/repacks.routes";
 import { stockCountsRouter } from "./modules/inventory/stock-counts.routes";
 import { transfersRouter } from "./modules/inventory/transfers.routes";
 import { healthRouter } from "./modules/health/health.routes";
+import { exportsRouter, importsRouter } from "./modules/imports/imports.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
 import { businessRouter } from "./modules/org/business.routes";
 import { numberSeriesRouter } from "./modules/org/number-series.routes";
@@ -101,6 +102,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/stock-counts", stockCountsRouter);
   app.use("/api/v1/repacks", repacksRouter);
   app.use("/api/v1/saved-views", savedViewsRouter);
+  app.use("/api/v1/imports", importsRouter);
+  app.use("/api/v1/exports", exportsRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
   app.use("/api/v1/categories", categoriesRouter);

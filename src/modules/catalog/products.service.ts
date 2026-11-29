@@ -288,38 +288,69 @@ export async function create(
   const flagged = variantInputs.findIndex((variant) => variant.isDefault);
 
   try {
-    await db.transaction(async (tx) => {
-      await useActiveCategory(tx, body.categoryId, "categoryId");
-      if (body.brandId) await useActiveBrand(tx, body.brandId, "brandId");
-      const unit = await useActiveUnit(tx, body.baseUnitId, "baseUnitId");
-      assertSaleTypeFitsUnit(body.saleType, unit);
-      const now = new Date();
-      const row = await productsRepository.insertProduct(tx, {
+    await db.transaction((tx) =>
+      insertProductTree(tx, context, {
         ...fields,
         slug,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: context.actor.id,
-        updatedBy: context.actor.id,
-      });
-      const tree = await insertVariantTree(tx, context, row, variantInputs, {
-        pathOf: (index) => `variants.${index}.`,
-        firstSortOrder: 0,
+        variants: variantInputs,
         // Exactly one default SKU: the one flagged, else the first.
         defaultIndex: flagged >= 0 ? flagged : 0,
-      });
-      await audit.record(tx, context, {
-        action: "product.created",
-        entityType: "product",
-        entityId: row.id,
-        branchId: null,
-        after: { ...snapshot(row), variants: treeSnapshot(tree) },
-      });
-    });
+      }),
+    );
   } catch (error) {
     mapUniqueViolation(error);
   }
   return { product: await get(context, body.id), created: true };
+}
+
+/**
+ * Writes a new product with its SKUs, barcodes and packs inside the caller's transaction, with
+ * its audit row: product creation and imports (CAT-11). Category, brand and unit are checked
+ * (and share-locked) here; SKU and barcode clashes surface as unique violations.
+ */
+export async function insertProductTree(
+  tx: Tx,
+  context: AuthedContext,
+  input: Omit<CreateProductInput, "slug" | "variants"> & {
+    readonly slug: string;
+    readonly variants: readonly VariantInput[];
+    readonly defaultIndex: number;
+  },
+): Promise<ProductRow> {
+  const { variants: variantInputs, defaultIndex, ...fields } = input;
+  await useActiveCategory(tx, fields.categoryId, "categoryId");
+  if (fields.brandId) await useActiveBrand(tx, fields.brandId, "brandId");
+  const unit = await useActiveUnit(tx, fields.baseUnitId, "baseUnitId");
+  assertSaleTypeFitsUnit(fields.saleType, unit);
+  const now = new Date();
+  const row = await productsRepository.insertProduct(tx, {
+    ...fields,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: context.actor.id,
+    updatedBy: context.actor.id,
+  });
+  const tree = await insertVariantTree(tx, context, row, variantInputs, {
+    pathOf: (index) => `variants.${index}.`,
+    firstSortOrder: 0,
+    defaultIndex,
+  });
+  await audit.record(tx, context, {
+    action: "product.created",
+    entityType: "product",
+    entityId: row.id,
+    branchId: null,
+    after: { ...snapshot(row), variants: treeSnapshot(tree) },
+  });
+  return row;
+}
+
+/** What the audit log keeps of a product (imports reuse it for their update rows). */
+export const productSnapshot = snapshot;
+
+/** Whether a sale type fits a unit (CAT-04); imports check rows with it before writing. */
+export function saleTypeFitsUnit(saleType: SaleType, unit: UnitRow): boolean {
+  return (saleType === "piece") !== unit.allowsFraction;
 }
 
 export async function update(

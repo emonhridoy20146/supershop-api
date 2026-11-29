@@ -17,6 +17,65 @@ export async function lockProduct(tx: Tx, id: string): Promise<ProductRow | unde
   return row;
 }
 
+export function findProducts(database: DbOrTx, ids: readonly string[]): Promise<ProductRow[]> {
+  if (ids.length === 0) return Promise.resolve([]);
+  return database
+    .select()
+    .from(products)
+    .where(inArray(products.id, [...new Set(ids)]));
+}
+
+/** Every product, or those of some categories, by name (exports). */
+export function allProducts(
+  database: DbOrTx,
+  categoryIds: readonly string[] | null,
+): Promise<ProductRow[]> {
+  return database
+    .select()
+    .from(products)
+    .where(
+      categoryIds === null
+        ? undefined
+        : categoryIds.length === 0
+          ? sql`false`
+          : inArray(products.categoryId, [...categoryIds]),
+    )
+    .orderBy(asc(products.name), asc(products.id));
+}
+
+/** Locks products in id order (imports change many at once). */
+export async function lockProducts(tx: Tx, ids: readonly string[]): Promise<ProductRow[]> {
+  if (ids.length === 0) return [];
+  return tx
+    .select()
+    .from(products)
+    .where(inArray(products.id, [...new Set(ids)]))
+    .orderBy(asc(products.id))
+    .for("update");
+}
+
+/** Products with one of these names (any letter case) in the given category. */
+export function productsNamed(
+  database: DbOrTx,
+  pairs: readonly { readonly name: string; readonly categoryId: string }[],
+): Promise<ProductRow[]> {
+  if (pairs.length === 0) return Promise.resolve([]);
+  return database
+    .select()
+    .from(products)
+    .where(
+      or(
+        ...pairs.map((pair) =>
+          and(
+            eq(products.categoryId, pair.categoryId),
+            sql`lower(${products.name}) = ${pair.name.toLowerCase()}`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(products.id));
+}
+
 export async function isSlugTaken(
   database: DbOrTx,
   slug: string,

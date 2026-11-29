@@ -21,6 +21,10 @@ export async function findUnitShared(tx: Tx, id: string): Promise<UnitRow | unde
   return row;
 }
 
+export function allUnits(database: DbOrTx): Promise<UnitRow[]> {
+  return database.select().from(units).orderBy(asc(units.code));
+}
+
 export async function isCodeTaken(database: DbOrTx, code: string): Promise<boolean> {
   const [row] = await database.select({ id: units.id }).from(units).where(eq(units.code, code));
   return row !== undefined;

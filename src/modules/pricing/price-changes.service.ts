@@ -267,6 +267,34 @@ export async function create(
 }
 
 /**
+ * Price changes applied now inside the caller's transaction (imports, CAT-11): the same history,
+ * MRP guard and audit rows as `create()`. SKUs are locked in id order. Returns how many were
+ * written (a repeated id writes nothing).
+ */
+export async function applyNowInTransaction(
+  tx: Tx,
+  context: AuthedContext,
+  changes: readonly PriceChangeLine[],
+  options: { readonly reason: string | null; readonly now?: Date },
+): Promise<number> {
+  const now = options.now ?? new Date();
+  const ordered = changes
+    .map((line, index) => ({ line, index }))
+    .sort((a, b) => a.line.variantId.localeCompare(b.line.variantId) || a.index - b.index);
+  let count = 0;
+  for (const { line, index } of ordered) {
+    const wrote = await writeChange(tx, context, line, {
+      effectiveAt: null,
+      reason: options.reason,
+      now,
+      path: `changes.${index}.`,
+    });
+    if (wrote) count += 1;
+  }
+  return count;
+}
+
+/**
  * Many prices at once (bulk edit grid, price lists): all of them or none, in one transaction.
  * Each line keeps its own id, so repeating the request writes nothing twice.
  */

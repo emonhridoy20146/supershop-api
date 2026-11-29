@@ -3,9 +3,11 @@ import {
   CONFLICT_REASONS,
   isExpired,
   lineAmount,
+  MILLI,
   milliQty,
   paisa,
   type BatchDto,
+  type ImportRowError,
   type LocationRefDto,
   type OpeningStockDto,
   type OpeningStockLine,
@@ -16,12 +18,13 @@ import {
   type StockMovementDto,
   type VariantStockDto,
 } from "@supershop/shared";
-import { db } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
-import { findLocation } from "./locations.repository";
+import { variantsForStock } from "../catalog/catalog-import.service";
+import { findLocation, listLocations } from "./locations.repository";
 import { resolveLocation, toLocationRef } from "./locations.service";
 import {
   branchRef,
@@ -241,54 +244,185 @@ export async function postOpeningStock(
   if (existing) return { opening: existing, created: false };
 
   const businessDate = body.businessDate ?? businessDateOf(new Date());
-  const ref = { refType: OPENING_REF, refId: body.id, businessDate };
-  await db.transaction(async (tx) => {
-    await ledger.lockVariants(
-      tx,
-      branchId,
-      body.lines.map((line) => line.variantId),
-    );
-    const locationIds = new Map<string | null, string>();
-    let totalValue = 0;
-    for (const line of body.lines) {
-      let locationId = locationIds.get(line.locationId);
-      if (!locationId) {
-        locationId = (await resolveLocation(tx, branchId, line.locationId)).id;
-        locationIds.set(line.locationId, locationId);
-      }
-      const hasBatchData =
-        line.batchNo !== null || line.expiryDate !== null || line.mrpPaisa !== null;
-      const received = await ledger.receive(tx, context, {
-        branchId,
-        locationId,
-        variantId: line.variantId,
-        type: "opening",
-        qtyMilli: line.qtyMilli,
-        valuePaisa: lineAmount(paisa(line.unitCostPaisa), milliQty(line.qtyMilli)),
-        newBatch: hasBatchData
-          ? {
-              batchNo: line.batchNo,
-              expiryDate: line.expiryDate,
-              manufactureDate: null,
-              mrpPaisa: line.mrpPaisa,
-            }
-          : null,
-        setLastCost: true,
-        ref,
-      });
-      totalValue += received.valuePaisa;
-    }
-    await audit.record(tx, context, {
-      action: "stock.opening_posted",
-      entityType: "stock",
-      entityId: body.id,
-      branchId,
-      after: { businessDate, lines: body.lines.length, valuePaisa: totalValue },
-    });
-  });
+  await db.transaction((tx) =>
+    writeOpeningStock(tx, context, { id: body.id, branchId, businessDate, lines: body.lines }),
+  );
   const opening = await openingResult(context, body.id);
   if (!opening) throw new Error("opening stock was posted but cannot be read back");
   return { opening, created: true };
+}
+
+/**
+ * Posts opening stock as movements under one document id inside the caller's transaction, with
+ * its audit row (`postOpeningStock`, and opening-stock imports with the import's id — INV-10).
+ * Returns the value brought in.
+ */
+export async function writeOpeningStock(
+  tx: Tx,
+  context: AuthedContext,
+  input: {
+    readonly id: string;
+    readonly branchId: string;
+    readonly businessDate: string;
+    readonly lines: readonly OpeningStockLine[];
+    readonly reason?: string | null;
+  },
+): Promise<number> {
+  const { branchId, businessDate } = input;
+  const ref = { refType: OPENING_REF, refId: input.id, businessDate };
+  await ledger.lockVariants(
+    tx,
+    branchId,
+    input.lines.map((line) => line.variantId),
+  );
+  const locationIds = new Map<string | null, string>();
+  let totalValue = 0;
+  for (const line of input.lines) {
+    let locationId = locationIds.get(line.locationId);
+    if (!locationId) {
+      locationId = (await resolveLocation(tx, branchId, line.locationId)).id;
+      locationIds.set(line.locationId, locationId);
+    }
+    const hasBatchData =
+      line.batchNo !== null || line.expiryDate !== null || line.mrpPaisa !== null;
+    const received = await ledger.receive(tx, context, {
+      branchId,
+      locationId,
+      variantId: line.variantId,
+      type: "opening",
+      qtyMilli: line.qtyMilli,
+      valuePaisa: lineAmount(paisa(line.unitCostPaisa), milliQty(line.qtyMilli)),
+      newBatch: hasBatchData
+        ? {
+            batchNo: line.batchNo,
+            expiryDate: line.expiryDate,
+            manufactureDate: null,
+            mrpPaisa: line.mrpPaisa,
+          }
+        : null,
+      setLastCost: true,
+      ref,
+    });
+    totalValue += received.valuePaisa;
+  }
+  await audit.record(tx, context, {
+    action: "stock.opening_posted",
+    entityType: "stock",
+    entityId: input.id,
+    branchId,
+    after: { businessDate, lines: input.lines.length, valuePaisa: totalValue },
+    reason: input.reason ?? null,
+  });
+  return totalValue;
+}
+
+/** An opening-stock row of an import file, as `imports/rows.ts` parses it. */
+export interface OpeningRowInput {
+  readonly rowNo: number;
+  readonly sku: string | null;
+  readonly barcode: string | null;
+  readonly locationCode: string | null;
+  readonly qtyMilli: number;
+  readonly unitCostPaisa: number;
+  readonly batchNo: string | null;
+  readonly expiryDate: string | null;
+  readonly mrpPaisa: number | null;
+}
+
+/**
+ * Plans an opening-stock import for one branch (INV-10): finds each row's SKU (by SKU, else by
+ * a unit barcode — a pack barcode would leave the quantity unclear) and location (by code; the
+ * sales floor when empty), and checks whole pieces and expiry dates. Reads only.
+ */
+export async function planOpeningImport(
+  database: DbOrTx,
+  branchId: string,
+  rows: readonly OpeningRowInput[],
+): Promise<{
+  lines: (OpeningStockLine & { readonly rowNo: number })[];
+  errors: ImportRowError[];
+  summary: Record<string, number>;
+}> {
+  const errors: ImportRowError[] = [];
+  const { bySku, byBarcode } = await variantsForStock(
+    database,
+    rows.flatMap((row) => (row.sku ? [row.sku] : [])),
+    rows.flatMap((row) => (row.barcode ? [row.barcode] : [])),
+  );
+  const branchLocations = await listLocations(database, { branchIds: [branchId], status: "all" });
+  const locationByCode = new Map(branchLocations.map((row) => [row.code.toUpperCase(), row]));
+  const defaultLocation = branchLocations.find((row) => row.isDefault);
+  const today = businessDateOf(new Date());
+  const lines: (OpeningStockLine & { readonly rowNo: number })[] = [];
+  for (const row of rows) {
+    const fail = (column: string, message: string) => {
+      errors.push({ row: row.rowNo, column, message });
+    };
+    const bySkuFound = row.sku ? bySku.get(row.sku) : undefined;
+    const byCodeFound = row.barcode ? byBarcode.get(row.barcode) : undefined;
+    if (row.sku && !bySkuFound) {
+      fail("sku", `There is no SKU ${row.sku}`);
+      continue;
+    }
+    if (!row.sku && row.barcode && !byCodeFound) {
+      fail("barcode", `No product has the barcode ${row.barcode}`);
+      continue;
+    }
+    if (byCodeFound && byCodeFound.packQtyMilli !== MILLI) {
+      fail("barcode", "This is the barcode of a pack; give the SKU or the unit barcode");
+      continue;
+    }
+    if (bySkuFound && byCodeFound && bySkuFound.id !== byCodeFound.id) {
+      fail("barcode", `The barcode belongs to SKU ${byCodeFound.sku}, not ${bySkuFound.sku}`);
+      continue;
+    }
+    const variant = bySkuFound ?? byCodeFound;
+    if (!variant) continue;
+    if (variant.saleType === "piece" && row.qtyMilli % MILLI !== 0) {
+      fail("qty", `${variant.sku} is counted in whole pieces`);
+      continue;
+    }
+    if (variant.trackExpiry && row.expiryDate === null) {
+      fail("expiry_date", `${variant.sku} needs an expiry date`);
+      continue;
+    }
+    if (row.expiryDate !== null && isExpired(row.expiryDate, today)) {
+      fail("expiry_date", "This batch has expired; record it with an expiry write-off instead");
+      continue;
+    }
+    const location = row.locationCode ? locationByCode.get(row.locationCode) : defaultLocation;
+    if (!location) {
+      fail("location", `There is no location ${row.locationCode ?? ""} in this branch`);
+      continue;
+    }
+    if (!location.isActive) {
+      fail("location", `The location ${location.code} is deactivated`);
+      continue;
+    }
+    lines.push({
+      rowNo: row.rowNo,
+      variantId: variant.id,
+      locationId: location.id,
+      qtyMilli: milliQty(row.qtyMilli),
+      unitCostPaisa: paisa(row.unitCostPaisa),
+      batchNo: row.batchNo,
+      expiryDate: row.expiryDate,
+      mrpPaisa: row.mrpPaisa === null ? null : paisa(row.mrpPaisa),
+    });
+  }
+  return {
+    lines,
+    errors,
+    summary: {
+      lines: lines.length,
+      variants: new Set(lines.map((line) => line.variantId)).size,
+      locations: new Set(lines.map((line) => line.locationId)).size,
+      valuePaisa: lines.reduce(
+        (sum, line) => sum + lineAmount(line.unitCostPaisa, line.qtyMilli),
+        0,
+      ),
+    },
+  };
 }
 
 async function relocationDto(context: AuthedContext, id: string): Promise<RelocationDto> {

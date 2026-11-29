@@ -18,6 +18,16 @@ export function findBrands(database: DbOrTx, ids: readonly string[]): Promise<Br
     .where(inArray(brands.id, [...ids]));
 }
 
+/** Brands with one of these names, in any letter case. */
+export function brandsNamed(database: DbOrTx, names: readonly string[]): Promise<BrandRow[]> {
+  if (names.length === 0) return Promise.resolve([]);
+  const lowered = [...new Set(names.map((name) => name.toLowerCase()))];
+  return database
+    .select()
+    .from(brands)
+    .where(inArray(sql`lower(${brands.name})`, lowered));
+}
+
 export async function lockBrand(tx: Tx, id: string): Promise<BrandRow | undefined> {
   const [row] = await tx.select().from(brands).where(eq(brands.id, id)).for("update");
   return row;

@@ -49,6 +49,14 @@ export function variantsOfProducts(
     .orderBy(asc(variants.productId), asc(variants.sortOrder), asc(variants.id));
 }
 
+export function variantsBySku(database: DbOrTx, skus: readonly string[]): Promise<VariantRow[]> {
+  if (skus.length === 0) return Promise.resolve([]);
+  return database
+    .select()
+    .from(variants)
+    .where(inArray(variants.sku, [...new Set(skus)]));
+}
+
 export function takenSkus(database: DbOrTx, skus: readonly string[]): Promise<{ sku: string }[]> {
   if (skus.length === 0) return Promise.resolve([]);
   return database
