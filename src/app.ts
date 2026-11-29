@@ -19,6 +19,7 @@ import { unitsRouter } from "./modules/catalog/units.routes";
 import { variantsRouter } from "./modules/catalog/variants.routes";
 import { filesRouter, mediaRouter } from "./modules/files/files.routes";
 import { adjustmentsRouter } from "./modules/inventory/adjustments.routes";
+import { destructionsRouter } from "./modules/inventory/destructions.routes";
 import {
   locationsRouter,
   stockRelocationsRouter,
@@ -44,6 +45,7 @@ import {
 } from "./modules/purchasing/purchase-orders.routes";
 import { purchaseReturnsRouter } from "./modules/purchasing/purchase-returns.routes";
 import { priceChangesRouter } from "./modules/pricing/price-changes.routes";
+import { priceGroupsRouter } from "./modules/pricing/price-groups.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -101,6 +103,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/adjustments", adjustmentsRouter);
   app.use("/api/v1/stock-counts", stockCountsRouter);
   app.use("/api/v1/repacks", repacksRouter);
+  app.use("/api/v1/destructions", destructionsRouter);
   app.use("/api/v1/saved-views", savedViewsRouter);
   app.use("/api/v1/imports", importsRouter);
   app.use("/api/v1/exports", exportsRouter);
@@ -113,6 +116,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/variants", variantsRouter);
   app.use("/api/v1/catalog", catalogSearchRouter);
   app.use("/api/v1/price-changes", priceChangesRouter);
+  app.use("/api/v1/price-groups", priceGroupsRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);

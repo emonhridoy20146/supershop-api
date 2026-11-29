@@ -161,7 +161,7 @@ async function requireReceipt(database: DbOrTx, scope: ReturnScope): Promise<voi
 /**
  * Builds the lines of a draft. A line may name the receipt line the goods came in on (when the
  * return names a receipt, lines are linked to it by product). The credited cost is the one
- * entered, else what the supplier billed per unit of the receipt line (D-051), else the SKU's last
+ * entered, else what the supplier billed per unit of the receipt line (D-064), else the SKU's last
  * cost in the branch. A line of a receipt leaves from that line's batch unless another is named.
  * Quantities are checked against what is left to return here and again, under lock, on posting.
  */

@@ -27,6 +27,7 @@ import {
   InHouseBarcodes,
   mapVariantUniqueViolation,
 } from "./variant-writer";
+import { branchGroupPrices, groupPriceAbove } from "../pricing/price-groups.service";
 import * as variantsRepository from "./variants.repository";
 import type { BarcodeRow, PackRow, VariantRow } from "./variants.repository";
 
@@ -82,6 +83,12 @@ async function assertMrpCoversPrices(tx: Tx, variant: VariantRow, mrpPaisa: numb
   const override = await variantsRepository.overrideAbove(tx, variant.id, mrpPaisa);
   if (override) {
     throw refuse(override.pricePaisa, "A branch price", { branchId: override.branchId });
+  }
+  const groupPrice = await groupPriceAbove(tx, variant.id, mrpPaisa);
+  if (groupPrice) {
+    throw refuse(groupPrice.pricePaisa, "A price group's price", {
+      priceGroupId: groupPrice.priceGroupId,
+    });
   }
   const scheduled = await variantsRepository.scheduledPriceAbove(tx, variant.id, mrpPaisa);
   if (scheduled) {
@@ -545,7 +552,14 @@ async function branchDto(variant: VariantRow, branchId: string): Promise<Variant
     variantsRepository.findVariantBranch(db, variant.id, branchId),
     variantsRepository.costRows(db, [variant.id], branchId),
   ]);
-  return variantBranchDto(variant, branchId, row, costs[0]?.onHandMilli ?? 0);
+  const group = await branchGroupPrices(db, branchId, [variant.id]);
+  return variantBranchDto(
+    variant,
+    branchId,
+    row,
+    costs[0]?.onHandMilli ?? 0,
+    group.prices.get(variant.id) ?? null,
+  );
 }
 
 export async function getBranchSettings(

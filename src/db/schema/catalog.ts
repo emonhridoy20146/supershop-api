@@ -34,7 +34,7 @@ import {
   updatedAt,
 } from "./columns";
 import { files } from "./files";
-import { branches } from "./org";
+import { branches, regions } from "./org";
 import { users } from "./users";
 
 export const saleType = pgEnum("sale_type", SALE_TYPES);
@@ -366,6 +366,73 @@ export const productImages = pgTable(
  * Price history and schedule (PRC-01, PRC-02). `branch_id` null = base price; a null new price
  * removes a branch override. Rows are never deleted; a scheduled change can be cancelled.
  */
+/** Zone prices over regions (PRC-12): a group's price applies in the branches of its regions. */
+export const priceGroups = pgTable(
+  "price_groups",
+  {
+    id: id(),
+    code: text().notNull().unique("price_groups_code_uq"),
+    name: text().notNull(),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("price_groups_name_lower_uq").on(sql`lower(${t.name})`),
+    index("price_groups_created_by_idx").on(t.createdBy),
+    index("price_groups_updated_by_idx").on(t.updatedBy),
+    check("price_groups_code_ck", sql`${t.code} ~ '^[A-Z0-9]{2,8}$'`),
+  ],
+);
+
+/** Each region belongs to at most one price group; sub-regions inherit it. */
+export const priceGroupRegions = pgTable(
+  "price_group_regions",
+  {
+    id: id(),
+    priceGroupId: uuid()
+      .notNull()
+      .references(() => priceGroups.id, restrict),
+    regionId: uuid()
+      .notNull()
+      .references(() => regions.id, restrict)
+      .unique("price_group_regions_region_uq"),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("price_group_regions_group_idx").on(t.priceGroupId),
+    index("price_group_regions_created_by_idx").on(t.createdBy),
+  ],
+);
+
+/** A group's price of a SKU; null = no group price (rows stay, so terminals see the removal). */
+export const priceGroupPrices = pgTable(
+  "price_group_prices",
+  {
+    id: id(),
+    priceGroupId: uuid()
+      .notNull()
+      .references(() => priceGroups.id, restrict),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    pricePaisa: paisaColumn(),
+    syncVersion: syncVersion(),
+    updatedAt: updatedAt(),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("price_group_prices_group_variant_uq").on(t.priceGroupId, t.variantId),
+    index("price_group_prices_variant_id_idx").on(t.variantId),
+    index("price_group_prices_updated_by_idx").on(t.updatedBy),
+    check("price_group_prices_price_ck", sql`${t.pricePaisa} >= 0`),
+  ],
+);
+
 export const priceChanges = pgTable(
   "price_changes",
   {
@@ -374,6 +441,7 @@ export const priceChanges = pgTable(
       .notNull()
       .references(() => variants.id, restrict),
     branchId: uuid().references(() => branches.id, restrict),
+    priceGroupId: uuid().references(() => priceGroups.id, restrict),
     oldPricePaisa: paisaColumn(),
     newPricePaisa: paisaColumn(),
     effectiveAt: timestamptz().notNull(),
@@ -393,12 +461,17 @@ export const priceChanges = pgTable(
       .on(t.effectiveAt)
       .where(sql`${t.status} = 'scheduled'`),
     index("price_changes_branch_id_idx").on(t.branchId),
+    index("price_changes_price_group_id_idx").on(t.priceGroupId),
+    check(
+      "price_changes_one_target_ck",
+      sql`${t.branchId} is null or ${t.priceGroupId} is null`,
+    ),
     index("price_changes_created_by_idx").on(t.createdBy),
     index("price_changes_cancelled_by_idx").on(t.cancelledBy),
     check("price_changes_price_ck", sql`${t.newPricePaisa} >= 0 and ${t.oldPricePaisa} >= 0`),
     check(
       "price_changes_base_price_ck",
-      sql`${t.branchId} is not null or ${t.newPricePaisa} is not null`,
+      sql`${t.branchId} is not null or ${t.priceGroupId} is not null or ${t.newPricePaisa} is not null`,
     ),
     check(
       "price_changes_applied_ck",

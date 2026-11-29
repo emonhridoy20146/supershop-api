@@ -33,6 +33,7 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
       "purchase_return.create",
       "expense.create",
       "stock.adjust",
+      "destruction.create",
       "supplier.manage",
     ],
     image: { maxWidth: 2400, maxHeight: 2400 },
@@ -56,4 +57,5 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   business: "business.view",
   goods_receipt: "grn.view",
   adjustment: "stock.view",
+  destruction: "stock.view",
 };

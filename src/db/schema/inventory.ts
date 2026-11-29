@@ -1,6 +1,9 @@
 import {
   ADJUSTMENT_REASONS,
   ADJUSTMENT_STATUSES,
+  DESTRUCTION_METHODS,
+  DESTRUCTION_REASONS,
+  DESTRUCTION_STATUSES,
   IMPORT_FORMATS,
   IMPORT_STATUSES,
   IMPORT_TYPES,
@@ -53,6 +56,9 @@ export const stockCountStatus = pgEnum("stock_count_status", STOCK_COUNT_STATUSE
 export const uncountedPolicy = pgEnum("uncounted_policy", UNCOUNTED_POLICIES);
 export const repackDirection = pgEnum("repack_direction", ["in", "out"]);
 export const importType = pgEnum("import_type", IMPORT_TYPES);
+export const destructionStatus = pgEnum("destruction_status", DESTRUCTION_STATUSES);
+export const destructionReason = pgEnum("destruction_reason", DESTRUCTION_REASONS);
+export const destructionMethod = pgEnum("destruction_method", DESTRUCTION_METHODS);
 export const importStatus = pgEnum("import_status", IMPORT_STATUSES);
 export const importFormat = pgEnum("import_format", IMPORT_FORMATS);
 
@@ -358,6 +364,86 @@ export const adjustmentItems = pgTable(
     index("adjustment_items_batch_id_idx").on(t.batchId),
     check("adjustment_items_qty_ck", sql`${t.qtyMilli} <> 0`),
     check("adjustment_items_cost_ck", sql`${t.unitCostPaisa} >= 0`),
+  ],
+);
+
+/**
+ * Destruction register (INV-12): goods destroyed (expired, unsafe, recalled), with method,
+ * witnesses and evidence; posted (stock out) when someone other than the recorder approves.
+ */
+export const destructions = pgTable(
+  "destructions",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    number: text().unique("destructions_number_uq"),
+    status: destructionStatus().notNull().default("draft"),
+    reason: destructionReason().notNull(),
+    method: destructionMethod().notNull(),
+    methodNote: text(),
+    destroyedOn: date({ mode: "string" }).notNull(),
+    witnesses: jsonb().$type<string[]>().notNull(),
+    authorityRef: text(),
+    locationId: uuid()
+      .notNull()
+      .references(() => locations.id, restrict),
+    attachmentFileId: uuid().references(() => files.id, restrict),
+    notes: text(),
+    /** The business date the stock left: the approval's. */
+    businessDate: date({ mode: "string" }),
+    valuePaisa: paisaColumn(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    approvedBy: uuid().references(() => users.id, restrict),
+    approvedAt: timestamptz(),
+    approvalNote: text(),
+    rejectedBy: uuid().references(() => users.id, restrict),
+    rejectedAt: timestamptz(),
+    rejectReason: text(),
+  },
+  (t) => [
+    index("destructions_branch_idx").on(t.branchId, t.createdAt),
+    index("destructions_destroyed_on_idx").on(t.branchId, t.destroyedOn),
+    index("destructions_location_id_idx").on(t.locationId),
+    index("destructions_attachment_file_id_idx").on(t.attachmentFileId),
+    index("destructions_created_by_idx").on(t.createdBy),
+    index("destructions_approved_by_idx").on(t.approvedBy),
+    index("destructions_rejected_by_idx").on(t.rejectedBy),
+    check(
+      "destructions_posted_ck",
+      sql`(${t.status} = 'posted') = (${t.number} is not null and ${t.approvedAt} is not null and ${t.businessDate} is not null and ${t.valuePaisa} is not null)`,
+    ),
+    check("destructions_value_ck", sql`${t.valuePaisa} >= 0`),
+  ],
+);
+
+export const destructionItems = pgTable(
+  "destruction_items",
+  {
+    id: id(),
+    destructionId: uuid()
+      .notNull()
+      .references(() => destructions.id, restrict),
+    lineNo: integer().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    batchId: uuid().references(() => stockBatches.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    unitCostPaisa: paisaColumn(),
+    valuePaisa: paisaColumn(),
+    note: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("destruction_items_line_uq").on(t.destructionId, t.lineNo),
+    index("destruction_items_variant_id_idx").on(t.variantId),
+    index("destruction_items_batch_id_idx").on(t.batchId),
+    check("destruction_items_qty_ck", sql`${t.qtyMilli} > 0`),
+    check("destruction_items_cost_ck", sql`${t.unitCostPaisa} >= 0 and ${t.valuePaisa} >= 0`),
   ],
 );
 

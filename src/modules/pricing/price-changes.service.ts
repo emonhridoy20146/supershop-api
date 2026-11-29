@@ -17,6 +17,8 @@ import * as variantsRepository from "../catalog/variants.repository";
 import type { VariantRow } from "../catalog/variants.repository";
 import { checkBranchAccess } from "../users/access.service";
 import * as priceChangesRepository from "./price-changes.repository";
+import * as groupsRepository from "./price-groups.repository";
+import { assertCompanyWide } from "./price-groups.service";
 import type { PriceChangeRow, PriceChangeView } from "./price-changes.repository";
 
 /**
@@ -31,9 +33,13 @@ export interface PriceChangeLine {
   readonly variantId: string;
   /** Null changes the base price; a branch id changes that branch's override. */
   readonly branchId: string | null;
-  /** Null removes a branch override. */
+  /** A price group's price (PRC-12) instead; never together with a branch. */
+  readonly priceGroupId?: string | null | undefined;
+  /** Null removes a branch override or a group price. */
   readonly newPricePaisa: number | null;
 }
+
+const groupOf = (line: PriceChangeLine): string | null => line.priceGroupId ?? null;
 
 function toDto(view: PriceChangeView): PriceChangeDto {
   const { change } = view;
@@ -49,6 +55,10 @@ function toDto(view: PriceChangeView): PriceChangeDto {
     branch:
       change.branchId && view.branchCode !== null && view.branchName !== null
         ? { id: change.branchId, code: view.branchCode, name: view.branchName }
+        : null,
+    priceGroup:
+      change.priceGroupId && view.groupCode !== null && view.groupName !== null
+        ? { id: change.priceGroupId, code: view.groupCode, name: view.groupName }
         : null,
     oldPricePaisa: change.oldPricePaisa,
     newPricePaisa: change.newPricePaisa,
@@ -86,10 +96,38 @@ async function assertBranches(
   }
 }
 
+/**
+ * Group prices are company-wide changes (they reach every branch of the group's regions): they
+ * need access to every branch, and the group must be active.
+ */
+async function assertGroups(
+  tx: Tx,
+  context: AuthedContext,
+  groupIds: readonly (string | null)[],
+): Promise<void> {
+  for (const groupId of new Set(groupIds)) {
+    if (groupId === null) continue;
+    assertCompanyWide(context);
+    const group = await groupsRepository.findGroupShared(tx, groupId);
+    if (!group) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: "priceGroupId", message: "This price group does not exist" },
+      ]);
+    }
+    if (!group.isActive) {
+      throw ruleError(
+        BUSINESS_RULES.PRICE_GROUP_INACTIVE,
+        `Price group ${group.code} is deactivated`,
+      );
+    }
+  }
+}
+
 function sameLine(row: PriceChangeRow, line: PriceChangeLine): boolean {
   return (
     row.variantId === line.variantId &&
     row.branchId === line.branchId &&
+    row.priceGroupId === groupOf(line) &&
     row.newPricePaisa === line.newPricePaisa
   );
 }
@@ -101,12 +139,17 @@ function mrpProblem(variant: VariantRow, newPricePaisa: number | null): string |
   return `The price ${formatBDT(paisa(newPricePaisa))} is above the MRP ${formatBDT(paisa(variant.mrpPaisa))} of ${variant.sku}`;
 }
 
-/** The price a change replaces: the base price, or the branch override (null when none). */
+/** The price a change replaces: base price, branch override or group price (null when none). */
 async function currentPrice(
   tx: Tx,
   variant: VariantRow,
   branchId: string | null,
+  priceGroupId: string | null = null,
 ): Promise<number | null> {
+  if (priceGroupId !== null) {
+    const row = await groupsRepository.findPrice(tx, priceGroupId, variant.id);
+    return row?.pricePaisa ?? null;
+  }
   if (branchId === null) return variant.pricePaisa;
   const row = await variantsRepository.findVariantBranch(tx, variant.id, branchId);
   return row?.pricePaisa ?? null;
@@ -120,7 +163,19 @@ async function writePrice(
   newPricePaisa: number | null,
   at: Date,
   actorId: string | null,
+  priceGroupId: string | null = null,
 ): Promise<void> {
+  if (priceGroupId !== null) {
+    await groupsRepository.upsertPrice(tx, {
+      id: newId(),
+      priceGroupId,
+      variantId: variant.id,
+      pricePaisa: newPricePaisa,
+      updatedAt: at,
+      updatedBy: actorId,
+    });
+    return;
+  }
   if (branchId === null) {
     if (newPricePaisa === null) throw new Error("a base price cannot be removed");
     await variantsRepository.updateVariant(tx, variant.id, {
@@ -177,10 +232,12 @@ async function writeChange(
       pricePaisa: line.newPricePaisa,
     });
   }
+  await assertGroups(tx, context, [groupOf(line)]);
   const base = {
     id: line.id,
     variantId: line.variantId,
     branchId: line.branchId,
+    priceGroupId: groupOf(line),
     newPricePaisa: line.newPricePaisa,
     reason: options.reason,
     createdAt: options.now,
@@ -205,6 +262,7 @@ async function writeChange(
         variantId: variant.id,
         sku: variant.sku,
         branchId: line.branchId,
+        priceGroupId: groupOf(line),
         newPricePaisa: line.newPricePaisa,
         effectiveAt: options.effectiveAt.toISOString(),
       },
@@ -213,7 +271,7 @@ async function writeChange(
     return true;
   }
 
-  const oldPricePaisa = await currentPrice(tx, variant, line.branchId);
+  const oldPricePaisa = await currentPrice(tx, variant, line.branchId, groupOf(line));
   await priceChangesRepository.insertChange(tx, {
     ...base,
     oldPricePaisa,
@@ -221,7 +279,15 @@ async function writeChange(
     status: "applied",
     appliedAt: options.now,
   });
-  await writePrice(tx, variant, line.branchId, line.newPricePaisa, options.now, context.actor.id);
+  await writePrice(
+    tx,
+    variant,
+    line.branchId,
+    line.newPricePaisa,
+    options.now,
+    context.actor.id,
+    groupOf(line),
+  );
   await audit.record(tx, context, {
     action: "price.changed",
     entityType: "price_change",
@@ -232,6 +298,7 @@ async function writeChange(
       variantId: variant.id,
       sku: variant.sku,
       branchId: line.branchId,
+      priceGroupId: groupOf(line),
       pricePaisa: line.newPricePaisa,
     },
     reason: options.reason,
@@ -342,6 +409,7 @@ export async function list(
     variantId?: string | undefined;
     productId?: string | undefined;
     branchId?: string | undefined;
+    priceGroupId?: string | undefined;
     status?: PriceChangeStatus | undefined;
     from?: string | undefined;
     to?: string | undefined;
@@ -438,7 +506,13 @@ async function applyOne(
     }
     const variant = await variantsRepository.lockVariant(tx, change.variantId);
     if (!variant) throw new Error(`price change ${id} points at a missing SKU`);
-    const problem = mrpProblem(variant, change.newPricePaisa);
+    const group = change.priceGroupId
+      ? await groupsRepository.findGroupShared(tx, change.priceGroupId)
+      : undefined;
+    const problem =
+      group && !group.isActive
+        ? `Price group ${group.code} was deactivated before the change was due`
+        : mrpProblem(variant, change.newPricePaisa);
     if (problem) {
       await priceChangesRepository.updateChange(tx, id, {
         status: "failed",
@@ -464,8 +538,16 @@ async function applyOne(
       });
       return "failed";
     }
-    const oldPricePaisa = await currentPrice(tx, variant, change.branchId);
-    await writePrice(tx, variant, change.branchId, change.newPricePaisa, now, change.createdBy);
+    const oldPricePaisa = await currentPrice(tx, variant, change.branchId, change.priceGroupId);
+    await writePrice(
+      tx,
+      variant,
+      change.branchId,
+      change.newPricePaisa,
+      now,
+      change.createdBy,
+      change.priceGroupId,
+    );
     await priceChangesRepository.updateChange(tx, id, {
       status: "applied",
       oldPricePaisa,

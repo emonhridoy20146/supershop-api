@@ -33,6 +33,7 @@ import { newId } from "../../lib/ids";
 import type { Actor, AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { applyNowInTransaction } from "../pricing/price-changes.service";
+import { groupPriceAbove } from "../pricing/price-groups.service";
 import * as brandsRepository from "./brands.repository";
 import type { BrandRow } from "./brands.repository";
 import { categoryMap } from "./categories.service";
@@ -643,7 +644,9 @@ export async function planProductImport(
         continue;
       }
       if (mrpPaisa !== null && mrpPaisa !== variant.mrpPaisa) {
-        const override = await variantsRepository.overrideAbove(database, variant.id, mrpPaisa);
+        const override =
+          (await variantsRepository.overrideAbove(database, variant.id, mrpPaisa)) ??
+          (await groupPriceAbove(database, variant.id, mrpPaisa));
         const scheduled = await variantsRepository.scheduledPriceAbove(
           database,
           variant.id,
@@ -654,7 +657,7 @@ export async function planProductImport(
             row.rowNo,
             "mrp",
             override
-              ? "A branch price of this SKU is above the new MRP; lower it first"
+              ? "A branch or price group price of this SKU is above the new MRP; lower it first"
               : "A scheduled price of this SKU is above the new MRP; cancel or lower it first",
           );
           continue;

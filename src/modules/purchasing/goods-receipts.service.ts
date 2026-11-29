@@ -1071,7 +1071,7 @@ export function findReceiptLines(
 }
 
 /**
- * What the supplier was paid per unit of each line of these posted receipts (D-051): the line's
+ * What the supplier was paid per unit of each line of these posted receipts (D-064): the line's
  * bill total less its share of the bill discount, VAT included, supplier charges left out, over
  * charged and free units together, so returning a whole line never credits more than was billed.
  */

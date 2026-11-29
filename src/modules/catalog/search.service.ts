@@ -2,6 +2,7 @@ import { MILLI, type CatalogSearchResultDto, type ProductStatus } from "@supersh
 import { db } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
+import { branchGroupPrices } from "../pricing/price-groups.service";
 import * as searchRepository from "./search.repository";
 import * as variantsRepository from "./variants.repository";
 
@@ -25,7 +26,12 @@ function effectiveStatus(hit: Hit): ProductStatus {
   return "active";
 }
 
-function toDto(hit: Hit, match: Match, onHandMilli: number | undefined): CatalogSearchResultDto {
+function toDto(
+  hit: Hit,
+  match: Match,
+  onHandMilli: number | undefined,
+  groupPricePaisa: number | undefined,
+): CatalogSearchResultDto {
   const status = effectiveStatus(hit);
   return {
     variantId: hit.variantId,
@@ -43,7 +49,8 @@ function toDto(hit: Hit, match: Match, onHandMilli: number | undefined): Catalog
     sellable: status !== "blocked" && (hit.isListed ?? true),
     vatRateBp: hit.vatRateBp,
     mrpPaisa: hit.mrpPaisa,
-    pricePaisa: hit.branchPricePaisa ?? hit.basePricePaisa,
+    // Branch override, else the branch's price group (PRC-12), else the base price.
+    pricePaisa: hit.branchPricePaisa ?? groupPricePaisa ?? hit.basePricePaisa,
     ...(onHandMilli === undefined ? {} : { onHandMilli }),
   };
 }
@@ -58,13 +65,30 @@ async function stockOf(
   return new Map(rows.map((row) => [row.variantId, row.onHandMilli]));
 }
 
+/** The acting branch's group prices of the hits (none without a branch). */
+async function groupPricesOf(
+  context: AuthedContext,
+  variantIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  if (!context.branchId) return new Map();
+  return (await branchGroupPrices(db, context.branchId, variantIds)).prices;
+}
+
 async function exact(
   context: AuthedContext,
   hit: Hit,
   match: Match,
 ): Promise<CatalogSearchResultDto> {
-  const stock = await stockOf(context, [hit.variantId]);
-  return toDto(hit, match, stock ? (stock.get(hit.variantId) ?? 0) : undefined);
+  const [stock, groupPrices] = await Promise.all([
+    stockOf(context, [hit.variantId]),
+    groupPricesOf(context, [hit.variantId]),
+  ]);
+  return toDto(
+    hit,
+    match,
+    stock ? (stock.get(hit.variantId) ?? 0) : undefined,
+    groupPrices.get(hit.variantId),
+  );
 }
 
 async function barcodeMatch(
@@ -112,15 +136,17 @@ export async function search(
     return searchRepository.searchByName(tx, context.branchId, q, tokens, query);
   });
   const ids = hits.map((hit) => hit.variantId);
-  const [barcodes, stock] = await Promise.all([
+  const [barcodes, stock, groupPrices] = await Promise.all([
     searchRepository.primaryBarcodes(db, ids),
     stockOf(context, ids),
+    groupPricesOf(context, ids),
   ]);
   return hits.map((hit) =>
     toDto(
       hit,
       { by: "name", barcode: barcodes.get(hit.variantId) ?? null },
       stock ? (stock.get(hit.variantId) ?? 0) : undefined,
+      groupPrices.get(hit.variantId),
     ),
   );
 }

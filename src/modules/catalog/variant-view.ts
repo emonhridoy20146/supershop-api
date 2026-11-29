@@ -1,6 +1,7 @@
 import type { BarcodeDto, PackDto, VariantBranchDto, VariantDto } from "@supershop/shared";
 import { db, type DbOrTx } from "../../db/client";
 import type { AuthedContext } from "../../lib/request-context";
+import { branchGroupPrices } from "../pricing/price-groups.service";
 import * as variantsRepository from "./variants.repository";
 import type { BarcodeRow, VariantBranchRow, VariantRow } from "./variants.repository";
 
@@ -33,18 +34,21 @@ function packDto(row: PackView): PackDto {
   };
 }
 
+/** Prices in a branch (docs/07 §3.3, PRC-12): branch override, else group price, else base. */
 export function variantBranchDto(
   variant: Pick<VariantRow, "pricePaisa">,
   branchId: string,
   row: VariantBranchRow | undefined,
   onHandMilli: number,
+  groupPricePaisa: number | null = null,
 ): VariantBranchDto {
   const override = row?.pricePaisa ?? null;
   return {
     branchId,
     isListed: row?.isListed ?? true,
     overridePricePaisa: override,
-    effectivePricePaisa: override ?? variant.pricePaisa,
+    groupPricePaisa,
+    effectivePricePaisa: override ?? groupPricePaisa ?? variant.pricePaisa,
     minQtyMilli: row?.minQtyMilli ?? null,
     maxQtyMilli: row?.maxQtyMilli ?? null,
     reorderQtyMilli: row?.reorderQtyMilli ?? null,
@@ -70,11 +74,12 @@ export async function variantDtos(
 ): Promise<VariantDto[]> {
   const ids = rows.map((row) => row.id);
   const branchId = context.branchId;
-  const [barcodeRows, packRows, branchRows, costRows] = await Promise.all([
+  const [barcodeRows, packRows, branchRows, costRows, groupPrices] = await Promise.all([
     variantsRepository.barcodesOf(database, ids),
     variantsRepository.packsOf(database, ids),
     branchId ? variantsRepository.variantBranchRows(database, ids, branchId) : [],
     branchId ? variantsRepository.costRows(database, ids, branchId) : [],
+    branchId ? branchGroupPrices(database, branchId, ids) : null,
   ]);
   const barcodesByVariant = groupBy(barcodeRows, (row) => row.variantId);
   const packsByVariant = groupBy(packRows, (row) => row.variantId);
@@ -104,6 +109,7 @@ export async function variantDtos(
               branchId,
               branchByVariant.get(row.id),
               cost?.onHandMilli ?? 0,
+              groupPrices?.prices.get(row.id) ?? null,
             ),
           }
         : {}),

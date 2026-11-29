@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, priceChanges, products, users, variants } from "../../db/schema";
+import { branches, priceChanges, priceGroups, products, users, variants } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
 
 export type PriceChangeRow = typeof priceChanges.$inferSelect;
@@ -33,6 +33,8 @@ function views(database: DbOrTx) {
       productName: products.name,
       branchCode: branches.code,
       branchName: branches.name,
+      groupCode: priceGroups.code,
+      groupName: priceGroups.name,
       creatorName: creators.name,
       cancellerName: cancellers.name,
     })
@@ -40,6 +42,7 @@ function views(database: DbOrTx) {
     .innerJoin(variants, eq(variants.id, priceChanges.variantId))
     .innerJoin(products, eq(products.id, variants.productId))
     .leftJoin(branches, eq(branches.id, priceChanges.branchId))
+    .leftJoin(priceGroups, eq(priceGroups.id, priceChanges.priceGroupId))
     .leftJoin(creators, eq(creators.id, priceChanges.createdBy))
     .leftJoin(cancellers, eq(cancellers.id, priceChanges.cancelledBy));
 }
@@ -128,6 +131,7 @@ export interface PriceChangeFilters {
   variantId?: string | undefined;
   productId?: string | undefined;
   branchId?: string | undefined;
+  priceGroupId?: string | undefined;
   status?: PriceChangeRow["status"] | undefined;
   q?: string | undefined;
   /** Inclusive lower and exclusive upper bound on `effective_at`. */
@@ -149,8 +153,10 @@ export async function listChanges(
   const conditions: (SQL | undefined)[] = [];
   if (filters.variantId) conditions.push(eq(priceChanges.variantId, filters.variantId));
   if (filters.productId) conditions.push(eq(variants.productId, filters.productId));
-  if (filters.branchId === "base") conditions.push(isNull(priceChanges.branchId));
-  else if (filters.branchId) conditions.push(eq(priceChanges.branchId, filters.branchId));
+  if (filters.branchId === "base") {
+    conditions.push(isNull(priceChanges.branchId), isNull(priceChanges.priceGroupId));
+  } else if (filters.branchId) conditions.push(eq(priceChanges.branchId, filters.branchId));
+  if (filters.priceGroupId) conditions.push(eq(priceChanges.priceGroupId, filters.priceGroupId));
   if (filters.status) conditions.push(eq(priceChanges.status, filters.status));
   if (filters.from) conditions.push(gte(priceChanges.effectiveAt, filters.from));
   if (filters.before) conditions.push(lt(priceChanges.effectiveAt, filters.before));

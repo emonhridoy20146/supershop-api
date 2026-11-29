@@ -887,6 +887,7 @@ describe("variants, barcodes and packs (CAT-02, 03, 05, 13)", () => {
       branchId: mine.id,
       isListed: true,
       overridePricePaisa: null,
+      groupPricePaisa: null,
       effectivePricePaisa: variant.pricePaisa,
       minQtyMilli: null,
       maxQtyMilli: null,
