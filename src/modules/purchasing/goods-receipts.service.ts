@@ -194,13 +194,18 @@ async function computeWarnings(
   lockedCosts?: ReadonlyMap<string, { avgCostPaisa: number; lastCostPaisa: number | null }>,
 ): Promise<Warning[]> {
   const variantIds = items.map((item) => item.variantId);
-  const [recoverable, thresholdBp, variants, overrides, costs] = await Promise.all([
-    getSetting("purchasing.inputVatRecoverable", receipt.branchId, database),
-    getSetting("purchasing.costChangeWarnBp", receipt.branchId, database),
-    purchaseVariants(database, variantIds),
-    receiptsRepository.branchPrices(database, receipt.branchId, variantIds),
-    lockedCosts ?? receiptsRepository.variantCostsOf(database, receipt.branchId, variantIds),
-  ]);
+  // One query at a time: inside the posting transaction they share a single connection.
+  const recoverable = await getSetting(
+    "purchasing.inputVatRecoverable",
+    receipt.branchId,
+    database,
+  );
+  const thresholdBp = await getSetting("purchasing.costChangeWarnBp", receipt.branchId, database);
+  const variants = await purchaseVariants(database, variantIds);
+  const overrides = await receiptsRepository.branchPrices(database, receipt.branchId, variantIds);
+  const costs =
+    lockedCosts ??
+    (await receiptsRepository.variantCostsOf(database, receipt.branchId, variantIds));
   const landed = landedCosts(items, receipt, recoverable);
   const warnings: Warning[] = [];
   items.forEach((item, index) => {
