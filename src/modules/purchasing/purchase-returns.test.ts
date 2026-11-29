@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { db } from "../../db/client";
@@ -342,6 +342,86 @@ describe("purchase returns (PUR-07)", () => {
     );
     expect(noCost.status).toBe(400);
     expect(noCost.body.error.details[0].path).toBe("lines.0.costPaisa");
+  });
+
+  it("defaults to the receipt line's batch and to what the supplier billed for it", async () => {
+    const { owner, branch, supplier, location } = await scene();
+    const response = await request(app)
+      .put("/api/v1/settings/purchasing.inputVatRecoverable")
+      .set(owner.headers)
+      .send({ value: true });
+    expect(response.status).toBe(200);
+    const dated = await insertTestVariant(db, { trackExpiry: true, pricePaisa: 15_000 });
+    // An older batch on the shelf, which first-expiry-first-out would take first.
+    await openingStock(owner.headers, [
+      {
+        variantId: dated.variantId,
+        qtyMilli: 10_000,
+        unitCostPaisa: 9000,
+        batchNo: "OLD",
+        expiryDate: "2099-01-31",
+      },
+    ]);
+    // 10 pc for ৳1,000.00 (VAT ৳100.00 inside) − discount ৳50.00 + delivery ৳30.00 = ৳980.00 owed.
+    // Stock value 1,000 − 50 + 30 − 100 (VAT reclaimed) = ৳880.00; billed after the discount
+    // ৳950.00, so ৳95.00 a piece is what the supplier was paid for each unit.
+    const receipt = {
+      id: newId(),
+      supplierId: supplier.id,
+      discountPaisa: 5000,
+      chargesPaisa: 3000,
+      lines: [
+        {
+          variantId: dated.variantId,
+          qtyMilli: 10_000,
+          lineTotalPaisa: 100_000,
+          vatPaisa: 10_000,
+          batchNo: "NEW",
+          expiryDate: "2099-06-30",
+        },
+      ],
+    };
+    await api.createReceipt(owner.headers, receipt);
+    const posted = await api.postReceipt(owner.headers, receipt.id, true);
+    expect(posted.status).toBe(200);
+    expect(posted.body.data.lines[0].netValuePaisa).toBe(88_000);
+    expect(await supplierBalance(supplier.id)).toBe(98_000);
+    const newBatchId = posted.body.data.lines[0].batchId as string;
+
+    const body = {
+      id: newId(),
+      supplierId: supplier.id,
+      goodsReceiptId: receipt.id,
+      reason: "damaged",
+      lines: [{ variantId: dated.variantId, qtyMilli: 2000 }],
+    };
+    const created = await api.createReturn(owner.headers, body);
+    expect(created.status).toBe(201);
+    expect(created.body.data.lines[0]).toMatchObject({
+      batch: { id: newBatchId, batchNo: "NEW", expiryDate: "2099-06-30" },
+      costPaisa: 9500,
+      lineTotalPaisa: 19_000,
+    });
+    expect((await api.postReturn(owner.headers, body.id)).status).toBe(200);
+    const batches = await db
+      .select()
+      .from(stockBatches)
+      .where(eq(stockBatches.variantId, dated.variantId));
+    const levels = await db.execute<{ batch_id: string; qty: string }>(
+      sql`select batch_id, sum(qty_milli)::text as qty from stock_movements
+          where variant_id = ${dated.variantId} and location_id = ${location("FLOOR")}
+          group by batch_id`,
+    );
+    const byBatch = Object.fromEntries(
+      levels.rows.map((row) => [
+        batches.find((batch) => batch.id === row.batch_id)?.batchNo,
+        Number(row.qty),
+      ]),
+    );
+    expect(byBatch).toEqual({ OLD: 10_000, NEW: 8000 });
+    expect(await supplierBalance(supplier.id)).toBe(98_000 - 19_000);
+    expect(await expectLevelsMatchMovements(dated.variantId)).toBe(18_000);
+    expect((await costOf(dated.variantId, branch.id))?.onHandMilli).toBe(18_000);
   });
 
   it("only names posted receipts of the same supplier", async () => {

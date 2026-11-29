@@ -161,7 +161,8 @@ async function requireReceipt(database: DbOrTx, scope: ReturnScope): Promise<voi
 /**
  * Builds the lines of a draft. A line may name the receipt line the goods came in on (when the
  * return names a receipt, lines are linked to it by product). The credited cost is the one
- * entered, else the receipt line's stock value per unit, else the SKU's last cost in the branch.
+ * entered, else what the supplier billed per unit of the receipt line (D-051), else the SKU's last
+ * cost in the branch. A line of a receipt leaves from that line's batch unless another is named.
  * Quantities are checked against what is left to return here and again, under lock, on posting.
  */
 async function buildItems(
@@ -239,6 +240,13 @@ async function buildItems(
     scope.branchId,
     lines.map((line) => line.variantId),
   );
+  const billed = await goodsReceipts.billedUnitValues(
+    database,
+    links.flatMap((link) => {
+      const item = link ? receiptLineById.get(link) : undefined;
+      return item ? [item.goodsReceiptId] : [];
+    }),
+  );
   const returning = new Map<string, number>();
   const pending: goodsReceipts.ReturnAgainstReceipt[] = [];
   const items = lines.map((line, index): ItemInsert => {
@@ -264,8 +272,7 @@ async function buildItems(
       cost = resolveLineCost(index, line);
     } else {
       const fallback =
-        (receiptLine ? goodsReceipts.netUnitValue(receiptLine) : null) ??
-        lastCosts.get(line.variantId);
+        (receiptLine ? billed.get(receiptLine.id) : undefined) ?? lastCosts.get(line.variantId);
       if (fallback === undefined) {
         throw lineError(index, "costPaisa", "Enter what the supplier credits for this line");
       }
@@ -277,7 +284,8 @@ async function buildItems(
       lineNo: index + 1,
       variantId: line.variantId,
       goodsReceiptItemId: link,
-      batchId: line.batchId,
+      // Goods sent back from a delivery leave its batch unless another one is named.
+      batchId: line.batchId ?? receiptLine?.batchId ?? null,
       qtyMilli: line.qtyMilli,
       costPaisa: cost.costPaisa,
       lineTotalPaisa: cost.lineTotalPaisa,

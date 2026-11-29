@@ -31,6 +31,34 @@ export async function lockReceipt(tx: Tx, id: string): Promise<GoodsReceiptRow |
   return row;
 }
 
+/**
+ * Serialises the posting of receipts carrying one supplier invoice number (PUR-08), then finds
+ * another posted receipt of that supplier with the same number (case and spaces at the ends
+ * ignored). The partial unique index `goods_receipts_supplier_invoice_uq` backs this up.
+ */
+export async function lockPostedInvoice(
+  tx: Tx,
+  supplierId: string,
+  supplierInvoiceNo: string,
+  exceptId: string,
+): Promise<{ id: string; number: string | null } | undefined> {
+  const key = `goods_receipts.invoice:${supplierId}:${supplierInvoiceNo.trim().toLowerCase()}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  const [row] = await tx
+    .select({ id: goodsReceipts.id, number: goodsReceipts.number })
+    .from(goodsReceipts)
+    .where(
+      and(
+        eq(goodsReceipts.supplierId, supplierId),
+        eq(goodsReceipts.status, "posted"),
+        sql`lower(btrim(${goodsReceipts.supplierInvoiceNo})) = ${supplierInvoiceNo.trim().toLowerCase()}`,
+        sql`${goodsReceipts.id} <> ${exceptId}`,
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
 export function receiptItems(database: DbOrTx, receiptId: string): Promise<GoodsReceiptItemRow[]> {
   return database
     .select()

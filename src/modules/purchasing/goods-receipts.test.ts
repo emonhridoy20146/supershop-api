@@ -13,7 +13,7 @@ import {
   supplierProducts,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
-import { buildBranch } from "../../test/builders";
+import { buildBranch, buildSupplier } from "../../test/builders";
 import { insertTestVariant } from "../inventory/test-helpers";
 import {
   actor,
@@ -681,5 +681,121 @@ describe("goods receipt attachments (PUR-09)", () => {
       .from(files)
       .where(and(eq(files.id, third)));
     expect(released).toMatchObject({ ownerType: null, ownerId: null });
+  });
+});
+
+describe("goods receipt matching (PUR-08)", () => {
+  it("never books the same supplier invoice twice", async () => {
+    const { owner, supplier } = await scene();
+    const item = await insertTestVariant(db, { pricePaisa: 15_000 });
+    const receipt = (supplierId: string, supplierInvoiceNo: string | null) => ({
+      id: newId(),
+      supplierId,
+      supplierInvoiceNo,
+      lines: [{ variantId: item.variantId, qtyMilli: 1000, costPaisa: 10_000 }],
+    });
+    const first = receipt(supplier.id, "INV-7781");
+    await api.createReceipt(owner.headers, first);
+    expect((await api.postReceipt(owner.headers, first.id, true)).status).toBe(200);
+
+    // A draft may carry the number (it may be the one that gets posted) …
+    const again = receipt(supplier.id, " inv-7781 ");
+    expect((await api.createReceipt(owner.headers, again)).status).toBe(201);
+    // … but posting it would put the bill on the supplier's account a second time.
+    const refused = await api.postReceipt(owner.headers, again.id, true);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.details).toMatchObject({
+      rule: "DUPLICATE_SUPPLIER_INVOICE",
+      supplierInvoiceNo: "inv-7781",
+      goodsReceiptId: first.id,
+    });
+    expect(await movementsOf(again.id)).toEqual([]);
+    expect(await ledgerOf(again.id)).toEqual([]);
+    expect(await supplierBalance(supplier.id)).toBe(10_000);
+
+    // The same number from another supplier, and receipts without a number, are fine.
+    const other = await buildSupplier(db);
+    const elsewhere = receipt(other.id, "INV-7781");
+    await api.createReceipt(owner.headers, elsewhere);
+    expect((await api.postReceipt(owner.headers, elsewhere.id, true)).status).toBe(200);
+    for (const unnumbered of [receipt(supplier.id, null), receipt(supplier.id, null)]) {
+      await api.createReceipt(owner.headers, unnumbered);
+      expect((await api.postReceipt(owner.headers, unnumbered.id, true)).status).toBe(200);
+    }
+
+    // The database refuses a second posted receipt with the number even past the service.
+    await expect(
+      db
+        .update(goodsReceipts)
+        .set({ status: "posted", number: `X-${Date.now()}`, postedAt: new Date() })
+        .where(eq(goodsReceipts.id, again.id)),
+    ).rejects.toThrow();
+  });
+
+  it("warns when the bill's cost differs from the order or a product was not ordered", async () => {
+    const { owner, approver, supplier } = await scene();
+    const rice = await insertTestVariant(db, { pricePaisa: 15_000 });
+    const oil = await insertTestVariant(db, { pricePaisa: 15_000 });
+    const salt = await insertTestVariant(db, { pricePaisa: 15_000 });
+    const order = {
+      id: newId(),
+      supplierId: supplier.id,
+      lines: [
+        { variantId: rice.variantId, qtyMilli: 10_000, costPaisa: 10_000 },
+        // ৳1,000.00 for 3 pieces: 33,333 a piece on the order.
+        { variantId: oil.variantId, qtyMilli: 3000, lineTotalPaisa: 100_000 },
+      ],
+    };
+    expect((await api.createOrder(owner.headers, order)).status).toBe(201);
+    expect((await api.approveOrder(approver.headers, order.id)).status).toBe(200);
+    const body = {
+      id: newId(),
+      supplierId: supplier.id,
+      purchaseOrderId: order.id,
+      lines: [
+        { variantId: rice.variantId, qtyMilli: 10_000, costPaisa: 10_500 },
+        // 2 of the 3 for ৳666.67 is 33,334 a piece: rounding, not a price difference.
+        { variantId: oil.variantId, qtyMilli: 2000, lineTotalPaisa: 66_667 },
+        { variantId: salt.variantId, qtyMilli: 1000, costPaisa: 5000 },
+      ],
+    };
+    const created = await api.createReceipt(owner.headers, body);
+    expect(created.status).toBe(201);
+    const matching = created.body.data.warnings.filter((warning: { kind: string }) =>
+      ["po_cost_mismatch", "not_on_order"].includes(warning.kind),
+    );
+    expect(matching).toEqual([
+      expect.objectContaining({
+        lineNo: 1,
+        variantId: rice.variantId,
+        kind: "po_cost_mismatch",
+        orderCostPaisa: 10_000,
+        billCostPaisa: 10_500,
+      }),
+      expect.objectContaining({ lineNo: 3, variantId: salt.variantId, kind: "not_on_order" }),
+    ]);
+
+    // Without cost.view the warning is there, the amounts are not.
+    const receiver = await staff(created.body.data.branch.id, PURCHASING_PERMISSIONS);
+    const seen = await api.getReceipt(receiver.headers, body.id);
+    const seenMismatch = seen.body.data.warnings.find(
+      (warning: { kind: string }) => warning.kind === "po_cost_mismatch",
+    );
+    expect(Object.keys(seenMismatch).sort()).toEqual(["kind", "lineNo", "message", "variantId"]);
+
+    const blocked = await api.postReceipt(owner.headers, body.id);
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.details.rule).toBe("COST_WARNINGS_UNACKNOWLEDGED");
+    const posted = await api.postReceipt(owner.headers, body.id, true);
+    expect(posted.status).toBe(200);
+    expect(posted.body.data.warnings).toEqual([]);
+    const actions = await db.select().from(auditLog).where(eq(auditLog.entityId, body.id));
+    const postedRow = actions.find((row) => row.action === "goods_receipt.posted");
+    expect(postedRow?.after).toMatchObject({
+      acknowledgedWarnings: expect.arrayContaining([
+        { lineNo: 1, kind: "po_cost_mismatch" },
+        { lineNo: 3, kind: "not_on_order" },
+      ]),
+    });
   });
 });

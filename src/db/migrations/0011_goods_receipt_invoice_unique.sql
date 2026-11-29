@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "goods_receipts_supplier_invoice_uq" ON "goods_receipts" USING btree ("supplier_id",lower(btrim("supplier_invoice_no"))) WHERE "goods_receipts"."status" = 'posted' and "goods_receipts"."supplier_invoice_no" is not null;

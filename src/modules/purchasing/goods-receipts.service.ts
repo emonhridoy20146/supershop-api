@@ -173,7 +173,15 @@ interface Warning {
   readonly changeBp?: number;
   readonly pricePaisa?: number;
   readonly mrpPaisa?: number;
+  readonly orderCostPaisa?: number;
+  readonly billCostPaisa?: number;
 }
+
+/**
+ * Unit costs derived from line totals are each rounded to the paisa, so a bill line that matches
+ * its order line can differ from it by one paisa per unit (PUR-08).
+ */
+const ORDER_COST_TOLERANCE_PAISA = 1;
 
 /** The amounts behind a warning are cost data: only for callers with `cost.view`. */
 function toWarningDto(warning: Warning, withCost: boolean): GoodsReceiptWarningDto {
@@ -188,7 +196,7 @@ function toWarningDto(warning: Warning, withCost: boolean): GoodsReceiptWarningD
 
 async function computeWarnings(
   database: DbOrTx,
-  receipt: Pick<GoodsReceiptRow, "branchId" | "discountPaisa" | "chargesPaisa">,
+  receipt: Pick<GoodsReceiptRow, "branchId" | "discountPaisa" | "chargesPaisa" | "purchaseOrderId">,
   items: readonly GoodsReceiptItemRow[],
   /** Costs read under the posting lock; read from the database when omitted (drafts). */
   lockedCosts?: ReadonlyMap<string, { avgCostPaisa: number; lastCostPaisa: number | null }>,
@@ -206,6 +214,14 @@ async function computeWarnings(
   const costs =
     lockedCosts ??
     (await receiptsRepository.variantCostsOf(database, receipt.branchId, variantIds));
+  const orderLines = receipt.purchaseOrderId
+    ? new Map(
+        (await purchaseOrders.orderLines(database, receipt.purchaseOrderId)).map((line) => [
+          line.id,
+          line,
+        ]),
+      )
+    : null;
   const landed = landedCosts(items, receipt, recoverable);
   const warnings: Warning[] = [];
   items.forEach((item, index) => {
@@ -246,6 +262,26 @@ async function computeWarnings(
         pricePaisa,
         mrpPaisa: item.mrpPaisa,
       });
+    }
+    // Matching against the purchase order (PUR-08): price agreed vs price billed, and goods
+    // delivered that were never ordered.
+    if (orderLines) {
+      const orderLine = item.purchaseOrderItemId ? orderLines.get(item.purchaseOrderItemId) : null;
+      if (!orderLine) {
+        warnings.push({
+          ...base,
+          kind: "not_on_order",
+          message: `${variant.sku} is not on the purchase order`,
+        });
+      } else if (Math.abs(item.costPaisa - orderLine.costPaisa) > ORDER_COST_TOLERANCE_PAISA) {
+        warnings.push({
+          ...base,
+          kind: "po_cost_mismatch",
+          message: `The bill's cost of ${variant.sku} is ${item.costPaisa > orderLine.costPaisa ? "higher" : "lower"} than on the purchase order`,
+          orderCostPaisa: orderLine.costPaisa,
+          billCostPaisa: item.costPaisa,
+        });
+      }
     }
   });
   return warnings;
@@ -679,6 +715,25 @@ export async function post(
     const current = await lockVisible(tx, context, id);
     if (current.status === "posted") return current;
     await requireActiveSupplier(tx, current.supplierId);
+    if (current.supplierInvoiceNo !== null) {
+      const duplicate = await receiptsRepository.lockPostedInvoice(
+        tx,
+        current.supplierId,
+        current.supplierInvoiceNo,
+        id,
+      );
+      if (duplicate) {
+        throw ruleError(
+          BUSINESS_RULES.DUPLICATE_SUPPLIER_INVOICE,
+          `Invoice ${current.supplierInvoiceNo} of this supplier is already on receipt ${duplicate.number ?? ""}`,
+          {
+            supplierInvoiceNo: current.supplierInvoiceNo,
+            goodsReceiptId: duplicate.id,
+            goodsReceiptNumber: duplicate.number,
+          },
+        );
+      }
+    }
     const items = await receiptsRepository.receiptItems(tx, id);
     const variants = await lineVariants(
       tx,
@@ -894,10 +949,33 @@ export function findReceiptLines(
   return receiptsRepository.findReceiptItems(database, itemIds);
 }
 
-/** Stock value per whole unit that a posted receipt line brought in (charged and free units). */
-export function netUnitValue(item: GoodsReceiptItemRow): Paisa | null {
-  if (item.netValuePaisa === null) return null;
-  return unitCostOf(item.netValuePaisa, item.qtyMilli + item.freeQtyMilli);
+/**
+ * What the supplier was paid per unit of each line of these posted receipts (D-051): the line's
+ * bill total less its share of the bill discount, VAT included, supplier charges left out, over
+ * charged and free units together, so returning a whole line never credits more than was billed.
+ */
+export async function billedUnitValues(
+  database: DbOrTx,
+  receiptIds: readonly string[],
+): Promise<Map<string, Paisa>> {
+  const values = new Map<string, Paisa>();
+  for (const receiptId of new Set(receiptIds)) {
+    const receipt = await receiptsRepository.findReceipt(database, receiptId);
+    if (!receipt || receipt.status !== "posted") continue;
+    const items = await receiptsRepository.receiptItems(database, receiptId);
+    const discounts = spreadOverLines(
+      receipt.discountPaisa,
+      items.map((item) => ({
+        valuePaisa: item.lineTotalPaisa,
+        qtyMilli: item.qtyMilli + item.freeQtyMilli,
+      })),
+    );
+    items.forEach((item, index) => {
+      const billed = subtractPaisa(paisa(item.lineTotalPaisa), discounts[index] ?? paisa(0));
+      values.set(item.id, unitCostOf(billed, item.qtyMilli + item.freeQtyMilli));
+    });
+  }
+  return values;
 }
 
 export interface ReturnAgainstReceipt {

@@ -78,6 +78,13 @@
       "when": 1795947732460,
       "tag": "0010_supplier_ledger_ref_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795965167501,
+      "tag": "0011_goods_receipt_invoice_unique",
+      "breakpoints": true
     }
   ]
 }

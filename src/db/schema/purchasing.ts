@@ -15,6 +15,7 @@ import {
   primaryKey,
   text,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { variantPacks, variants } from "./catalog";
@@ -162,6 +163,10 @@ export const goodsReceipts = pgTable(
     index("goods_receipts_business_date_idx").on(t.branchId, t.businessDate),
     index("goods_receipts_created_by_idx").on(t.createdBy),
     index("goods_receipts_posted_by_idx").on(t.postedBy),
+    // PUR-08: one supplier invoice is booked once (case and spaces at the ends ignored).
+    uniqueIndex("goods_receipts_supplier_invoice_uq")
+      .on(t.supplierId, sql`lower(btrim(${t.supplierInvoiceNo}))`)
+      .where(sql`${t.status} = 'posted' and ${t.supplierInvoiceNo} is not null`),
     check(
       "goods_receipts_amounts_ck",
       sql`${t.subtotalPaisa} >= 0 and ${t.discountPaisa} >= 0 and ${t.chargesPaisa} >= 0 and ${t.vatPaisa} >= 0 and ${t.totalPaisa} >= 0`,
