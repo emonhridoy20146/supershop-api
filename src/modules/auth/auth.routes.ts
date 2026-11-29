@@ -3,6 +3,7 @@ import {
   idParamSchema,
   loginBodySchema,
   revokeAllSessionsBodySchema,
+  setOwnPinBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { forbidden } from "../../lib/errors";
@@ -94,5 +95,17 @@ authRouter.post(
   async (req, res) => {
     const { body } = input(req, passwordSchemas);
     res.json({ data: await authService.changePassword(authedCtx(req), body) });
+  },
+);
+
+const pinSchemas = { body: setOwnPinBodySchema };
+authRouter.post(
+  "/pin",
+  requireAuth(),
+  credentialCheckLimiter,
+  validate(pinSchemas),
+  async (req, res) => {
+    const { body } = input(req, pinSchemas);
+    res.json({ data: await authService.changePin(authedCtx(req), body) });
   },
 );

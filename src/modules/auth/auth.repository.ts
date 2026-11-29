@@ -85,6 +85,18 @@ export async function updatePassword(
     .where(eq(users.id, userId));
 }
 
+export async function updatePin(
+  database: DbOrTx,
+  userId: string,
+  pinHash: string,
+  at: Date,
+): Promise<void> {
+  await database
+    .update(users)
+    .set({ pinHash, pinChangedAt: at, updatedAt: at, updatedBy: userId })
+    .where(eq(users.id, userId));
+}
+
 const branchColumns = { id: branches.id, code: branches.code, name: branches.name };
 
 /** Active branches for the branch switcher: all of them for an owner, else the assigned ones. */

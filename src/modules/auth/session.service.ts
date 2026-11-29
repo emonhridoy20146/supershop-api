@@ -37,3 +37,24 @@ export async function authenticate(
   }
   return { session, user, access: await loadAccess(user, database) };
 }
+
+/** Ends a user's sessions (deactivation, password reset, role change …); returns how many. */
+export async function endSessionsOfUser(
+  database: DbOrTx,
+  userId: string,
+  reason: sessionRepository.SessionEndReason,
+  exceptSessionId?: string,
+): Promise<number> {
+  const ended = await sessionRepository.revokeUserSessions(
+    database,
+    userId,
+    reason,
+    new Date(),
+    exceptSessionId,
+  );
+  return ended.length;
+}
+
+export function liveSessionsOf(userId: string, now: Date = new Date(), database: DbOrTx = db) {
+  return sessionRepository.listLiveSessions(database, userId, now);
+}

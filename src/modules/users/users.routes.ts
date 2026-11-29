@@ -1,0 +1,163 @@
+import {
+  createUserBodySchema,
+  deactivateUserBodySchema,
+  idParamSchema,
+  resetPasswordBodySchema,
+  setPinBodySchema,
+  setUserBranchesBodySchema,
+  setUserRolesBodySchema,
+  updateUserBodySchema,
+  userListQuerySchema,
+} from "@supershop/shared";
+import { Router } from "express";
+import { listMeta } from "../../lib/pagination";
+import { authedCtx } from "../../lib/request-context";
+import { requireAuth, requirePermission } from "../../middleware/auth";
+import { input, validate } from "../../middleware/validate";
+import * as usersService from "./users.service";
+
+/** /api/v1/users — staff user management (AUTH-08). */
+export const usersRouter: Router = Router();
+
+const listSchemas = { query: userListQuerySchema };
+usersRouter.get(
+  "/",
+  requireAuth(),
+  requirePermission("user.view"),
+  validate(listSchemas),
+  async (req, res) => {
+    const { query } = input(req, listSchemas);
+    const result = await usersService.list(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
+
+const createSchemas = { body: createUserBodySchema };
+usersRouter.post(
+  "/",
+  requireAuth(),
+  requirePermission("user.create"),
+  validate(createSchemas),
+  async (req, res) => {
+    const { body } = input(req, createSchemas);
+    const { result, created } = await usersService.create(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: result });
+  },
+);
+
+const idSchemas = { params: idParamSchema };
+usersRouter.get(
+  "/:id",
+  requireAuth(),
+  requirePermission("user.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await usersService.get(authedCtx(req), params.id) });
+  },
+);
+
+const updateSchemas = { params: idParamSchema, body: updateUserBodySchema };
+usersRouter.patch(
+  "/:id",
+  requireAuth(),
+  requirePermission("user.update"),
+  validate(updateSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateSchemas);
+    res.json({ data: await usersService.update(authedCtx(req), params.id, body) });
+  },
+);
+
+const rolesSchemas = { params: idParamSchema, body: setUserRolesBodySchema };
+usersRouter.put(
+  "/:id/roles",
+  requireAuth(),
+  requirePermission("user.update"),
+  validate(rolesSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, rolesSchemas);
+    res.json({ data: await usersService.setRoles(authedCtx(req), params.id, body.roleIds) });
+  },
+);
+
+const branchesSchemas = { params: idParamSchema, body: setUserBranchesBodySchema };
+usersRouter.put(
+  "/:id/branches",
+  requireAuth(),
+  requirePermission("user.update"),
+  validate(branchesSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, branchesSchemas);
+    res.json({ data: await usersService.setBranches(authedCtx(req), params.id, body.branchIds) });
+  },
+);
+
+const deactivateSchemas = { params: idParamSchema, body: deactivateUserBodySchema };
+usersRouter.post(
+  "/:id/deactivate",
+  requireAuth(),
+  requirePermission("user.deactivate"),
+  validate(deactivateSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, deactivateSchemas);
+    res.json({ data: await usersService.deactivate(authedCtx(req), params.id, body.reason) });
+  },
+);
+
+usersRouter.post(
+  "/:id/activate",
+  requireAuth(),
+  requirePermission("user.deactivate"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await usersService.activate(authedCtx(req), params.id) });
+  },
+);
+
+const resetSchemas = { params: idParamSchema, body: resetPasswordBodySchema };
+usersRouter.post(
+  "/:id/reset-password",
+  requireAuth(),
+  requirePermission("user.password.reset"),
+  validate(resetSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, resetSchemas);
+    res.json({ data: await usersService.resetPassword(authedCtx(req), params.id, body.password) });
+  },
+);
+
+const pinSchemas = { params: idParamSchema, body: setPinBodySchema };
+usersRouter.post(
+  "/:id/pin",
+  requireAuth(),
+  requirePermission("user.pin.reset"),
+  validate(pinSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, pinSchemas);
+    res.json({ data: await usersService.setPin(authedCtx(req), params.id, body.pin) });
+  },
+);
+
+usersRouter.get(
+  "/:id/sessions",
+  requireAuth(),
+  requirePermission("user.sessions.manage"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await usersService.listSessions(authedCtx(req), params.id) });
+  },
+);
+
+usersRouter.post(
+  "/:id/sessions/revoke-all",
+  requireAuth(),
+  requirePermission("user.sessions.manage"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await usersService.revokeSessions(authedCtx(req), params.id) });
+  },
+);

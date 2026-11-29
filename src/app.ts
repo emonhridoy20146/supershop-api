@@ -11,6 +11,8 @@ import { requestId } from "./middleware/request-id";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { healthRouter } from "./modules/health/health.routes";
+import { rolesRouter } from "./modules/users/roles.routes";
+import { usersRouter } from "./modules/users/users.routes";
 
 export interface AppOptions {
   /** Mounts extra routers before the 404 handler. Tests only. */
@@ -51,6 +53,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/health", healthRouter);
   app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/audit", auditRouter);
+  app.use("/api/v1/users", usersRouter);
+  app.use("/api/v1/roles", rolesRouter);
 
   options.mount?.(app);
   app.use(notFound);

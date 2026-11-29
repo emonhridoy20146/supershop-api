@@ -304,3 +304,36 @@ export async function changePassword(
     return { endedSessions: ended.length };
   });
 }
+
+/** Sets the caller's own POS PIN after confirming their password; other sessions end. */
+export async function changePin(
+  context: AuthedContext,
+  input: { currentPassword: string; pin: string },
+): Promise<{ endedSessions: number }> {
+  const user = await authRepository.findUser(db, context.actor.id);
+  if (!user?.passwordHash) throw notFound("User");
+  if (!(await verifySecret(user.passwordHash, input.currentPassword))) {
+    throw ruleError(BUSINESS_RULES.CURRENT_PASSWORD_INVALID, "The current password is incorrect", {
+      field: "currentPassword",
+    });
+  }
+  const pinHash = await hashSecret(input.pin);
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    await authRepository.updatePin(tx, user.id, pinHash, now);
+    const ended = await sessionRepository.revokeUserSessions(
+      tx,
+      user.id,
+      "pin_changed",
+      now,
+      context.actor.sessionId,
+    );
+    await audit.record(tx, context, {
+      action: "auth.pin_changed",
+      entityType: "user",
+      entityId: user.id,
+      after: { otherSessionsEnded: ended.length, hadPin: user.pinHash !== null },
+    });
+    return { endedSessions: ended.length };
+  });
+}
