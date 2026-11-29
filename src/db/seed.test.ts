@@ -186,6 +186,26 @@ describe("seedDatabase", () => {
       expect(await permissionsOf(tx, "owner")).toContain("sale.void");
       expect(await permissionsOf(tx, "cashier")).not.toContain("sale.void");
     }));
+
+  it("adds the AUTH-10 roles to a database seeded before they existed", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      const added = ["supervisor", "area_manager", "picker", "system_admin"] as const;
+      // Simulate a database from before these roles were seeded.
+      for (const key of added) {
+        const [role] = await tx.select().from(roles).where(eq(roles.key, key));
+        if (!role) throw new Error(`seed did not create ${key}`);
+        await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, role.id));
+        await tx.delete(roles).where(eq(roles.id, role.id));
+      }
+      const result = await seedDatabase(tx, OPTIONS);
+      expect(result.rolesCreated.sort()).toEqual([...added].sort());
+      for (const key of added) {
+        expect(await permissionsOf(tx, key)).toEqual([...DEFAULT_ROLE_PERMISSIONS[key]].sort());
+        const [role] = await tx.select().from(roles).where(eq(roles.key, key));
+        expect(role).toMatchObject({ isSystem: true, audience: "staff", isActive: true });
+      }
+    }));
 });
 
 describe("seed audit trail", () => {
