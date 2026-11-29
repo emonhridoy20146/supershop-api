@@ -36,10 +36,12 @@ import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
 import { supplierProductsRouter, suppliersRouter } from "./modules/suppliers/suppliers.routes";
 import { savedViewsRouter } from "./modules/saved-views/saved-views.routes";
+import { goodsReceiptsRouter } from "./modules/purchasing/goods-receipts.routes";
 import {
   publicPurchaseOrdersRouter,
   purchaseOrdersRouter,
 } from "./modules/purchasing/purchase-orders.routes";
+import { purchaseReturnsRouter } from "./modules/purchasing/purchase-returns.routes";
 import { priceChangesRouter } from "./modules/pricing/price-changes.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
@@ -112,6 +114,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);
   app.use("/api/v1/public/purchase-orders", publicPurchaseOrdersRouter);
+  app.use("/api/v1/goods-receipts", goodsReceiptsRouter);
+  app.use("/api/v1/purchase-returns", purchaseReturnsRouter);
 
   options.mount?.(app);
   app.use(notFound);
