@@ -86,7 +86,7 @@ export async function create(
         createdBy: context.actor.id,
         updatedBy: context.actor.id,
       });
-      await createTerminalSeries(tx, body.branchId, terminal.id);
+      await createTerminalSeries(tx, body.branchId, terminal.id, branch.invoicePrefix);
       await audit.record(tx, context, {
         action: "terminal.created",
         entityType: "terminal",

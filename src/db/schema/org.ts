@@ -1,6 +1,12 @@
-import { DOCUMENT_TYPES } from "@supershop/shared";
+import {
+  BRANCH_FORMATS,
+  BRANCH_SIZE_CLASSES,
+  DOCUMENT_TYPES,
+  VAT_REGISTRATION_TYPES,
+} from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -21,6 +27,9 @@ import { files } from "./files";
 import { users } from "./users";
 
 export const terminalType = pgEnum("terminal_type", ["web", "desktop"]);
+export const branchFormat = pgEnum("branch_format", BRANCH_FORMATS);
+export const branchSizeClass = pgEnum("branch_size_class", BRANCH_SIZE_CLASSES);
+export const vatRegistrationType = pgEnum("vat_registration_type", VAT_REGISTRATION_TYPES);
 export const settingsScope = pgEnum("settings_scope", ["global", "branch"]);
 
 /** Documents that take a number from `number_series` (docs/07-business-rules.md §6). */
@@ -67,6 +76,43 @@ export interface OpeningHoursDay {
   closes: string | null;
 }
 
+/** Planned staff per position (ORG-10). */
+export interface StaffingTemplateRow {
+  position: string;
+  headcount: number;
+}
+
+/**
+ * Regions/areas grouping branches (ORG-11), at most three levels deep. `depth` is 1 for a
+ * top-level region and is kept by the service when a region moves.
+ */
+export const regions = pgTable(
+  "regions",
+  {
+    id: id(),
+    code: text().notNull().unique("regions_code_uq"),
+    name: text().notNull(),
+    description: text(),
+    parentId: uuid().references((): AnyPgColumn => regions.id, restrict),
+    depth: smallint().notNull(),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("regions_name_lower_uq").on(sql`lower(${t.name})`),
+    index("regions_parent_id_idx").on(t.parentId),
+    index("regions_created_by_idx").on(t.createdBy),
+    index("regions_updated_by_idx").on(t.updatedBy),
+    check("regions_code_ck", sql`${t.code} ~ '^[A-Z0-9]{2,8}$'`),
+    check("regions_depth_ck", sql`${t.depth} between 1 and 3`),
+    check("regions_parent_ck", sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  ],
+);
+
 export const branches = pgTable(
   "branches",
   {
@@ -78,6 +124,23 @@ export const branches = pgTable(
     email: text(),
     openingHours: jsonb().$type<OpeningHoursDay[]>().notNull().default([]),
     isActive: boolean().notNull().default(true),
+    // Profile (ORG-10)
+    regionId: uuid().references(() => regions.id, restrict),
+    format: branchFormat(),
+    sizeClass: branchSizeClass(),
+    sellingAreaSqft: integer(),
+    hasFreshSection: boolean().notNull().default(false),
+    counterCount: smallint().notNull().default(0),
+    staffingTemplate: jsonb().$type<StaffingTemplateRow[]>().notNull().default([]),
+    // VAT (ORG-12)
+    bin: text(),
+    vatRegistrationType: vatRegistrationType(),
+    vatRegisteredAddress: text(),
+    invoicePrefix: text().notNull().default(""),
+    // 8 pm closing rule (ORG-15)
+    closingRuleExempt: boolean().notNull().default(false),
+    closingRuleExemptionRef: text(),
+    closingRuleExemptUntil: date({ mode: "string" }),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -87,7 +150,20 @@ export const branches = pgTable(
   (t) => [
     index("branches_created_by_idx").on(t.createdBy),
     index("branches_updated_by_idx").on(t.updatedBy),
+    index("branches_region_id_idx").on(t.regionId),
     check("branches_code_ck", sql`${t.code} ~ '^[A-Z0-9]{2,4}$'`),
+    check("branches_invoice_prefix_ck", sql`${t.invoicePrefix} ~ '^[A-Z0-9]{0,6}$'`),
+    check("branches_bin_ck", sql`${t.bin} ~ '^[0-9]{9}([0-9]{4})?$'`),
+    check("branches_counter_count_ck", sql`${t.counterCount} between 0 and 200`),
+    check("branches_selling_area_ck", sql`${t.sellingAreaSqft} > 0`),
+    check(
+      "branches_unit_bin_ck",
+      sql`${t.vatRegistrationType} is distinct from 'unit' or ${t.bin} is not null`,
+    ),
+    check(
+      "branches_closing_exemption_ck",
+      sql`not ${t.closingRuleExempt} or ${t.closingRuleExemptionRef} is not null`,
+    ),
   ],
 );
 

@@ -15,6 +15,7 @@ import { healthRouter } from "./modules/health/health.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
 import { businessRouter } from "./modules/org/business.routes";
 import { numberSeriesRouter } from "./modules/org/number-series.routes";
+import { regionsRouter } from "./modules/org/regions.routes";
 import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
@@ -63,6 +64,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/roles", rolesRouter);
   app.use("/api/v1/business", businessRouter);
   app.use("/api/v1/branches", branchesRouter);
+  app.use("/api/v1/regions", regionsRouter);
   app.use("/api/v1/terminals", terminalsRouter);
   app.use("/api/v1/settings", settingsRouter);
   app.use("/api/v1/number-series", numberSeriesRouter);

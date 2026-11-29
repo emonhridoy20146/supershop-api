@@ -19,13 +19,19 @@ import * as seriesRepository from "./number-series.repository";
 
 type SeriesView = NonNullable<Awaited<ReturnType<typeof seriesRepository.findSeries>>>;
 
-function defaultRow(branchId: string, terminalId: string | null, docType: DocumentType) {
+function defaultRow(
+  branchId: string,
+  terminalId: string | null,
+  docType: DocumentType,
+  invoicePrefix = "",
+) {
   return {
     id: newId(),
     branchId,
     terminalId,
     docType,
-    prefix: DEFAULT_DOCUMENT_PREFIXES[docType],
+    // Counter series take the branch's invoice prefix (ORG-12); others their document default.
+    prefix: isTerminalDocumentType(docType) ? invoicePrefix : DEFAULT_DOCUMENT_PREFIXES[docType],
     padding: DEFAULT_NUMBER_PADDING,
   };
 }
@@ -41,12 +47,27 @@ export function createBranchSeries(tx: Tx, branchId: string): Promise<void> {
 }
 
 /** Series a new terminal needs: its own invoice series (docs/07-business-rules.md §6.2). */
-export function createTerminalSeries(tx: Tx, branchId: string, terminalId: string): Promise<void> {
+export function createTerminalSeries(
+  tx: Tx,
+  branchId: string,
+  terminalId: string,
+  invoicePrefix: string,
+): Promise<void> {
   return seriesRepository.insertSeries(
     tx,
     DOCUMENT_TYPES.filter(isTerminalDocumentType).map((type) =>
-      defaultRow(branchId, terminalId, type),
+      defaultRow(branchId, terminalId, type, invoicePrefix),
     ),
+  );
+}
+
+/** Applies a branch's new invoice prefix to the invoice series of all its counters. */
+export function setBranchInvoicePrefix(tx: Tx, branchId: string, prefix: string): Promise<number> {
+  return seriesRepository.setTerminalSeriesPrefix(
+    tx,
+    branchId,
+    DOCUMENT_TYPES.filter(isTerminalDocumentType),
+    prefix,
   );
 }
 
@@ -71,7 +92,12 @@ export async function issueNumber(
   const lookup = { branchId: key.branchId, terminalId, docType: key.docType };
   let locked = await seriesRepository.lockSeries(tx, lookup);
   if (!locked) {
-    await seriesRepository.insertSeries(tx, [defaultRow(key.branchId, terminalId, key.docType)]);
+    const invoicePrefix = terminalId
+      ? await seriesRepository.branchInvoicePrefix(tx, key.branchId)
+      : "";
+    await seriesRepository.insertSeries(tx, [
+      defaultRow(key.branchId, terminalId, key.docType, invoicePrefix),
+    ]);
     locked = await seriesRepository.lockSeries(tx, lookup);
   }
   if (!locked) throw new Error("number series could not be created");

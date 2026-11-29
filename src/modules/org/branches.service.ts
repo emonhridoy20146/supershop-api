@@ -1,9 +1,16 @@
 import {
+  branchLegalIssues,
   BUSINESS_RULES,
+  businessDateOf,
+  closingRuleStatus,
   CONFLICT_REASONS,
+  SHOP_CLOSING_TIME,
   type BranchDto,
-  type OpeningHours,
+  type createBranchBodySchema,
+  type RegionRefDto,
+  type updateBranchBodySchema,
 } from "@supershop/shared";
+import type { z } from "zod";
 import { db, type DbOrTx } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import {
@@ -19,7 +26,11 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as branchesRepository from "./branches.repository";
 import type { BranchRow } from "./branches.repository";
-import { createBranchSeries } from "./number-series.service";
+import { createBranchSeries, setBranchInvoicePrefix } from "./number-series.service";
+import { regionRefs, regionSubtreeIds, requireActiveRegion } from "./regions.service";
+
+type CreateBranchInput = z.output<typeof createBranchBodySchema>;
+type UpdateBranchInput = z.output<typeof updateBranchBodySchema>;
 
 export interface BranchRef {
   readonly id: string;
@@ -48,7 +59,7 @@ export async function requireActiveBranches(
   return rows.map(({ id, code, name }) => ({ id, code, name }));
 }
 
-function toDto(row: BranchRow, terminalCount: number): BranchDto {
+function toDto(row: BranchRow, terminalCount: number, region: RegionRefDto | null): BranchDto {
   return {
     id: row.id,
     code: row.code,
@@ -59,17 +70,40 @@ function toDto(row: BranchRow, terminalCount: number): BranchDto {
     openingHours: row.openingHours,
     isActive: row.isActive,
     terminalCount,
+    region,
+    format: row.format,
+    sizeClass: row.sizeClass,
+    sellingAreaSqft: row.sellingAreaSqft,
+    hasFreshSection: row.hasFreshSection,
+    counterCount: row.counterCount,
+    staffingTemplate: row.staffingTemplate,
+    bin: row.bin,
+    vatRegistrationType: row.vatRegistrationType,
+    vatRegisteredAddress: row.vatRegisteredAddress,
+    invoicePrefix: row.invoicePrefix,
+    closingRule: {
+      closesBy: SHOP_CLOSING_TIME,
+      exempt: row.closingRuleExempt,
+      exemptionRef: row.closingRuleExemptionRef,
+      exemptUntil: row.closingRuleExemptUntil,
+      status: closingRuleStatus(row, businessDateOf(new Date())),
+    },
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
 async function withCounts(rows: readonly BranchRow[]): Promise<BranchDto[]> {
-  const counts = await branchesRepository.terminalCounts(
-    db,
-    rows.map((row) => row.id),
+  const [counts, regions] = await Promise.all([
+    branchesRepository.terminalCounts(
+      db,
+      rows.map((row) => row.id),
+    ),
+    regionRefs(rows.map((row) => row.regionId)),
+  ]);
+  return rows.map((row) =>
+    toDto(row, counts.get(row.id) ?? 0, row.regionId ? (regions.get(row.regionId) ?? null) : null),
   );
-  return rows.map((row) => toDto(row, counts.get(row.id) ?? 0));
 }
 
 function canSee(context: AuthedContext, branchId: string): boolean {
@@ -92,7 +126,28 @@ function snapshot(row: BranchRow) {
     email: row.email,
     openingHours: row.openingHours,
     isActive: row.isActive,
+    regionId: row.regionId,
+    format: row.format,
+    sizeClass: row.sizeClass,
+    sellingAreaSqft: row.sellingAreaSqft,
+    hasFreshSection: row.hasFreshSection,
+    counterCount: row.counterCount,
+    staffingTemplate: row.staffingTemplate,
+    bin: row.bin,
+    vatRegistrationType: row.vatRegistrationType,
+    vatRegisteredAddress: row.vatRegisteredAddress,
+    invoicePrefix: row.invoicePrefix,
+    closingRuleExempt: row.closingRuleExempt,
+    closingRuleExemptionRef: row.closingRuleExemptionRef,
+    closingRuleExemptUntil: row.closingRuleExemptUntil,
   };
+}
+
+function assertLegalFields(branch: Parameters<typeof branchLegalIssues>[0]): void {
+  const issues = branchLegalIssues(branch);
+  if (issues.length > 0) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", issues);
+  }
 }
 
 export async function list(
@@ -100,15 +155,17 @@ export async function list(
   query: {
     status: "active" | "inactive" | "all";
     q?: string | undefined;
+    regionId?: string | undefined;
     page: number;
     pageSize: number;
     sort: { field: "code" | "name" | "createdAt"; direction: "asc" | "desc" };
   },
 ): Promise<{ rows: BranchDto[]; total: number }> {
-  const { page, pageSize, sort, ...filters } = query;
+  const { page, pageSize, sort, regionId, ...filters } = query;
+  const regionIds = regionId ? await regionSubtreeIds(regionId) : undefined;
   const result = await branchesRepository.listBranches(
     db,
-    { ...filters, scope: context.actor.branchIds },
+    { ...filters, regionIds, scope: context.actor.branchIds },
     { page, pageSize, sort },
   );
   return { rows: await withCounts(result.rows), total: result.total };
@@ -123,15 +180,7 @@ export async function get(context: AuthedContext, id: string): Promise<BranchDto
 /** Creates a branch (ORG-02) with its document number series. Idempotent on `id`. */
 export async function create(
   context: AuthedContext,
-  body: {
-    id: string;
-    code: string;
-    name: string;
-    address: string | null;
-    phone: string | null;
-    email: string | null;
-    openingHours: OpeningHours;
-  },
+  body: CreateBranchInput,
 ): Promise<{ branch: BranchDto; created: boolean }> {
   const existing = await branchesRepository.findBranch(db, body.id);
   if (existing) {
@@ -140,6 +189,8 @@ export async function create(
       throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different branch already has this id");
     return { branch: await get(context, existing.id), created: false };
   }
+  assertLegalFields(body);
+  if (body.regionId) await requireActiveRegion(body.regionId, "regionId");
   if (await branchesRepository.isCodeTaken(db, body.code)) {
     throw duplicateError("code", "Another branch already uses this code");
   }
@@ -163,7 +214,9 @@ export async function create(
       });
       return branch;
     });
-    return { branch: toDto(row, 0), created: true };
+    const [dto] = await withCounts([row]);
+    if (!dto) throw notFound("Branch");
+    return { branch: dto, created: true };
   } catch (error) {
     if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "branches_code_uq")) {
       throw duplicateError("code", "Another branch already uses this code");
@@ -172,17 +225,14 @@ export async function create(
   }
 }
 
+/**
+ * Edits a branch (ORG-02, 10, 12, 15). A new invoice prefix is applied to the invoice series of
+ * every counter of the branch in the same transaction, so printed invoices carry it at once.
+ */
 export async function update(
   context: AuthedContext,
   id: string,
-  body: {
-    name?: string | undefined;
-    address?: string | null | undefined;
-    phone?: string | null | undefined;
-    email?: string | null | undefined;
-    openingHours?: OpeningHours | undefined;
-    ifUnmodifiedSince?: string | undefined;
-  },
+  body: UpdateBranchInput,
 ): Promise<BranchDto> {
   const current = await loadVisible(context, id);
   if (body.ifUnmodifiedSince && current.updatedAt.getTime() > Date.parse(body.ifUnmodifiedSince)) {
@@ -192,19 +242,27 @@ export async function update(
     );
   }
   const changes = changesOf(body);
+  assertLegalFields({ ...current, ...changes });
+  if (changes.regionId && changes.regionId !== current.regionId) {
+    await requireActiveRegion(changes.regionId, "regionId");
+  }
   const row = await db.transaction(async (tx) => {
     const updated = await branchesRepository.updateBranch(tx, id, {
       ...changes,
       updatedAt: new Date(),
       updatedBy: context.actor.id,
     });
+    const reprefixedSeries =
+      changes.invoicePrefix !== undefined && changes.invoicePrefix !== current.invoicePrefix
+        ? await setBranchInvoicePrefix(tx, id, changes.invoicePrefix)
+        : 0;
     await audit.record(tx, context, {
       action: "branch.updated",
       entityType: "branch",
       entityId: id,
       branchId: id,
       before: snapshot(current),
-      after: snapshot(updated),
+      after: { ...snapshot(updated), ...(reprefixedSeries > 0 ? { reprefixedSeries } : {}) },
     });
     return updated;
   });

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { branches, numberSeries, terminals } from "../../db/schema";
 
@@ -75,4 +75,32 @@ export async function updateSeries(
   values: Partial<typeof numberSeries.$inferInsert>,
 ): Promise<void> {
   await tx.update(numberSeries).set(values).where(eq(numberSeries.id, id));
+}
+
+export async function setTerminalSeriesPrefix(
+  tx: Tx,
+  branchId: string,
+  docTypes: readonly NumberSeriesRow["docType"][],
+  prefix: string,
+): Promise<number> {
+  const rows = await tx
+    .update(numberSeries)
+    .set({ prefix, updatedAt: new Date() })
+    .where(
+      and(
+        eq(numberSeries.branchId, branchId),
+        isNotNull(numberSeries.terminalId),
+        inArray(numberSeries.docType, [...docTypes]),
+      ),
+    )
+    .returning({ id: numberSeries.id });
+  return rows.length;
+}
+
+export async function branchInvoicePrefix(tx: Tx, branchId: string): Promise<string> {
+  const [row] = await tx
+    .select({ prefix: branches.invoicePrefix })
+    .from(branches)
+    .where(eq(branches.id, branchId));
+  return row?.prefix ?? "";
 }

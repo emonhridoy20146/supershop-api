@@ -67,6 +67,8 @@ export async function listBranches(
   filters: {
     status: "active" | "inactive" | "all";
     q?: string | undefined;
+    /** Only branches in these regions (a region and its sub-regions). */
+    regionIds?: readonly string[] | undefined;
     scope: ReadonlySet<string> | "all";
   },
   page: {
@@ -76,6 +78,7 @@ export async function listBranches(
   },
 ) {
   if (filters.scope !== "all" && filters.scope.size === 0) return { rows: [], total: 0 };
+  if (filters.regionIds && filters.regionIds.length === 0) return { rows: [], total: 0 };
   const conditions: (SQL | undefined)[] = [];
   if (filters.status !== "all") conditions.push(eq(branches.isActive, filters.status === "active"));
   if (filters.q)
@@ -86,6 +89,7 @@ export async function listBranches(
       ),
     );
   if (filters.scope !== "all") conditions.push(inArray(branches.id, [...filters.scope]));
+  if (filters.regionIds) conditions.push(inArray(branches.regionId, [...filters.regionIds]));
   const where = and(...conditions);
   const column = { code: branches.code, name: branches.name, createdAt: branches.createdAt }[
     page.sort.field
