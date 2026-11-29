@@ -143,6 +143,12 @@ describe("transfer requests (INV-04)", () => {
     const out = await request(app).get("/api/v1/transfers?direction=out").set(a.keeper.headers);
     expect(out.body.data.map((row: { id: string }) => row.id)).toEqual([id]);
     expect(out.body.meta.total).toBe(1);
+    const dated = await request(app)
+      .get("/api/v1/transfers?from=2020-01-01&to=2100-01-01&sort=number&q=TR")
+      .set(a.keeper.headers);
+    expect(dated.body.data.map((row: { id: string }) => row.id)).toEqual([id]);
+    const before = await request(app).get("/api/v1/transfers?to=2020-01-01").set(a.keeper.headers);
+    expect(before.body.data).toEqual([]);
     const incomingAtA = await request(app)
       .get("/api/v1/transfers?direction=in")
       .set(a.keeper.headers);

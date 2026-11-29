@@ -1,0 +1,251 @@
+import { eq } from "drizzle-orm";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createApp } from "../../app";
+import { db } from "../../db/client";
+import { auditLog, repackItems, repacks } from "../../db/schema";
+import { newId } from "../../lib/ids";
+import {
+  actor,
+  branchScene,
+  costOf,
+  expectLevelsMatchMovements,
+  movementsOf,
+  onHand,
+  openStock,
+  type Headers,
+} from "./doc-test-helpers";
+import { insertTestVariant } from "./test-helpers";
+
+const app = createApp();
+
+function repack(headers: Headers, body: object, id = newId()) {
+  return request(app)
+    .post("/api/v1/repacks")
+    .set(headers)
+    .send({ id, ...body });
+}
+
+/** A branch with a 50 kg sack SKU (sold by weight) at 61.37 per kg, and two pack SKUs. */
+async function sackScene() {
+  const scene = await branchScene();
+  const sack = await insertTestVariant(db, { saleType: "weight", name: "Rice 50 kg sack" });
+  const oneKg = await insertTestVariant(db, { name: "Rice 1 kg pack" });
+  const halfKg = await insertTestVariant(db, { name: "Rice 500 g pack" });
+  await openStock(app, scene.owner.headers, [
+    { variantId: sack.variantId, qtyMilli: 100_000, unitCostPaisa: 6137 },
+  ]);
+  return { ...scene, sack, oneKg, halfKg };
+}
+
+describe("repacking (CAT-10)", () => {
+  it("moves the whole input value to the outputs and records the wastage, once per id", async () => {
+    const { keeper, manager, branch, sack, oneKg, halfKg } = await sackScene();
+    const id = newId();
+    const body = {
+      input: { variantId: sack.variantId, qtyMilli: 50_000 },
+      outputs: [
+        { variantId: oneKg.variantId, qtyMilli: 30_000, contentMilli: 1000 },
+        { variantId: halfKg.variantId, qtyMilli: 37_000, contentMilli: 500 },
+      ],
+      notes: "Morning shift",
+    };
+    const created = await repack(keeper.headers, body, id);
+    expect(created.status).toBe(201);
+    expect(created.body.data).toMatchObject({
+      id,
+      branch: { id: branch.id },
+      location: { code: "FLOOR" },
+      input: { variant: { id: sack.variantId }, batch: null, qtyMilli: 50_000 },
+      outputs: [
+        { variant: { id: oneKg.variantId }, qtyMilli: 30_000, contentMilli: 1000, batch: null },
+        { variant: { id: halfKg.variantId }, qtyMilli: 37_000, contentMilli: 500, batch: null },
+      ],
+      // 50 − (30 × 1 + 37 × 0.5) = 1.5 kg lost
+      wastageMilli: 1500,
+      notes: "Morning shift",
+      createdBy: { id: keeper.id },
+    });
+    expect(created.body.data.number).toMatch(/^RP/);
+    // The keeper has no cost.view.
+    expect(created.body.data.input).not.toHaveProperty("valuePaisa");
+    expect(created.body.data.outputs[0]).not.toHaveProperty("unitCostPaisa");
+
+    const again = await repack(keeper.headers, body, id);
+    expect(again.status).toBe(200);
+    expect(await db.$count(repacks, eq(repacks.id, id))).toBe(1);
+    expect(await movementsOf("repack", id)).toHaveLength(3);
+
+    const seen = await request(app).get(`/api/v1/repacks/${id}`).set(manager.headers);
+    const { input, outputs } = seen.body.data as {
+      input: { valuePaisa: number };
+      outputs: { valuePaisa: number; unitCostPaisa: number }[];
+    };
+    // 50 kg × 61.37 = 3,068.50, split 30 : 18.5 by the input each output used.
+    expect(input.valuePaisa).toBe(306_850);
+    expect(outputs.map((output) => output.valuePaisa)).toEqual([189_804, 117_046]);
+    expect(outputs.reduce((sum, output) => sum + output.valuePaisa, 0)).toBe(input.valuePaisa);
+    // The wastage is absorbed: a 1 kg pack costs 63.27, not 61.37.
+    expect(outputs.map((output) => output.unitCostPaisa)).toEqual([6327, 3163]);
+
+    expect(await costOf(sack.variantId, branch.id)).toMatchObject({
+      onHandMilli: 50_000,
+      avgCostPaisa: 6137,
+    });
+    expect(await costOf(oneKg.variantId, branch.id)).toMatchObject({
+      onHandMilli: 30_000,
+      avgCostPaisa: 6327,
+    });
+    expect(await costOf(halfKg.variantId, branch.id)).toMatchObject({
+      onHandMilli: 37_000,
+      avgCostPaisa: 3163,
+    });
+    const movements = await movementsOf("repack", id);
+    expect(
+      Object.fromEntries(movements.map((row) => [row.variantId, [row.type, row.qtyMilli]])),
+    ).toEqual({
+      [sack.variantId]: ["repack_out", -50_000],
+      [oneKg.variantId]: ["repack_in", 30_000],
+      [halfKg.variantId]: ["repack_in", 37_000],
+    });
+    const items = await db.select().from(repackItems).where(eq(repackItems.repackId, id));
+    expect(
+      items
+        .filter((item) => item.direction === "in")
+        .reduce((sum, item) => sum + item.valuePaisa, 0),
+    ).toBe(items.find((item) => item.direction === "out")?.valuePaisa);
+    const [audit] = await db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audit).toMatchObject({ action: "repack.posted", branchId: branch.id });
+
+    const listed = await request(app).get("/api/v1/repacks").set(keeper.headers);
+    expect(listed.body.data.map((row: { id: string }) => row.id)).toEqual([id]);
+    await expectLevelsMatchMovements(sack.variantId, oneKg.variantId, halfKg.variantId);
+  });
+
+  it("refuses outputs that need more than the input, or more input than is in stock, and moves nothing", async () => {
+    const { keeper, branch, sack, oneKg, halfKg } = await sackScene();
+    const id = newId();
+    const exceeds = await repack(
+      keeper.headers,
+      {
+        input: { variantId: sack.variantId, qtyMilli: 50_000 },
+        outputs: [
+          { variantId: oneKg.variantId, qtyMilli: 40_000, contentMilli: 1000 },
+          { variantId: halfKg.variantId, qtyMilli: 21_000, contentMilli: 500 },
+        ],
+      },
+      id,
+    );
+    expect(exceeds.status).toBe(422);
+    expect(exceeds.body.error.details.rule).toBe("REPACK_EXCEEDS_INPUT");
+    const noStock = await repack(keeper.headers, {
+      input: { variantId: sack.variantId, qtyMilli: 150_000 },
+      outputs: [{ variantId: oneKg.variantId, qtyMilli: 150_000, contentMilli: 1000 }],
+    });
+    expect(noStock.status).toBe(422);
+    expect(noStock.body.error.details.rule).toBe("NEGATIVE_STOCK");
+    expect(await onHand(sack.variantId, branch.id)).toBe(100_000);
+    expect(await onHand(oneKg.variantId, branch.id)).toBe(0);
+    expect(await db.$count(repacks, eq(repacks.branchId, branch.id))).toBe(0);
+    expect(await movementsOf("repack", id)).toHaveLength(0);
+
+    // Exactly the input, nothing wasted; the id of the refused attempt is still free.
+    const exact = await repack(
+      keeper.headers,
+      {
+        input: { variantId: sack.variantId, qtyMilli: 50_000 },
+        outputs: [{ variantId: oneKg.variantId, qtyMilli: 50_000, contentMilli: 1000 }],
+      },
+      id,
+    );
+    expect(exact.status).toBe(201);
+    expect(exact.body.data.wastageMilli).toBe(0);
+    await expectLevelsMatchMovements(sack.variantId, oneKg.variantId, halfKg.variantId);
+  });
+
+  it("is forbidden without repack.create, hidden from other branches, and checks its SKUs", async () => {
+    const { keeper, branch, sack, oneKg } = await sackScene();
+    const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+    const body = {
+      input: { variantId: sack.variantId, qtyMilli: 10_000 },
+      outputs: [{ variantId: oneKg.variantId, qtyMilli: 10_000, contentMilli: 1000 }],
+    };
+    expect((await repack(cashier.headers, body)).status).toBe(403);
+    expect((await request(app).get("/api/v1/repacks").set(cashier.headers)).status).toBe(403);
+    const created = await repack(keeper.headers, body);
+    const elsewhere = await branchScene();
+    expect(
+      (
+        await request(app)
+          .get(`/api/v1/repacks/${created.body.data.id}`)
+          .set(elsewhere.manager.headers)
+      ).status,
+    ).toBe(404);
+    expect(
+      (await request(app).get("/api/v1/repacks").set(elsewhere.manager.headers)).body.data,
+    ).toEqual([]);
+    expect((await repack(elsewhere.keeper.headers, body, created.body.data.id)).status).toBe(409);
+
+    const same = await repack(keeper.headers, {
+      input: { variantId: sack.variantId, qtyMilli: 1000 },
+      outputs: [{ variantId: sack.variantId, qtyMilli: 1000, contentMilli: 1000 }],
+    });
+    expect(same.status).toBe(400);
+    // Loose litres cannot come out of a sack sold by weight; half a pack is not a pack.
+    const oil = await insertTestVariant(db, { saleType: "volume" });
+    const dimension = await repack(keeper.headers, {
+      input: { variantId: sack.variantId, qtyMilli: 1000 },
+      outputs: [{ variantId: oil.variantId, qtyMilli: 1000, contentMilli: 1000 }],
+    });
+    expect(dimension.status).toBe(400);
+    const half = await repack(keeper.headers, {
+      input: { variantId: sack.variantId, qtyMilli: 1000 },
+      outputs: [{ variantId: oneKg.variantId, qtyMilli: 500, contentMilli: 1000 }],
+    });
+    expect(half.body.error.details.rule).toBe("QTY_NOT_WHOLE");
+    expect(await onHand(sack.variantId, branch.id)).toBe(90_000);
+  });
+
+  it("gives dated outputs their own batch, or the input batch's expiry", async () => {
+    const { owner, keeper, manager, branch } = await branchScene();
+    const bulk = await insertTestVariant(db, { saleType: "weight", trackExpiry: true });
+    const pack = await insertTestVariant(db, { trackExpiry: true });
+    const jar = await insertTestVariant(db, { trackExpiry: true });
+    await openStock(app, owner.headers, [
+      {
+        variantId: bulk.variantId,
+        qtyMilli: 20_000,
+        unitCostPaisa: 9000,
+        batchNo: "BULK-7",
+        expiryDate: "2028-03-31",
+      },
+    ]);
+    const created = await repack(keeper.headers, {
+      input: { variantId: bulk.variantId, qtyMilli: 10_000 },
+      outputs: [
+        { variantId: pack.variantId, qtyMilli: 10_000, contentMilli: 500 },
+        {
+          variantId: jar.variantId,
+          qtyMilli: 4000,
+          contentMilli: 1000,
+          batchNo: "JAR-1",
+          expiryDate: "2027-12-31",
+        },
+      ],
+    });
+    expect(created.status).toBe(201);
+    const seen = await request(app)
+      .get(`/api/v1/repacks/${created.body.data.id}`)
+      .set(manager.headers);
+    expect(seen.body.data).toMatchObject({
+      input: { batch: { batchNo: "BULK-7", expiryDate: "2028-03-31" }, valuePaisa: 90_000 },
+      outputs: [
+        { batch: { batchNo: "BULK-7", expiryDate: "2028-03-31" }, valuePaisa: 50_000 },
+        { batch: { batchNo: "JAR-1", expiryDate: "2027-12-31" }, valuePaisa: 40_000 },
+      ],
+      wastageMilli: 1000,
+    });
+    expect(await onHand(bulk.variantId, branch.id)).toBe(10_000);
+    await expectLevelsMatchMovements(bulk.variantId, pack.variantId, jar.variantId);
+  });
+});

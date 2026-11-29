@@ -3,8 +3,9 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { adjustmentItems, adjustments, auditLog, settings } from "../../db/schema";
+import { adjustmentItems, adjustments, auditLog, business, settings } from "../../db/schema";
 import { newId } from "../../lib/ids";
+import { buildBusiness } from "../../test/builders";
 import {
   actor,
   branchScene,
@@ -190,6 +191,10 @@ describe("submission, approval and posting", () => {
       valuePaisa: 30_000,
       lines: [{ unitCostPaisa: 10_000, valuePaisa: 30_000 }],
     });
+    const listed = await request(app)
+      .get("/api/v1/adjustments?sort=-number&q=ADJ&from=2020-01-01&to=2100-01-01&status=posted")
+      .set(keeper.headers);
+    expect(listed.body.data.map((row: { id: string }) => row.id)).toEqual([id]);
     // Posted documents are immutable.
     expect(
       (
@@ -350,5 +355,27 @@ describe("submission, approval and posting", () => {
     const found = await draft(keeper.headers, "found", [{ variantId, qtyMilli: 1000 }]);
     expect(found.body.error.details.rule).toBe("EXPIRY_REQUIRED");
     await expectLevelsMatchMovements(variantId);
+  });
+
+  it("posts nothing into a closed period", async () => {
+    const { keeper, branch, variantId } = await stocked();
+    const created = await draft(keeper.headers, "damage", [{ variantId, qtyMilli: -1000 }]);
+    const row = await buildBusiness(db);
+    await db.update(business).set({ periodLockDate: "2999-12-31" }).where(eq(business.id, row.id));
+    try {
+      const refused = await act(created.body.data.id, "submit", keeper.headers);
+      expect(refused.status).toBe(422);
+      expect(refused.body.error.details.rule).toBe("PERIOD_LOCKED");
+      const blocked = await draft(keeper.headers, "damage", [{ variantId, qtyMilli: -1000 }]);
+      expect(blocked.body.error.details.rule).toBe("PERIOD_LOCKED");
+    } finally {
+      await db.update(business).set({ periodLockDate: null }).where(eq(business.id, row.id));
+    }
+    expect(await onHand(variantId, branch.id)).toBe(20_000);
+    const [after] = await db
+      .select()
+      .from(adjustments)
+      .where(eq(adjustments.id, created.body.data.id));
+    expect(after).toMatchObject({ status: "draft", number: null });
   });
 });
