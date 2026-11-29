@@ -25,6 +25,7 @@
     "cors": "^2",
     "drizzle-orm": "^0.45",
     "express": "^5",
+    "express-rate-limit": "^8.7.5",
     "helmet": "^8",
     "pg": "^8",
     "pino": "^10",

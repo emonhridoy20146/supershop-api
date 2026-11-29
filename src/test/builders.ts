@@ -17,6 +17,7 @@ import {
   business,
   rolePermissions,
   roles,
+  sessions,
   terminals,
   userBranches,
   userRoles,
@@ -24,6 +25,7 @@ import {
 } from "../db/schema";
 import { newId } from "../lib/ids";
 import { hashSecret } from "../lib/password";
+import { hashSessionToken, newSessionToken } from "../modules/auth/session-tokens";
 
 export const TEST_PASSWORD = "correct horse battery staple";
 export const TEST_PIN = "2580";
@@ -194,4 +196,27 @@ export async function buildUser(
       .values(branchList.map((branchId) => ({ userId: user.id, branchId })));
   }
   return { user, password, roles: assigned, branchIds: [...branchList] };
+}
+
+/** A live session for the user (staff lifetimes by default) and its raw token. */
+export async function buildSession(
+  database: DbOrTx,
+  userId: string,
+  overrides: Partial<typeof sessions.$inferInsert> = {},
+): Promise<{ token: string; session: typeof sessions.$inferSelect }> {
+  const token = newSessionToken();
+  const [session] = await database
+    .insert(sessions)
+    .values({
+      id: newId(),
+      userId,
+      tokenHash: hashSessionToken(token),
+      client: "web",
+      idleTimeoutMinutes: 12 * 60,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      ...overrides,
+    })
+    .returning();
+  if (!session) throw new Error("buildSession failed");
+  return { token, session };
 }

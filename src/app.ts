@@ -2,27 +2,53 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
+import { pinoHttp } from "pino-http";
 import { env } from "./config/env";
+import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middleware/error-handler";
+import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { healthRouter } from "./modules/health/health.routes";
 
+export interface AppOptions {
+  /** Mounts extra routers before the 404 handler. Tests only. */
+  readonly mount?: (app: Express) => void;
+}
+
 /** Builds the Express app without listening, so tests can drive it with supertest. */
-export function createApp(): Express {
+export function createApp(options: AppOptions = {}): Express {
   const app = express();
 
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
 
   app.use(requestId);
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId: (req) => (req as express.Request).requestId,
+      customLogLevel: (_req, res, error) =>
+        error || res.statusCode >= 500 ? "error" : res.statusCode >= 400 ? "warn" : "info",
+      serializers: {
+        req: (req: { id: unknown; method: string; url: string }) => ({
+          id: req.id,
+          method: req.method,
+          url: req.url,
+        }),
+        res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+      },
+    }),
+  );
   app.use(helmet());
   app.use(cors({ origin: env.CORS_ORIGINS, credentials: true }));
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
+  app.use(originCheck(env.CORS_ORIGINS));
 
   // Module routers are mounted here, one line per module. See docs/02-architecture.md §4.
   app.use("/api/v1/health", healthRouter);
 
+  options.mount?.(app);
   app.use(notFound);
   app.use(errorHandler);
   return app;

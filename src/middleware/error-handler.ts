@@ -1,5 +1,7 @@
-import type { ErrorRequestHandler, RequestHandler } from "express";
+import { CONFLICT_REASONS } from "@supershop/shared";
+import type { ErrorRequestHandler, RequestHandler, Response } from "express";
 import { ZodError } from "zod";
+import { PG_ERROR, pgError } from "../db/errors";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 
@@ -7,34 +9,63 @@ export const notFound: RequestHandler = (req, _res, next) => {
   next(new AppError("NOT_FOUND", `No route for ${req.method} ${req.path}`));
 };
 
+function send(res: Response, error: AppError, requestId: string): void {
+  if (error.headers) {
+    for (const [name, value] of Object.entries(error.headers)) res.setHeader(name, value);
+  }
+  res.status(error.status).json({
+    error: { code: error.code, message: error.message, details: error.details, requestId },
+  });
+}
+
+function isBodyParserError(err: unknown): err is { type: string } {
+  return typeof err === "object" && err !== null && "type" in err && typeof err.type === "string";
+}
+
+/** Maps anything thrown to an AppError the client may see; unknown errors become INTERNAL. */
+function toAppError(err: unknown): AppError | undefined {
+  if (err instanceof AppError) return err;
+  if (err instanceof ZodError) {
+    return new AppError(
+      "VALIDATION_FAILED",
+      "Check the highlighted fields",
+      err.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+    );
+  }
+  if (isBodyParserError(err)) {
+    if (err.type === "entity.parse.failed") {
+      return new AppError("VALIDATION_FAILED", "The request body is not valid JSON");
+    }
+    if (err.type === "entity.too.large") {
+      return new AppError("VALIDATION_FAILED", "The request body is too large");
+    }
+  }
+  // Safety nets: services map the constraints they expect to precise errors themselves.
+  const database = pgError(err);
+  if (database?.code === PG_ERROR.UNIQUE_VIOLATION) {
+    return new AppError("CONFLICT", "This value is already in use", {
+      reason: CONFLICT_REASONS.DUPLICATE,
+    });
+  }
+  if (
+    database?.code === PG_ERROR.SERIALIZATION_FAILURE ||
+    database?.code === PG_ERROR.DEADLOCK_DETECTED
+  ) {
+    return new AppError("CONFLICT", "Another change happened at the same time. Try again.", {
+      reason: CONFLICT_REASONS.INVALID_STATE,
+    });
+  }
+  return undefined;
+}
+
 /** Converts every thrown error into the standard error envelope. Never leaks internals. */
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const requestId = req.requestId;
-
-  if (err instanceof ZodError) {
-    res.status(400).json({
-      error: {
-        code: "VALIDATION_FAILED",
-        message: "Request validation failed",
-        details: err.issues.map((issue) => ({
-          path: issue.path.join("."),
-          message: issue.message,
-        })),
-        requestId,
-      },
-    });
+  const known = toAppError(err);
+  if (known && known.status < 500) {
+    send(res, known, requestId);
     return;
   }
-
-  if (err instanceof AppError) {
-    res.status(err.status).json({
-      error: { code: err.code, message: err.message, details: err.details, requestId },
-    });
-    return;
-  }
-
-  logger.error({ err, requestId }, "unhandled error");
-  res.status(500).json({
-    error: { code: "INTERNAL", message: "Something went wrong", requestId },
-  });
+  logger.error({ err, requestId }, "request failed");
+  send(res, new AppError("INTERNAL", "Something went wrong"), requestId);
 };

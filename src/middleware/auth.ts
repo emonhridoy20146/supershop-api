@@ -1,0 +1,137 @@
+import { BUSINESS_RULES, idSchema, type Permission } from "@supershop/shared";
+import type { Request, RequestHandler, Response } from "express";
+import { AppError, forbidden, ruleError } from "../lib/errors";
+import type { Actor } from "../lib/request-context";
+import { authenticate } from "../modules/auth/session.service";
+import { SESSION_COOKIE } from "../modules/auth/session-tokens";
+import { checkBranchAccess } from "../modules/users/access.service";
+import { applyLimiter, sessionLimiter } from "./rate-limit";
+
+interface Credential {
+  readonly token: string;
+  readonly viaCookie: boolean;
+}
+
+/** Bearer token (desktop, Android) first, then the `sid` cookie (browsers). */
+export function readCredential(req: Request): Credential | null {
+  const header = req.get("authorization");
+  if (header) {
+    const match = /^Bearer\s+(\S+)$/i.exec(header);
+    return match?.[1] ? { token: match[1], viaCookie: false } : null;
+  }
+  const cookies: unknown = req.cookies;
+  const cookie =
+    typeof cookies === "object" && cookies !== null && SESSION_COOKIE in cookies
+      ? (cookies as Record<string, unknown>)[SESSION_COOKIE]
+      : undefined;
+  return typeof cookie === "string" && cookie.length > 0
+    ? { token: cookie, viaCookie: true }
+    : null;
+}
+
+export function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE, { path: "/" });
+}
+
+/**
+ * Authenticates the request: a live session of an active user (docs/06-security.md §2).
+ * Accounts that must change their password can only reach routes that opt in.
+ */
+export function requireAuth(
+  options: { allowPendingPasswordChange?: boolean } = {},
+): RequestHandler {
+  return async (req, res, next) => {
+    const credential = readCredential(req);
+    if (!credential) throw new AppError("UNAUTHENTICATED", "Sign in to continue");
+
+    const found = await authenticate(credential.token);
+    if (!found) {
+      if (credential.viaCookie) clearSessionCookie(res);
+      throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
+    }
+    const { session, user, access } = found;
+    const actor: Actor = {
+      id: user.id,
+      type: user.type,
+      name: user.name,
+      roleKeys: access.roles.map((role) => role.key),
+      permissions: access.permissions,
+      isOwner: access.isOwner,
+      branchIds: access.branchIds,
+      sessionId: session.id,
+    };
+    req.auth = {
+      actor,
+      sessionId: session.id,
+      terminalId: session.terminalId,
+      viaCookie: credential.viaCookie,
+    };
+
+    if (user.mustChangePassword && !options.allowPendingPasswordChange) {
+      throw forbidden("Change your password to continue", {
+        rule: BUSINESS_RULES.PASSWORD_CHANGE_REQUIRED,
+      });
+    }
+    await applyLimiter(sessionLimiter, req, res);
+    next();
+  };
+}
+
+function actorOf(req: Request): Actor {
+  const actor = req.auth?.actor;
+  if (!actor) throw new AppError("INTERNAL", "requireAuth() must run before this middleware");
+  return actor;
+}
+
+/** 403 unless the actor holds every listed permission (docs/06-security.md §3, check 1). */
+export function requirePermission(...required: [Permission, ...Permission[]]): RequestHandler {
+  return (req, _res, next) => {
+    const actor = actorOf(req);
+    const missing = required.filter((permission) => !actor.permissions.has(permission));
+    if (missing.length > 0) {
+      next(forbidden("You do not have permission to do this", { missing }));
+      return;
+    }
+    next();
+  };
+}
+
+/** 403 unless the actor holds at least one of the listed permissions. */
+export function requireAnyPermission(...required: [Permission, ...Permission[]]): RequestHandler {
+  return (req, _res, next) => {
+    const actor = actorOf(req);
+    if (!required.some((permission) => actor.permissions.has(permission))) {
+      next(forbidden("You do not have permission to do this", { anyOf: required }));
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * The acting branch from `X-Branch-Id`, which must be one of the actor's active branches
+ * (docs/04-api-conventions.md §2, docs/06-security.md §3 check 2). Sets `req.branchId`.
+ */
+export function requireBranch(): RequestHandler {
+  return async (req, _res, next) => {
+    const actor = actorOf(req);
+    const header = req.get("x-branch-id");
+    if (!header) {
+      throw new AppError("VALIDATION_FAILED", "Choose a branch first", [
+        { path: "header.x-branch-id", message: "Required" },
+      ]);
+    }
+    if (!idSchema.safeParse(header).success) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: "header.x-branch-id", message: "Must be a UUIDv7 id" },
+      ]);
+    }
+    const access = await checkBranchAccess(actor, header);
+    if (access === "forbidden") throw forbidden("You do not have access to this branch");
+    if (access === "inactive") {
+      throw ruleError(BUSINESS_RULES.BRANCH_INACTIVE, "This branch is deactivated");
+    }
+    req.branchId = header;
+    next();
+  };
+}

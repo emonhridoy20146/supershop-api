@@ -1,0 +1,104 @@
+import { normalizeBdPhone } from "@supershop/shared";
+import type { Request, RequestHandler, Response } from "express";
+import {
+  ipKeyGenerator,
+  MemoryStore,
+  rateLimit,
+  type Options,
+  type RateLimitRequestHandler,
+} from "express-rate-limit";
+import { AppError } from "../lib/errors";
+
+/**
+ * Rate limits (docs/06-security.md §6). Counters live in process memory: correct for one API
+ * process. With several instances each keeps its own counters, so the effective limit grows with
+ * the instance count; moving the store to PostgreSQL or Redis is the documented scale step.
+ */
+const MINUTE = 60_000;
+const stores: MemoryStore[] = [];
+
+function limiter(
+  options: Pick<Options, "windowMs" | "limit" | "keyGenerator"> &
+    Partial<Pick<Options, "skipSuccessfulRequests">> & { message: string },
+): RateLimitRequestHandler {
+  const store = new MemoryStore();
+  stores.push(store);
+  return rateLimit({
+    store,
+    windowMs: options.windowMs,
+    limit: options.limit,
+    keyGenerator: options.keyGenerator,
+    skipSuccessfulRequests: options.skipSuccessfulRequests ?? false,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    // The key generators below already handle IPv6 subnets themselves.
+    validate: { keyGeneratorIpFallback: false },
+    handler: (_req, _res, next) => {
+      next(new AppError("RATE_LIMITED", options.message));
+    },
+  });
+}
+
+function clientIp(req: Request): string {
+  return ipKeyGenerator(req.ip ?? "unknown");
+}
+
+/** Normalises the login identifier so `+880 1712…` and `01712…` share one counter. */
+export function loginIdentifierKey(value: unknown): string {
+  if (typeof value !== "string") return "missing";
+  const trimmed = value.trim().toLowerCase().slice(0, 100);
+  return normalizeBdPhone(trimmed) ?? trimmed;
+}
+
+/** 10 failed sign-ins per 15 minutes per network address. */
+export const loginIpLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `login-ip:${clientIp(req)}`,
+  message: "Too many failed sign-in attempts from this network. Try again in 15 minutes.",
+});
+
+/** 5 failed sign-ins per 15 minutes per account (whether or not it exists). */
+export const loginAccountLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    const body: unknown = req.body;
+    const identifier =
+      typeof body === "object" && body !== null && "identifier" in body
+        ? body.identifier
+        : undefined;
+    return `login-account:${loginIdentifierKey(identifier)}`;
+  },
+  message: "Too many failed sign-in attempts for this account. Try again in 15 minutes.",
+});
+
+/** 600 requests per minute per session for authenticated API calls. */
+export const sessionLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 600,
+  keyGenerator: (req) => `session:${req.auth?.sessionId ?? clientIp(req)}`,
+  message: "Too many requests. Slow down and try again in a minute.",
+});
+
+/** 5 PIN checks per 5 minutes per user; after that a full sign-in is needed (docs/06 §6). */
+export const pinLimiter = limiter({
+  windowMs: 5 * MINUTE,
+  limit: 5,
+  keyGenerator: (req) => `pin:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many PIN attempts. Sign in again with your password.",
+});
+
+/** Runs a limiter inside another middleware (used by `requireAuth()` once the session is known). */
+export function applyLimiter(handler: RequestHandler, req: Request, res: Response): Promise<void> {
+  return new Promise((resolve, reject) => {
+    void handler(req, res, (error?: unknown) => (error ? reject(error) : resolve()));
+  });
+}
+
+/** Clears every counter. Tests only. */
+export function resetRateLimits(): void {
+  for (const store of stores) store.resetAll();
+}
