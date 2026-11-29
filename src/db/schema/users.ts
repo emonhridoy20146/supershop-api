@@ -1,0 +1,226 @@
+import { sql } from "drizzle-orm";
+import {
+  type AnyPgColumn,
+  boolean,
+  check,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { createdAt, id, syncVersion, timestamptz, updatedAt, restrict } from "./columns";
+import { branches, terminals } from "./org";
+
+export const userType = pgEnum("user_type", ["staff", "supplier", "customer"]);
+export const sessionClient = pgEnum("session_client", ["web", "desktop", "mobile"]);
+export const sessionEndReason = pgEnum("session_end_reason", [
+  "logout",
+  "signed_out_everywhere",
+  "revoked_by_user",
+  "revoked_by_admin",
+  "password_changed",
+  "pin_changed",
+  "roles_changed",
+  "user_deactivated",
+]);
+export const otpPurpose = pgEnum("otp_purpose", [
+  "customer_login",
+  "staff_second_factor",
+  "phone_verification",
+]);
+
+/**
+ * One table for all principals (staff, supplier users, customers). A phone or e-mail is unique
+ * per type, so a cashier can also shop online as a customer with the same number (D-027).
+ * `supplier_id` / `customer_id` are added with their tables in phases 2 and 3.
+ */
+export const users = pgTable(
+  "users",
+  {
+    id: id(),
+    type: userType().notNull(),
+    name: text().notNull(),
+    username: text(),
+    phone: text(),
+    email: text(),
+    passwordHash: text(),
+    pinHash: text(),
+    mustChangePassword: boolean().notNull().default(false),
+    passwordChangedAt: timestamptz(),
+    pinChangedAt: timestamptz(),
+    failedLogins: integer().notNull().default(0),
+    lockedUntil: timestamptz(),
+    lastLoginAt: timestamptz(),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references((): AnyPgColumn => users.id, restrict),
+    updatedBy: uuid().references((): AnyPgColumn => users.id, restrict),
+  },
+  (t) => [
+    unique("users_username_uq").on(t.username),
+    unique("users_type_phone_uq").on(t.type, t.phone),
+    unique("users_type_email_uq").on(t.type, t.email),
+    index("users_created_by_idx").on(t.createdBy),
+    index("users_updated_by_idx").on(t.updatedBy),
+    check("users_username_ck", sql`${t.username} ~ '^[a-z0-9][a-z0-9._-]{2,31}$'`),
+    check("users_email_lower_ck", sql`${t.email} = lower(${t.email})`),
+    check("users_failed_logins_ck", sql`${t.failedLogins} >= 0`),
+    check(
+      "users_staff_identifier_ck",
+      sql`${t.type} <> 'staff' or ${t.phone} is not null or ${t.username} is not null`,
+    ),
+  ],
+);
+
+export const roles = pgTable(
+  "roles",
+  {
+    id: id(),
+    key: text().notNull().unique("roles_key_uq"),
+    name: text().notNull(),
+    description: text(),
+    audience: userType().notNull().default("staff"),
+    isSystem: boolean().notNull().default(false),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("roles_name_lower_uq").on(sql`lower(${t.name})`),
+    index("roles_created_by_idx").on(t.createdBy),
+    index("roles_updated_by_idx").on(t.updatedBy),
+    check("roles_key_ck", sql`${t.key} ~ '^[a-z][a-z0-9_]{1,39}$'`),
+  ],
+);
+
+/** Permission strings from `@supershop/shared` (`permissions.ts`). */
+export const rolePermissions = pgTable(
+  "role_permissions",
+  {
+    roleId: uuid()
+      .notNull()
+      .references(() => roles.id, restrict),
+    permission: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.roleId, t.permission] }),
+    check(
+      "role_permissions_permission_ck",
+      sql`${t.permission} ~ '^[a-z][a-z_]*(\\.[a-z][a-z_]*)+$'`,
+    ),
+  ],
+);
+
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    roleId: uuid()
+      .notNull()
+      .references(() => roles.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roleId] }),
+    index("user_roles_role_id_idx").on(t.roleId),
+    index("user_roles_created_by_idx").on(t.createdBy),
+  ],
+);
+
+/** Branches a user may act in. Owners have implicit access to every branch. */
+export const userBranches = pgTable(
+  "user_branches",
+  {
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.branchId] }),
+    index("user_branches_branch_id_idx").on(t.branchId),
+    index("user_branches_created_by_idx").on(t.createdBy),
+  ],
+);
+
+/** Opaque server-side sessions; only the SHA-256 of the token is stored (docs/06-security.md §2). */
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    tokenHash: text().notNull().unique("sessions_token_hash_uq"),
+    client: sessionClient().notNull(),
+    terminalId: uuid().references(() => terminals.id, restrict),
+    ip: text(),
+    userAgent: text(),
+    lastSeenAt: timestamptz().notNull().defaultNow(),
+    idleTimeoutMinutes: integer().notNull(),
+    expiresAt: timestamptz().notNull(),
+    revokedAt: timestamptz(),
+    revokedReason: sessionEndReason(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("sessions_user_id_idx").on(t.userId),
+    index("sessions_terminal_id_idx").on(t.terminalId),
+    check("sessions_idle_timeout_ck", sql`${t.idleTimeoutMinutes} > 0`),
+    check("sessions_revoked_ck", sql`(${t.revokedAt} is null) = (${t.revokedReason} is null)`),
+  ],
+);
+
+export const otpCodes = pgTable(
+  "otp_codes",
+  {
+    id: id(),
+    phone: text().notNull(),
+    purpose: otpPurpose().notNull(),
+    codeHash: text().notNull(),
+    expiresAt: timestamptz().notNull(),
+    attempts: integer().notNull().default(0),
+    consumedAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("otp_codes_active_uq")
+      .on(t.phone, t.purpose)
+      .where(sql`${t.consumedAt} is null`),
+    check("otp_codes_attempts_ck", sql`${t.attempts} >= 0`),
+  ],
+);
+
+/** Devices remembered after a second factor ("remember this device for 30 days"). */
+export const trustedDevices = pgTable(
+  "trusted_devices",
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    deviceHash: text().notNull(),
+    expiresAt: timestamptz().notNull(),
+    lastUsedAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique("trusted_devices_user_id_device_hash_uq").on(t.userId, t.deviceHash)],
+);
