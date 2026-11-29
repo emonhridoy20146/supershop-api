@@ -1,8 +1,16 @@
-import type { AuditAction, AuditEntityType } from "@supershop/shared";
-import type { Tx } from "../../db/client";
+import type {
+  AuditAction,
+  AuditChainProblem,
+  AuditEntityType,
+  AuditEntryDetailDto,
+  AuditEntryDto,
+  AuditVerificationDto,
+} from "@supershop/shared";
+import { db, type DbOrTx, type Tx } from "../../db/client";
+import { notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
-import type { RequestContext } from "../../lib/request-context";
-import { auditHash, auditSnapshot, type AuditHashFields } from "./audit-hash";
+import type { AuthedContext, RequestContext } from "../../lib/request-context";
+import { auditHash, auditSnapshot, GENESIS_HASH, type AuditHashFields } from "./audit-hash";
 import * as auditRepository from "./audit.repository";
 
 export interface AuditEntry {
@@ -58,4 +66,142 @@ export async function record(tx: Tx, context: RequestContext, entry: AuditEntry)
   const hash = auditHash(head.lastHash, fields);
   await auditRepository.insertEntry(tx, { ...fields, at, prevHash: head.lastHash, hash });
   await auditRepository.advanceChainHead(tx, fields.seq, hash, at);
+}
+
+type ListRow = Awaited<ReturnType<typeof auditRepository.listEntries>>["rows"][number];
+
+function toDto(row: ListRow): AuditEntryDto {
+  return {
+    id: row.id,
+    seq: row.seq,
+    at: row.at.toISOString(),
+    actor: row.actorId ? { id: row.actorId, name: row.actorName ?? "Unknown user" } : null,
+    actorRole: row.actorRole,
+    branch:
+      row.branchId && row.branchCode && row.branchName
+        ? { id: row.branchId, code: row.branchCode, name: row.branchName }
+        : null,
+    terminalId: row.terminalId,
+    ip: row.ip,
+    action: row.action,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    reason: row.reason,
+    requestId: row.requestId,
+  };
+}
+
+/**
+ * The audit log viewer (ADM-01). Owners (and other all-branch users) see everything; anyone
+ * else with `audit.view` sees only rows of their own branches (docs/06-security.md §3).
+ */
+export async function list(
+  context: AuthedContext,
+  query: Omit<auditRepository.AuditFilters, "scope"> & {
+    page: number;
+    pageSize: number;
+    sort: { field: "at"; direction: "asc" | "desc" };
+  },
+): Promise<{ rows: AuditEntryDto[]; total: number }> {
+  const { page, pageSize, sort, ...filters } = query;
+  const result = await auditRepository.listEntries(
+    db,
+    { ...filters, scope: context.actor.branchIds },
+    { page, pageSize, direction: sort.direction },
+  );
+  return { rows: result.rows.map(toDto), total: result.total };
+}
+
+export async function get(context: AuthedContext, id: string): Promise<AuditEntryDetailDto> {
+  const row = await auditRepository.findEntry(db, id);
+  const scope = context.actor.branchIds;
+  if (!row || (scope !== "all" && (row.branchId === null || !scope.has(row.branchId)))) {
+    throw notFound("Audit entry");
+  }
+  return {
+    ...toDto(row),
+    userAgent: row.userAgent,
+    before: row.before,
+    after: row.after,
+    prevHash: row.prevHash,
+    hash: row.hash,
+  };
+}
+
+export interface ChainVerification {
+  readonly ok: boolean;
+  readonly checkedRows: number;
+  readonly lastSeq: number;
+  readonly problem: { readonly seq: number; readonly kind: AuditChainProblem } | null;
+}
+
+const BATCH = 2000;
+
+/**
+ * Walks the whole chain in `seq` order: no gaps, every `prev_hash` equals the previous `hash`,
+ * every stored hash matches its recomputed value, and the chain head matches the last row
+ * (rows removed from the end show up there). Stops at the first problem.
+ */
+export async function verifyChain(database: DbOrTx = db): Promise<ChainVerification> {
+  let expectedSeq = 1;
+  let previousHash = GENESIS_HASH;
+  let checked = 0;
+  const fail = (seq: number, kind: AuditChainProblem): ChainVerification => ({
+    ok: false,
+    checkedRows: checked,
+    lastSeq: expectedSeq - 1,
+    problem: { seq, kind },
+  });
+
+  for (;;) {
+    const rows = await auditRepository.chainBatch(database, expectedSeq - 1, BATCH);
+    for (const row of rows) {
+      if (row.seq !== expectedSeq) return fail(expectedSeq, "missing_row");
+      if (row.prevHash !== previousHash) return fail(row.seq, "broken_link");
+      const recomputed = auditHash(row.prevHash, {
+        id: row.id,
+        seq: row.seq,
+        at: row.at.toISOString(),
+        actorId: row.actorId,
+        actorRole: row.actorRole,
+        branchId: row.branchId,
+        terminalId: row.terminalId,
+        ip: row.ip,
+        userAgent: row.userAgent,
+        action: row.action,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        before: row.before,
+        after: row.after,
+        reason: row.reason,
+        requestId: row.requestId,
+      });
+      if (recomputed !== row.hash) return fail(row.seq, "altered_row");
+      previousHash = row.hash;
+      expectedSeq += 1;
+      checked += 1;
+    }
+    if (rows.length < BATCH) break;
+  }
+
+  const head = await auditRepository.readChainHead(database);
+  if (head.lastSeq !== expectedSeq - 1 || head.lastHash !== previousHash) {
+    return fail(head.lastSeq, "head_mismatch");
+  }
+  return { ok: true, checkedRows: checked, lastSeq: expectedSeq - 1, problem: null };
+}
+
+/** Verification on request (`audit.verify`); the result is itself audited. */
+export async function verifyAndRecord(context: AuthedContext): Promise<AuditVerificationDto> {
+  const result = await verifyChain();
+  const verifiedAt = new Date();
+  await db.transaction((tx) =>
+    record(tx, context, {
+      action: "audit.verified",
+      entityType: "audit_log",
+      entityId: null,
+      after: result,
+    }),
+  );
+  return { ...result, verifiedAt: verifiedAt.toISOString() };
 }

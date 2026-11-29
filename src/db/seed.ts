@@ -8,7 +8,6 @@ import {
   isTerminalDocumentType,
   OWNER_ROLE,
   passwordSchema,
-  PERMISSIONS,
   SETTING_DEFINITIONS,
   SETTING_KEYS,
   STAFF_PERMISSIONS,
@@ -20,12 +19,14 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { newId } from "../lib/ids";
 import { generatePassword, hashSecret } from "../lib/password";
-import type { DbOrTx } from "./client";
+import { systemContext } from "../lib/request-context";
+import * as audit from "../modules/audit/audit.service";
+import type { DbOrTx, Tx } from "./client";
+import { syncPermissions } from "./permission-catalogue";
 import {
   branches,
   business,
   numberSeries,
-  permissions,
   rolePermissions,
   roles,
   settings,
@@ -79,16 +80,6 @@ export const SEED_UNITS = [
   { code: "ctn", name: "Carton", allowsFraction: false },
   { code: "bag", name: "Bag", allowsFraction: false },
 ] as const;
-
-/** Records every catalogue permission; returns the ones this database had not seen before. */
-export async function syncPermissions(tx: DbOrTx): Promise<Permission[]> {
-  const inserted = await tx
-    .insert(permissions)
-    .values(PERMISSIONS.map((key) => ({ key })))
-    .onConflictDoNothing()
-    .returning({ key: permissions.key });
-  return inserted.map((row) => row.key as Permission);
-}
 
 async function grant(tx: DbOrTx, roleId: string, granted: readonly Permission[]): Promise<void> {
   if (granted.length === 0) return;
@@ -200,7 +191,9 @@ async function seedOwner(
   return { created: true, generatedPassword };
 }
 
-export async function seedDatabase(tx: DbOrTx, options: SeedOptions): Promise<SeedResult> {
+export { syncPermissions };
+
+export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedResult> {
   const newPermissions = await syncPermissions(tx);
   const rolesCreated = await seedRoles(tx, newPermissions);
 
@@ -260,7 +253,7 @@ export async function seedDatabase(tx: DbOrTx, options: SeedOptions): Promise<Se
 
   const owner = await seedOwner(tx, options.owner);
 
-  return {
+  const result: SeedResult = {
     newPermissions: newPermissions.length,
     rolesCreated,
     businessCreated: !existingBusiness,
@@ -271,6 +264,24 @@ export async function seedDatabase(tx: DbOrTx, options: SeedOptions): Promise<Se
     ownerCreated: owner.created,
     generatedOwnerPassword: owner.generatedPassword,
   };
+  const changed =
+    result.newPermissions > 0 ||
+    result.rolesCreated.length > 0 ||
+    result.businessCreated ||
+    result.branchCreated ||
+    result.terminalCreated ||
+    result.unitsCreated > 0 ||
+    result.settingsCreated > 0 ||
+    result.ownerCreated;
+  if (changed) {
+    await audit.record(tx, systemContext(newId()), {
+      action: "system.seeded",
+      entityType: "system",
+      entityId: null,
+      after: { ...result, generatedOwnerPassword: undefined },
+    });
+  }
+  return result;
 }
 
 /** Seed options from SEED_* environment variables (documented in .env.example). */

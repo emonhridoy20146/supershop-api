@@ -11,6 +11,7 @@ import { verifySecret } from "../lib/password";
 import { withRollback } from "../test/db";
 import type { Tx } from "./client";
 import {
+  auditLog,
   branches,
   business,
   numberSeries,
@@ -184,6 +185,18 @@ describe("seedDatabase", () => {
       expect(await permissionsOf(tx, "manager")).toContain("sale.void");
       expect(await permissionsOf(tx, "owner")).toContain("sale.void");
       expect(await permissionsOf(tx, "cashier")).not.toContain("sale.void");
+    }));
+});
+
+describe("seed audit trail", () => {
+  it("records one system.seeded row when it adds data, none when nothing changes", () =>
+    withRollback(async (tx) => {
+      const seeded = () => tx.select().from(auditLog).where(eq(auditLog.action, "system.seeded"));
+      await seedDatabase(tx, OPTIONS);
+      expect(await seeded()).toHaveLength(1);
+      expect(JSON.stringify(await seeded())).not.toContain("generatedOwnerPassword");
+      await seedDatabase(tx, OPTIONS);
+      expect(await seeded()).toHaveLength(1);
     }));
 });
 

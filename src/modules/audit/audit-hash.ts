@@ -36,12 +36,34 @@ export interface AuditHashFields {
   readonly requestId: string | null;
 }
 
-/** `hash = sha256(prev_hash ‖ canonical row)` (docs/03-database.md, audit_log). */
+/**
+ * `hash = sha256(prev_hash ‖ canonical row)` (docs/03-database.md, audit_log). Only the fields
+ * listed here are hashed, whatever else the object carries, so callers cannot change a hash by
+ * passing extra properties.
+ */
 export function auditHash(prevHash: string, fields: AuditHashFields): string {
+  const canonical: AuditHashFields = {
+    id: fields.id,
+    seq: fields.seq,
+    at: fields.at,
+    actorId: fields.actorId,
+    actorRole: fields.actorRole,
+    branchId: fields.branchId,
+    terminalId: fields.terminalId,
+    ip: fields.ip,
+    userAgent: fields.userAgent,
+    action: fields.action,
+    entityType: fields.entityType,
+    entityId: fields.entityId,
+    before: fields.before,
+    after: fields.after,
+    reason: fields.reason,
+    requestId: fields.requestId,
+  };
   return createHash("sha256")
     .update(prevHash)
     .update("\n")
-    .update(canonicalJson(fields))
+    .update(canonicalJson(canonical))
     .digest("hex");
 }
 

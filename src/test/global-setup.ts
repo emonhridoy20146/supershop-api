@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { runMigrations } from "../db/migrate";
 import * as schema from "../db/schema";
-import { syncPermissions } from "../db/seed";
+import { syncPermissions } from "../db/permission-catalogue";
 
 /**
  * Runs once per `vitest run`: creates the test database if needed, wipes it, and applies every
