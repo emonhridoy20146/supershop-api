@@ -2,6 +2,7 @@ import { createApp } from "./app";
 import { env } from "./config/env";
 import { closeDatabase } from "./db/client";
 import { auditVerificationJob } from "./jobs/audit-verification";
+import { stockIntegrityJob } from "./jobs/stock-integrity";
 import { partitionMaintenanceJob } from "./jobs/partitions";
 import { startScheduler } from "./jobs/scheduler";
 import { logger } from "./lib/logger";
@@ -10,7 +11,10 @@ const server = createApp().listen(env.API_PORT, () => {
   logger.info(`API listening on http://localhost:${env.API_PORT}`);
 });
 
-const scheduler = startScheduler([partitionMaintenanceJob, auditVerificationJob], logger);
+const scheduler = startScheduler(
+  [partitionMaintenanceJob, auditVerificationJob, stockIntegrityJob],
+  logger,
+);
 
 function shutdown(signal: string): void {
   logger.info(`${signal} received, shutting down`);

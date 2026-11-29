@@ -11,6 +11,11 @@ import { requestId } from "./middleware/request-id";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { filesRouter, mediaRouter } from "./modules/files/files.routes";
+import {
+  locationsRouter,
+  stockRelocationsRouter,
+  stockRouter,
+} from "./modules/inventory/inventory.routes";
 import { healthRouter } from "./modules/health/health.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
 import { businessRouter } from "./modules/org/business.routes";
@@ -69,6 +74,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/terminals", terminalsRouter);
   app.use("/api/v1/settings", settingsRouter);
   app.use("/api/v1/number-series", numberSeriesRouter);
+  app.use("/api/v1/locations", locationsRouter);
+  app.use("/api/v1/stock", stockRouter);
+  app.use("/api/v1/stock-relocations", stockRelocationsRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
   app.use("/api/v1/suppliers", suppliersRouter);

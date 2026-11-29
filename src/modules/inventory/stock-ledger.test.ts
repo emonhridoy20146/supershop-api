@@ -3,15 +3,11 @@ import { describe, expect, it } from "vitest";
 import { db, type Tx } from "../../db/client";
 import {
   business,
-  categories,
   locations,
-  products,
   stockBatches,
   stockLevels,
   stockMovements,
-  units,
   variantCosts,
-  variants,
 } from "../../db/schema";
 import { AppError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -19,16 +15,15 @@ import { systemContext } from "../../lib/request-context";
 import { buildBranch, buildBusiness } from "../../test/builders";
 import { withRollback } from "../../test/db";
 import * as ledger from "./stock-ledger.service";
+import { insertTestVariant } from "./test-helpers";
 
 const context = systemContext("test");
 const TODAY = "2026-11-29";
-let sequence = 0;
 
 async function scene(
   tx: Tx,
   options: { trackExpiry?: boolean; saleType?: "piece" | "weight" } = {},
 ) {
-  sequence += 1;
   const branch = await buildBranch(tx);
   const rows = await tx.select().from(locations).where(eq(locations.branchId, branch.id));
   const location = (code: string) => {
@@ -36,40 +31,7 @@ async function scene(
     if (!row) throw new Error(`no location ${code}`);
     return row.id;
   };
-  const unitId = newId();
-  await tx
-    .insert(units)
-    .values({
-      id: unitId,
-      code: `u${"abcdefghij"[sequence % 10]}${"abcdefghij"[Math.floor(sequence / 10) % 10]}`,
-      name: "Unit",
-      allowsFraction: true,
-    })
-    .onConflictDoNothing();
-  const [unit] = await tx.select().from(units).limit(1);
-  const categoryId = newId();
-  await tx
-    .insert(categories)
-    .values({ id: categoryId, name: `Cat ${categoryId}`, slug: `cat-${categoryId}`, depth: 1 });
-  const productId = newId();
-  await tx.insert(products).values({
-    id: productId,
-    name: "Rice",
-    slug: `rice-${productId}`,
-    categoryId,
-    baseUnitId: unit?.id ?? unitId,
-    saleType: options.saleType ?? "piece",
-    vatRateBp: 0,
-    trackExpiry: options.trackExpiry ?? false,
-  });
-  const variantId = newId();
-  await tx.insert(variants).values({
-    id: variantId,
-    productId,
-    sku: `SKU-${sequence}-${variantId.slice(-6).toUpperCase()}`,
-    name: "Rice 1 kg",
-    pricePaisa: 9000,
-  });
+  const { variantId } = await insertTestVariant(tx, options);
   const ref = (refType = "test") => ({ refType, refId: newId(), businessDate: TODAY });
   const base = { branchId: branch.id, variantId, locationId: location("FLOOR") };
   return { branch, variantId, location, ref, base };
