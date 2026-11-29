@@ -1,0 +1,678 @@
+/**
+ * Sale creation (task 3.9; POS-01…06, 15, 16, 18, VAT-01, 06, 07, docs/07 §3–§11). The server
+ * prices the cart again with the shared engine from its own snapshot — never trusting a price,
+ * discount, VAT or total from the counter — and refuses a sale whose total differs from what
+ * the counter showed. Everything a sale changes is written in one transaction: the invoice
+ * number (gapless per terminal), the sale and its lines, stock (components for a bundle), the
+ * drawer, the credit ledger, the points ledger, coupon and promotion usage, approvals and the
+ * audit row. A repeated request with the same sale id returns the first result.
+ */
+import {
+  addPaisa,
+  BUSINESS_RULES,
+  businessDateOf,
+  CONFLICT_REASONS,
+  MILLI,
+  paisa,
+  priceCart,
+  subtractPaisa,
+  unitCostOf,
+  milliQty,
+  type createSaleBodySchema,
+  type OverrideType,
+  type PricingCart,
+  type PricingIssue,
+  type PricingResult,
+  type SaleDto,
+  type saleListQuerySchema,
+} from "@supershop/shared";
+import type { z } from "zod";
+import { db, type Tx } from "../../db/client";
+import { isPgError, PG_ERROR } from "../../db/errors";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import type { AuthedContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import * as creditLedger from "../credit/credit-ledger.service";
+import * as pointsService from "../customers/points.service";
+import * as locationsRepository from "../inventory/locations.repository";
+import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
+import * as stockLedger from "../inventory/stock-ledger.service";
+import { getSetting } from "../org/settings.service";
+import { issueNumber } from "../org/number-series.service";
+import * as overridesService from "../overrides/overrides.service";
+import * as snapshot from "../pos/snapshot.service";
+import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
+import * as salesRepository from "./sales.repository";
+
+type SaleBody = z.output<typeof createSaleBodySchema>;
+type ListQuery = z.output<typeof saleListQuerySchema>;
+
+// ---------------------------------------------------------------------------------------------
+// Reading
+
+async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<SaleDto> {
+  const row = await salesRepository.findSale(db, id, soldAt);
+  if (!row) throw notFound("Sale");
+  const { sale } = row;
+  const items = await salesRepository.itemsOf(db, id, soldAt);
+  const payments = await salesRepository.paymentsOf(db, id, soldAt);
+  const charges = await salesRepository.chargesOf(db, id);
+  const promotions = await salesRepository.promotionsOf(db, id);
+  const showCost = context.actor.permissions.has("cost.view");
+  const vat = new Map<number, { netPaisa: number; vatPaisa: number }>();
+  for (const item of items) {
+    const entry = vat.get(item.vatRateBp) ?? { netPaisa: 0, vatPaisa: 0 };
+    vat.set(item.vatRateBp, {
+      netPaisa: addPaisa(paisa(entry.netPaisa), paisa(item.netPaisa)),
+      vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(item.vatPaisa)),
+    });
+  }
+  return {
+    id: sale.id,
+    invoiceNo: sale.invoiceNo,
+    soldAt: sale.soldAt.toISOString(),
+    businessDate: sale.businessDate,
+    status: sale.status,
+    origin: sale.origin,
+    branch: { id: sale.branchId, code: row.branchCode, name: row.branchName },
+    terminal: { id: sale.terminalId, code: row.terminalCode },
+    shift: sale.shiftId && row.shiftNumber ? { id: sale.shiftId, number: row.shiftNumber } : null,
+    cashier: { id: sale.cashierId, name: row.cashierName },
+    customer:
+      sale.customerId && row.customerCode
+        ? { id: sale.customerId, code: row.customerCode, name: row.customerName ?? "" }
+        : null,
+    lines: items.map((item) => ({
+      id: item.id,
+      lineNo: item.lineNo,
+      lineRef: item.lineRef,
+      sourceLineRef: item.sourceLineRef,
+      variant: { id: item.variantId, sku: item.skuSnapshot, name: item.nameSnapshot },
+      batchId: item.batchId,
+      qtyMilli: item.qtyMilli,
+      listUnitPricePaisa: item.listUnitPricePaisa,
+      unitPricePaisa: item.unitPricePaisa,
+      priceSource: item.priceSource,
+      mrpPaisa: item.mrpPaisa,
+      grossPaisa: item.grossPaisa,
+      discountPaisa: item.discountPaisa,
+      discountKind: item.discountKind,
+      promotionId: item.promotionId,
+      isReward: item.isReward,
+      lineTotalPaisa: item.lineTotalPaisa,
+      billDiscountPaisa: item.billDiscountPaisa,
+      netPaisa: item.netPaisa,
+      vatRateBp: item.vatRateBp,
+      vatPaisa: item.vatPaisa,
+      returnedMilli: item.returnedMilli,
+      ...(showCost ? { unitCostPaisa: item.unitCostPaisa } : {}),
+      wentNegative: item.wentNegative,
+    })),
+    charges: charges.map((charge) => ({
+      type: charge.type,
+      name: charge.name,
+      amountPaisa: charge.amountPaisa,
+      vatRateBp: charge.vatRateBp,
+      vatPaisa: charge.vatPaisa,
+    })),
+    payments: payments.map((payment) => ({
+      method: payment.method,
+      amountPaisa: payment.amountPaisa,
+      reference: payment.reference,
+    })),
+    promotions: promotions.map(({ row: applied, name }) => ({
+      promotionId: applied.promotionId,
+      name,
+      discountPaisa: applied.discountPaisa,
+      couponId: applied.couponId,
+    })),
+    totals: {
+      subtotalPaisa: sale.subtotalPaisa,
+      lineDiscountPaisa: sale.lineDiscountPaisa,
+      billDiscountPaisa: sale.billDiscountPaisa,
+      discountPaisa: sale.discountPaisa,
+      chargesPaisa: sale.chargesPaisa,
+      netPaisa: sale.netPaisa,
+      vatPaisa: sale.vatPaisa,
+      roundingPaisa: sale.roundingPaisa,
+      totalPaisa: sale.totalPaisa,
+      paidPaisa: sale.paidPaisa,
+      changePaisa: sale.changePaisa,
+      creditPaisa: sale.creditPaisa,
+    },
+    vatBreakdown: [...vat.entries()]
+      .sort(([a], [b]) => b - a)
+      .map(([vatRateBp, sums]) => ({ vatRateBp, ...sums })),
+    points: {
+      earned: sale.pointsEarned,
+      redeemed: sale.pointsRedeemed,
+      redeemedValuePaisa: sale.pointsRedeemedValuePaisa,
+    },
+    vatRegistered: sale.vatRegistered,
+    bin: sale.bin,
+    pricingHash: sale.pricingHash,
+    needsReview: sale.needsReview,
+    voidedAt: sale.voidedAt?.toISOString() ?? null,
+    voidReason: sale.voidReason,
+    notes: sale.notes,
+  };
+}
+
+/** The sale, when the reader may see it: their own, or `sale.view` in one of their branches. */
+export async function get(context: AuthedContext, id: string): Promise<SaleDto> {
+  const anchor = await salesRepository.findAnchor(db, id);
+  if (!anchor) throw notFound("Sale");
+  const row = await salesRepository.findSale(db, id, anchor.soldAt);
+  if (!row) throw notFound("Sale");
+  const own = row.sale.cashierId === context.actor.id;
+  const scope = context.actor.branchIds;
+  const inScope = scope === "all" || scope.has(row.sale.branchId);
+  if (!own && !(context.actor.permissions.has("sale.view") && inScope)) throw notFound("Sale");
+  return toDto(context, id, anchor.soldAt);
+}
+
+export async function list(
+  context: AuthedContext,
+  query: ListQuery,
+): Promise<{ rows: SaleDto[]; total: number }> {
+  if (context.branchId) assertBranchInScope(context, context.branchId);
+  const scope = context.actor.branchIds;
+  const result = await salesRepository.listSales(
+    db,
+    {
+      ...query,
+      branchIds: scope === "all" ? "all" : [...scope],
+      branchId: context.branchId ?? undefined,
+    },
+    query,
+  );
+  const rows: SaleDto[] = [];
+  for (const row of result.rows) rows.push(await toDto(context, row.id, row.soldAt));
+  return { rows, total: result.total };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Creating
+
+/** The approval an `approval` issue refers to, and the kind of approval it needs. */
+function approvalOf(
+  issue: PricingIssue,
+  body: SaleBody,
+): { id: string; type: OverrideType } | null {
+  if (issue.code === "PRICE_OVERRIDE") {
+    const line = body.lines.find((candidate) => candidate.id === issue.lineId);
+    const id = line?.priceOverride?.approvalId;
+    return id ? { id, type: "price" } : null;
+  }
+  if (issue.code === "DISCOUNT_LIMIT") {
+    const id = issue.lineId
+      ? body.lines.find((candidate) => candidate.id === issue.lineId)?.manualDiscount?.approvalId
+      : body.billDiscount?.approvalId;
+    return id ? { id, type: "discount" } : null;
+  }
+  if (issue.code === "CREDIT_LIMIT") {
+    const credit = body.payments.find((payment) => payment.method === "credit");
+    const id = credit && "approvalId" in credit ? credit.approvalId : null;
+    return id ? { id, type: "credit_limit" } : null;
+  }
+  return null;
+}
+
+function assertCompletable(result: PricingResult, body: SaleBody): void {
+  const errors = result.issues.filter((issue) => issue.severity === "error");
+  const [first] = errors;
+  if (first) {
+    throw ruleError(first.rule ?? BUSINESS_RULES.PRICING_MISMATCH, first.message, {
+      issues: errors,
+    });
+  }
+  if (result.status.needsApproval) {
+    throw ruleError(BUSINESS_RULES.APPROVAL_REQUIRED, "A manager must approve this bill first", {
+      issues: result.issues.filter((issue) => issue.severity === "approval" && !issue.approved),
+    });
+  }
+  if (!result.status.fullyPaid) {
+    throw ruleError(BUSINESS_RULES.PAYMENT_MISMATCH, "The payments do not cover the bill", {
+      totalPaisa: result.totals.totalPaisa,
+      paidPaisa: result.totals.paidPaisa,
+      balanceDuePaisa: result.totals.balanceDuePaisa,
+    });
+  }
+  if (result.totals.totalPaisa !== body.expectedTotalPaisa) {
+    throw ruleError(
+      BUSINESS_RULES.PRICING_MISMATCH,
+      "The bill total changed (a price or promotion was updated). Review the bill and try again.",
+      {
+        expectedTotalPaisa: body.expectedTotalPaisa,
+        totalPaisa: result.totals.totalPaisa,
+        pricingHash: result.pricingHash,
+      },
+    );
+  }
+}
+
+function cartOf(body: SaleBody, branchId: string, at: Date): PricingCart {
+  return {
+    branchId,
+    channel: "pos",
+    at: at.toISOString(),
+    customerId: body.customerId,
+    lines: body.lines,
+    charges: body.charges,
+    couponCodes: body.couponCodes,
+    billDiscount: body.billDiscount,
+    // An optional id the counter did not send is left out, not passed as undefined.
+    payments: body.payments.map(({ id, ...payment }) =>
+      id === undefined ? payment : { id, ...payment },
+    ),
+    declinedRewardPromotionIds: body.declinedRewardPromotionIds,
+  };
+}
+
+/** SKUs the engine may add on its own: buy-X-get-Y gifts and free items of bill promotions. */
+function rewardVariantIds(
+  promotions: Awaited<ReturnType<typeof snapshot.pricingPromotions>>,
+): string[] {
+  const ids: string[] = [];
+  for (const promotion of promotions) {
+    const { config } = promotion;
+    if (config.type === "buy_x_get_y" && config.autoAddRewardVariantId) {
+      ids.push(config.autoAddRewardVariantId);
+    }
+    if (config.type === "bill_discount") {
+      for (const tier of config.tiers) {
+        if (tier.reward.kind === "free_item") ids.push(tier.reward.variantId);
+      }
+    }
+  }
+  return ids;
+}
+
+export async function create(
+  context: AuthedContext,
+  body: SaleBody,
+): Promise<{ sale: SaleDto; created: boolean }> {
+  const branchId = resolveBranchId(context);
+  const existing = await salesRepository.findAnchor(db, body.id);
+  if (existing) return { sale: await sameSale(context, body.id, existing.soldAt), created: false };
+  try {
+    const soldAt = await db.transaction((tx) => createInTransaction(tx, context, branchId, body));
+    return { sale: await toDto(context, body.id, soldAt), created: true };
+  } catch (error) {
+    if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "sale_invoices_sale_id_uq")) {
+      const anchor = await salesRepository.findAnchor(db, body.id);
+      if (anchor) return { sale: await sameSale(context, body.id, anchor.soldAt), created: false };
+    }
+    throw error;
+  }
+}
+
+async function sameSale(context: AuthedContext, id: string, soldAt: Date): Promise<SaleDto> {
+  const row = await salesRepository.findSale(db, id, soldAt);
+  if (!row || row.sale.cashierId !== context.actor.id) {
+    throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different sale has this id");
+  }
+  return toDto(context, id, soldAt);
+}
+
+async function createInTransaction(
+  tx: Tx,
+  context: AuthedContext,
+  branchId: string,
+  body: SaleBody,
+): Promise<Date> {
+  const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
+  if (shift.branchId !== branchId) {
+    throw ruleError(BUSINESS_RULES.SHIFT_NOT_OPEN, "Your open shift is at another branch");
+  }
+  const soldAt = new Date();
+  const businessDate = businessDateOf(soldAt);
+
+  // The server's own snapshot (queries run one after another inside the transaction).
+  const promotions = await snapshot.pricingPromotions(tx, {
+    branchId,
+    now: soldAt,
+    until: soldAt,
+    customerId: body.customerId,
+  });
+  const variantIds = [
+    ...new Set([...body.lines.map((line) => line.variantId), ...rewardVariantIds(promotions)]),
+  ];
+  const { items, limitPeriods } = await snapshot.pricingItems(tx, {
+    branchId,
+    variantIds,
+    today: businessDate,
+    withStock: false,
+  });
+  let customer = null;
+  if (body.customerId) {
+    customer = await snapshot.pricingCustomer(tx, {
+      customerId: body.customerId,
+      today: businessDate,
+      limitPeriods,
+    });
+    if (!customer) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: "customerId", message: "This customer does not exist or is deactivated" },
+      ]);
+    }
+  }
+  const coupons = await snapshot.pricingCoupons(tx, body.couponCodes, body.customerId);
+  const rules = await snapshot.pricingRules(tx, { branchId, userId: context.actor.id });
+
+  let result: PricingResult;
+  try {
+    result = priceCart(
+      cartOf(body, branchId, soldAt),
+      { items, promotions, coupons, customer },
+      rules,
+    );
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new AppError("VALIDATION_FAILED", error.message);
+    }
+    throw error;
+  }
+  assertCompletable(result, body);
+
+  // Approvals the engine accepted are used now, once, by this sale.
+  const used = new Set<string>();
+  for (const issue of result.issues) {
+    if (issue.severity !== "approval" || !issue.approved) continue;
+    const approval = approvalOf(issue, body);
+    if (!approval || used.has(approval.id)) continue;
+    await overridesService.consume(tx, {
+      id: approval.id,
+      types: [approval.type],
+      branchId,
+      refType: "sale",
+      refId: body.id,
+      at: soldAt,
+    });
+    used.add(approval.id);
+  }
+
+  // Credit: the account is locked and checked again (limit, overdue, status), CRD-03/04.
+  const { totals } = result;
+  if (totals.creditPaisa > 0) {
+    if (!body.customerId) throw new AppError("INTERNAL", "credit without a customer");
+    const credit = body.payments.find((payment) => payment.method === "credit");
+    const creditApproval = credit && "approvalId" in credit ? credit.approvalId : null;
+    if (creditApproval && !used.has(creditApproval)) {
+      await overridesService.consume(tx, {
+        id: creditApproval,
+        types: ["credit_limit"],
+        branchId,
+        refType: "sale",
+        refId: body.id,
+        at: soldAt,
+      });
+      used.add(creditApproval);
+    }
+    await creditLedger.assertCanBuy(tx, {
+      customerId: body.customerId,
+      amountPaisa: totals.creditPaisa,
+      businessDate,
+      overrideApproved: creditApproval !== null,
+    });
+  }
+
+  const invoiceNo = await issueNumber(tx, {
+    branchId,
+    terminalId: shift.terminalId,
+    docType: "sale",
+    businessDate,
+  });
+  const vatRegistered = rules.vatRegistered;
+  const bin = vatRegistered ? await salesRepository.branchBin(tx, branchId) : null;
+  const saleRow = {
+    id: body.id,
+    soldAt,
+    branchId,
+    terminalId: shift.terminalId,
+    shiftId: shift.id,
+    cashierId: context.actor.id,
+    customerId: body.customerId,
+    invoiceNo,
+    channel: "pos" as const,
+    origin: "online" as const,
+    businessDate,
+    subtotalPaisa: totals.subtotalPaisa,
+    lineDiscountPaisa: totals.lineDiscountPaisa,
+    billDiscountPaisa: totals.billDiscountPaisa,
+    discountPaisa: totals.discountPaisa,
+    chargesPaisa: totals.chargesPaisa,
+    netPaisa: totals.netPaisa,
+    vatPaisa: totals.vatPaisa,
+    roundingPaisa: totals.roundingPaisa,
+    totalPaisa: totals.totalPaisa,
+    paidPaisa: totals.paidPaisa,
+    changePaisa: totals.changePaisa,
+    creditPaisa: totals.creditPaisa,
+    pointsEarned: result.points.earned,
+    pointsRedeemed: result.points.redeemed,
+    pointsRedeemedValuePaisa: result.points.redeemedValuePaisa,
+    vatRegistered,
+    bin,
+    pricingHash: result.pricingHash,
+    pricingEngineVersion: result.engineVersion,
+    notes: body.notes,
+  };
+
+  // Stock leaves the branch's selling floor at the average cost (a bundle: its components).
+  const location = await locationsRepository.defaultLocation(tx, branchId);
+  if (!location) throw new AppError("INTERNAL", `branch ${branchId} has no default location`);
+  const allowNegative = await getSetting("sales.allowNegativeStock", branchId, tx);
+  const itemsById = new Map(items.map((item) => [item.variantId, item]));
+  const ref = { refType: "sale", refId: body.id, businessDate };
+  const lineRows = [];
+  let anyNegative = false;
+  for (const [index, line] of result.lines.entries()) {
+    const item = itemsById.get(line.variantId);
+    if (!item)
+      throw new AppError("INTERNAL", `priced a SKU outside the snapshot: ${line.variantId}`);
+    let unitCostPaisa: number;
+    let wentNegative = false;
+    if (item.bundle) {
+      if (line.qtyMilli % MILLI !== 0) throw new AppError("INTERNAL", "bundle sold in part");
+      let value = paisa(0);
+      for (const component of item.bundle.components) {
+        const issued = await stockLedger.issue(tx, context, {
+          branchId,
+          locationId: location.id,
+          variantId: component.variantId,
+          type: "sale",
+          qtyMilli: (line.qtyMilli / MILLI) * component.qtyMilli,
+          allowNegative,
+          ref,
+        });
+        value = addPaisa(value, paisa(issued.valuePaisa));
+        wentNegative ||= issued.wentNegative;
+      }
+      unitCostPaisa = unitCostOf(value, milliQty(line.qtyMilli));
+    } else {
+      const issued = await stockLedger.issue(tx, context, {
+        branchId,
+        locationId: location.id,
+        variantId: line.variantId,
+        type: "sale",
+        qtyMilli: line.qtyMilli,
+        batchId: line.batchId,
+        allowNegative,
+        ref,
+      });
+      unitCostPaisa = issued.unitCostPaisa;
+      wentNegative = issued.wentNegative;
+    }
+    anyNegative ||= wentNegative;
+    lineRows.push({
+      id: newId(),
+      soldAt,
+      saleId: body.id,
+      lineNo: index + 1,
+      lineRef: line.lineId,
+      sourceLineRef: line.sourceLineId,
+      variantId: line.variantId,
+      batchId: line.batchId,
+      locationId: location.id,
+      skuSnapshot: line.sku,
+      nameSnapshot: line.name,
+      qtyMilli: line.qtyMilli,
+      listUnitPricePaisa: line.listUnitPricePaisa,
+      unitPricePaisa: line.unitPricePaisa,
+      priceSource: line.priceSource,
+      mrpPaisa: line.mrpPaisa,
+      grossPaisa: line.grossPaisa,
+      promotionId: line.promotionId,
+      discountKind: line.lineDiscountKind,
+      discountPaisa: line.lineDiscountPaisa,
+      isReward: line.isReward,
+      lineTotalPaisa: line.lineTotalPaisa,
+      billDiscountPaisa: line.billDiscountPaisa,
+      netPaisa: line.netPaisa,
+      vatRateBp: line.vatRateBp,
+      vatExempt: line.vatExempt,
+      vatPaisa: line.vatPaisa,
+      pointsEligiblePaisa: line.pointsEligiblePaisa,
+      unitCostPaisa,
+      wentNegative,
+    });
+  }
+
+  await salesRepository.insertSale(tx, {
+    ...saleRow,
+    needsReview: anyNegative,
+    reviewNotes: anyNegative ? { negativeStock: true } : null,
+  });
+  await salesRepository.insertAnchor(tx, {
+    invoiceNo,
+    saleId: body.id,
+    soldAt,
+    branchId,
+    terminalId: shift.terminalId,
+  });
+  await salesRepository.insertItems(tx, lineRows);
+  await salesRepository.insertPayments(
+    tx,
+    result.payments.map((payment, index) => {
+      const input = body.payments[index];
+      return {
+        id: newId(),
+        soldAt,
+        saleId: body.id,
+        lineNo: index + 1,
+        method: payment.method,
+        amountPaisa: payment.amountPaisa,
+        reference: payment.reference,
+        cardBin: payment.cardBin,
+        campaignCode: input && "campaignCode" in input ? input.campaignCode : null,
+      };
+    }),
+  );
+  await salesRepository.insertCharges(
+    tx,
+    result.charges.map((charge, index) => ({
+      id: newId(),
+      saleId: body.id,
+      saleSoldAt: soldAt,
+      lineNo: index + 1,
+      type: charge.type,
+      name: charge.name,
+      amountPaisa: charge.amountPaisa,
+      vatRateBp: charge.vatRateBp,
+      vatPaisa: charge.vatPaisa,
+    })),
+  );
+  const couponIds = await salesRepository.couponIdsByCode(
+    tx,
+    result.promotions.flatMap((applied) => (applied.couponCode ? [applied.couponCode] : [])),
+  );
+  await salesRepository.insertPromotions(
+    tx,
+    result.promotions.map((applied) => ({
+      id: newId(),
+      saleId: body.id,
+      saleSoldAt: soldAt,
+      promotionId: applied.promotionId,
+      couponId: applied.couponCode ? (couponIds.get(applied.couponCode) ?? null) : null,
+      customerId: body.customerId,
+      discountPaisa: applied.discountPaisa,
+      fundedPaisa: applied.fundedPaisa,
+    })),
+  );
+  await salesRepository.countCouponUse(tx, [...couponIds.values()]);
+
+  // The drawer keeps the cash handed over less the change given back.
+  const cashIn = addPaisa(
+    ...result.payments.filter((p) => p.method === "cash").map((p) => paisa(p.amountPaisa)),
+  );
+  const cashKept = subtractPaisa(cashIn, paisa(totals.changePaisa));
+  if (cashKept > 0) {
+    await recordCash(tx, {
+      shift,
+      type: "sale",
+      amountPaisa: cashKept,
+      refType: "sale",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+
+  if (totals.creditPaisa > 0 && body.customerId) {
+    await creditLedger.postDebit(tx, {
+      customerId: body.customerId,
+      branchId,
+      source: "sale",
+      itemId: body.id,
+      sale: { id: body.id, soldAt },
+      reference: invoiceNo,
+      businessDate,
+      amountPaisa: totals.creditPaisa,
+      ledgerType: "sale",
+      refType: "sale",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+  if (body.customerId && result.points.redeemed > 0) {
+    await pointsService.post(tx, {
+      customerId: body.customerId,
+      branchId,
+      type: "redeem",
+      points: -result.points.redeemed,
+      businessDate,
+      refType: "sale",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+  if (body.customerId && result.points.earned > 0) {
+    await pointsService.post(tx, {
+      customerId: body.customerId,
+      branchId,
+      type: "earn",
+      points: result.points.earned,
+      businessDate,
+      refType: "sale",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+
+  await audit.record(tx, context, {
+    action: "sale.completed",
+    entityType: "sale",
+    entityId: body.id,
+    branchId,
+    after: {
+      invoiceNo,
+      totalPaisa: totals.totalPaisa,
+      creditPaisa: totals.creditPaisa,
+      methods: result.payments.map((payment) => payment.method),
+      approvals: [...used],
+      negativeStock: anyNegative,
+    },
+  });
+  return soldAt;
+}

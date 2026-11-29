@@ -1,0 +1,199 @@
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import type { DbOrTx, Tx } from "../../db/client";
+import {
+  branches,
+  business,
+  coupons,
+  customers,
+  promotions,
+  saleCharges,
+  saleInvoices,
+  saleItems,
+  salePayments,
+  salePromotions,
+  sales,
+  shifts,
+  terminals,
+  users,
+} from "../../db/schema";
+import { pageWindow } from "../../lib/pagination";
+
+export type SaleRow = typeof sales.$inferSelect;
+
+export async function findAnchor(database: DbOrTx, saleId: string) {
+  const [row] = await database.select().from(saleInvoices).where(eq(saleInvoices.saleId, saleId));
+  return row;
+}
+
+export async function findSale(database: DbOrTx, id: string, soldAt: Date) {
+  const [row] = await database
+    .select({
+      sale: sales,
+      branchCode: branches.code,
+      branchName: branches.name,
+      terminalCode: terminals.code,
+      shiftNumber: shifts.number,
+      cashierName: users.name,
+      customerCode: customers.code,
+      customerName: customers.name,
+    })
+    .from(sales)
+    .innerJoin(branches, eq(branches.id, sales.branchId))
+    .innerJoin(terminals, eq(terminals.id, sales.terminalId))
+    .innerJoin(users, eq(users.id, sales.cashierId))
+    .leftJoin(shifts, eq(shifts.id, sales.shiftId))
+    .leftJoin(customers, eq(customers.id, sales.customerId))
+    .where(and(eq(sales.id, id), eq(sales.soldAt, soldAt)));
+  return row;
+}
+
+export function itemsOf(database: DbOrTx, saleId: string, soldAt: Date) {
+  return database
+    .select()
+    .from(saleItems)
+    .where(and(eq(saleItems.saleId, saleId), eq(saleItems.soldAt, soldAt)))
+    .orderBy(asc(saleItems.lineNo));
+}
+
+export function paymentsOf(database: DbOrTx, saleId: string, soldAt: Date) {
+  return database
+    .select()
+    .from(salePayments)
+    .where(and(eq(salePayments.saleId, saleId), eq(salePayments.soldAt, soldAt)))
+    .orderBy(asc(salePayments.lineNo));
+}
+
+export function chargesOf(database: DbOrTx, saleId: string) {
+  return database
+    .select()
+    .from(saleCharges)
+    .where(eq(saleCharges.saleId, saleId))
+    .orderBy(asc(saleCharges.lineNo));
+}
+
+export function promotionsOf(database: DbOrTx, saleId: string) {
+  return database
+    .select({ row: salePromotions, name: promotions.name })
+    .from(salePromotions)
+    .innerJoin(promotions, eq(promotions.id, salePromotions.promotionId))
+    .where(eq(salePromotions.saleId, saleId))
+    .orderBy(asc(promotions.name));
+}
+
+export async function branchBin(database: DbOrTx, branchId: string): Promise<string | null> {
+  const [row] = await database
+    .select({ branchBin: branches.bin, businessBin: business.bin })
+    .from(branches)
+    .leftJoin(business, sql`true`)
+    .where(eq(branches.id, branchId))
+    .limit(1);
+  return row?.branchBin ?? row?.businessBin ?? null;
+}
+
+export async function insertSale(tx: Tx, row: typeof sales.$inferInsert): Promise<void> {
+  await tx.insert(sales).values(row);
+}
+
+export async function insertAnchor(tx: Tx, row: typeof saleInvoices.$inferInsert): Promise<void> {
+  await tx.insert(saleInvoices).values(row);
+}
+
+export async function insertItems(tx: Tx, rows: (typeof saleItems.$inferInsert)[]): Promise<void> {
+  if (rows.length > 0) await tx.insert(saleItems).values(rows);
+}
+
+export async function insertPayments(
+  tx: Tx,
+  rows: (typeof salePayments.$inferInsert)[],
+): Promise<void> {
+  if (rows.length > 0) await tx.insert(salePayments).values(rows);
+}
+
+export async function insertCharges(
+  tx: Tx,
+  rows: (typeof saleCharges.$inferInsert)[],
+): Promise<void> {
+  if (rows.length > 0) await tx.insert(saleCharges).values(rows);
+}
+
+export async function insertPromotions(
+  tx: Tx,
+  rows: (typeof salePromotions.$inferInsert)[],
+): Promise<void> {
+  if (rows.length > 0) await tx.insert(salePromotions).values(rows);
+}
+
+export async function couponIdsByCode(database: DbOrTx, codes: readonly string[]) {
+  if (codes.length === 0) return new Map<string, string>();
+  const rows = await database
+    .select({ id: coupons.id, code: coupons.code })
+    .from(coupons)
+    .where(inArray(coupons.code, [...codes]));
+  return new Map(rows.map((row) => [row.code, row.id]));
+}
+
+export async function countCouponUse(tx: Tx, couponIds: readonly string[]): Promise<void> {
+  if (couponIds.length === 0) return;
+  await tx
+    .update(coupons)
+    .set({ usedCount: sql`${coupons.usedCount} + 1`, updatedAt: new Date() })
+    .where(inArray(coupons.id, [...couponIds]));
+}
+
+export async function listSales(
+  database: DbOrTx,
+  filters: {
+    readonly from?: string | undefined;
+    readonly to?: string | undefined;
+    readonly status: "completed" | "voided" | "all";
+    readonly terminalId?: string | undefined;
+    readonly cashierId?: string | undefined;
+    readonly customerId?: string | undefined;
+    readonly shiftId?: string | undefined;
+    readonly needsReview?: boolean | undefined;
+    readonly q?: string | undefined;
+    readonly branchIds: readonly string[] | "all";
+    readonly branchId?: string | undefined;
+  },
+  page: {
+    readonly page: number;
+    readonly pageSize: number;
+    readonly sort: { readonly field: "soldAt" | "totalPaisa"; readonly direction: "asc" | "desc" };
+  },
+) {
+  const where = and(
+    filters.from ? gte(sales.businessDate, filters.from) : undefined,
+    filters.to ? lte(sales.businessDate, filters.to) : undefined,
+    filters.status === "all" ? undefined : eq(sales.status, filters.status),
+    filters.terminalId ? eq(sales.terminalId, filters.terminalId) : undefined,
+    filters.cashierId ? eq(sales.cashierId, filters.cashierId) : undefined,
+    filters.customerId ? eq(sales.customerId, filters.customerId) : undefined,
+    filters.shiftId ? eq(sales.shiftId, filters.shiftId) : undefined,
+    filters.needsReview === undefined ? undefined : eq(sales.needsReview, filters.needsReview),
+    filters.q
+      ? sql`${sales.invoiceNo} ilike ${`%${filters.q.replace(/[\\%_]/g, "")}%`}`
+      : undefined,
+    filters.branchId ? eq(sales.branchId, filters.branchId) : undefined,
+    filters.branchIds === "all"
+      ? undefined
+      : filters.branchIds.length === 0
+        ? sql`false`
+        : inArray(sales.branchId, [...filters.branchIds]),
+  );
+  const column = page.sort.field === "soldAt" ? sales.soldAt : sales.totalPaisa;
+  const { limit, offset } = pageWindow(page);
+  const [rows, [count]] = await Promise.all([
+    database
+      .select({ id: sales.id, soldAt: sales.soldAt })
+      .from(sales)
+      .where(where)
+      .orderBy(page.sort.direction === "asc" ? asc(column) : desc(column), asc(sales.id))
+      .limit(limit)
+      .offset(offset),
+    database
+      .select({ total: sql<number>`count(*)::int` })
+      .from(sales)
+      .where(where),
+  ]);
+  return { rows, total: count?.total ?? 0 };
+}
