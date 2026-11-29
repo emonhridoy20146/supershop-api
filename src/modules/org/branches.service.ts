@@ -183,6 +183,10 @@ export async function create(
   context: AuthedContext,
   body: CreateBranchInput,
 ): Promise<{ branch: BranchDto; created: boolean }> {
+  // A new branch lies outside every branch-scoped user's access, like other company-wide data.
+  if (context.actor.branchIds !== "all") {
+    throw forbidden("Only users with access to every branch can create a branch");
+  }
   const existing = await branchesRepository.findBranch(db, body.id);
   if (existing) {
     const same = existing.code === body.code && existing.name === body.name;

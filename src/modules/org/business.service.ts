@@ -1,6 +1,6 @@
 import { CONFLICT_REASONS, type BusinessDto, type BusinessUpdateBody } from "@supershop/shared";
 import { db } from "../../db/client";
-import { conflictError, notFound } from "../../lib/errors";
+import { conflictError, forbidden, notFound } from "../../lib/errors";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
@@ -53,6 +53,9 @@ export async function update(
   context: AuthedContext,
   body: Omit<BusinessUpdateBody, "ifUnmodifiedSince"> & { ifUnmodifiedSince?: string | undefined },
 ): Promise<BusinessDto> {
+  if (context.actor.branchIds !== "all") {
+    throw forbidden("Only users with access to every branch can change the business profile");
+  }
   const current = await load();
   if (body.ifUnmodifiedSince && current.updatedAt.getTime() > Date.parse(body.ifUnmodifiedSince)) {
     throw conflictError(

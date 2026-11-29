@@ -466,3 +466,20 @@ describe("credentials of users with more access (docs/06 §3: no privilege escal
     expect(reset.body.data.temporaryPassword).toEqual(expect.any(String));
   });
 });
+
+describe("the last owner under concurrency", () => {
+  it("never lets two owners deactivate each other at the same moment", async () => {
+    for (let round = 0; round < 5; round += 1) {
+      await db.update(users).set({ isActive: false });
+      const [first, second] = await Promise.all([asOwner(), asOwner()]);
+      const deactivate = (by: typeof first, target: typeof first) =>
+        request(app)
+          .post(`/api/v1/users/${target.user.id}/deactivate`)
+          .set(by.headers)
+          .send({ reason: "Race" });
+      const results = await Promise.all([deactivate(first, second), deactivate(second, first)]);
+      const active = await db.select().from(users).where(eq(users.isActive, true));
+      expect(active.length, `round ${round}: ${results.map((r) => r.status).join(",")}`).toBe(1);
+    }
+  });
+});

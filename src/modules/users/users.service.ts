@@ -171,9 +171,14 @@ async function assertCredentialsManageable(
   });
 }
 
-async function assertNotLastOwner(loaded: LoadedUser, message: string): Promise<void> {
+/**
+ * Run inside the transaction that removes an owner: an advisory lock makes concurrent removals
+ * wait for each other, so two owners cannot deactivate or demote one another at the same time.
+ */
+async function assertNotLastOwner(tx: Tx, loaded: LoadedUser, message: string): Promise<void> {
   if (!loaded.isOwner || !loaded.user.isActive) return;
-  if ((await usersRepository.countOtherActiveOwners(db, loaded.user.id)) === 0) {
+  await usersRepository.lockOwnerChanges(tx);
+  if ((await usersRepository.countOtherActiveOwners(tx, loaded.user.id)) === 0) {
     throw ruleError(BUSINESS_RULES.LAST_OWNER, message);
   }
 }
@@ -445,7 +450,6 @@ export async function setRoles(
   ];
   assertCanHandleRoles(context.actor, addedOrRemoved);
   const willBeOwner = next.some((role) => role.key === OWNER_ROLE);
-  if (!willBeOwner) await assertNotLastOwner(loaded, "The last owner must keep the owner role");
   if (!willBeOwner && loaded.branches.length === 0) {
     throw ruleError(
       BUSINESS_RULES.BRANCH_REQUIRED,
@@ -461,6 +465,8 @@ export async function setRoles(
     return toDto(loaded);
 
   await db.transaction(async (tx) => {
+    if (!willBeOwner)
+      await assertNotLastOwner(tx, loaded, "The last owner must keep the owner role");
     await usersRepository.replaceRoles(tx, loaded.user.id, roleIds, context.actor.id);
     await usersRepository.updateUser(tx, loaded.user.id, {
       updatedAt: new Date(),
@@ -530,8 +536,8 @@ export async function deactivate(
   assertNotSelf(context.actor, id, "You cannot deactivate yourself");
   const loaded = await loadManageable(context, id);
   if (!loaded.user.isActive) return toDto(loaded);
-  await assertNotLastOwner(loaded, "The last active owner cannot be deactivated");
   const user = await db.transaction(async (tx) => {
+    await assertNotLastOwner(tx, loaded, "The last active owner cannot be deactivated");
     const row = await usersRepository.updateUser(tx, loaded.user.id, {
       isActive: false,
       updatedAt: new Date(),

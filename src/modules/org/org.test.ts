@@ -363,3 +363,26 @@ describe("number series (ORG-08)", () => {
     ).toBe(403);
   });
 });
+
+describe("company-wide changes by branch-scoped users (docs/06 §3, D-036)", () => {
+  it("lets only users with every branch create branches or change the business profile", async () => {
+    await buildBusiness(db);
+    const branch = await buildBranch(db);
+    const role = await buildRole(db, {
+      permissions: ["branch.view", "branch.manage", "business.view", "business.update"],
+    });
+    const scoped = await actor({ roles: [role], branchIds: [branch.id] });
+
+    const created = await request(app)
+      .post("/api/v1/branches")
+      .set(scoped.headers)
+      .send({ id: newId(), code: uniqueBranchCode(), name: "Elsewhere", openingHours: week });
+    expect(created.status).toBe(403);
+
+    const profile = await request(app)
+      .patch("/api/v1/business")
+      .set(scoped.headers)
+      .send({ defaultVatRateBp: 0 });
+    expect(profile.status).toBe(403);
+  });
+});

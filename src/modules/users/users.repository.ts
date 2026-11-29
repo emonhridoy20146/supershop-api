@@ -129,6 +129,11 @@ const ownerRoleMembership = (userId: SQL | typeof users.id) =>
       where ${userRoles.userId} = ${userId} and ${roles.key} = ${OWNER_ROLE})`;
 
 /** Active owners other than `excludeUserId` (the last owner can never be removed). */
+/** Serialises removals of owners (deactivation, losing the owner role) until the transaction ends. */
+export async function lockOwnerChanges(tx: Tx): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('users:owner-removal'))`);
+}
+
 export async function countOtherActiveOwners(
   database: DbOrTx,
   excludeUserId: string,
