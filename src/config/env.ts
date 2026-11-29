@@ -15,6 +15,9 @@ const schema = z.object({
         .filter(Boolean),
     ),
   SESSION_SECRET: z.string().min(32),
+  /** Where uploaded files live (local driver). Production storage arrives with task 8.6. */
+  STORAGE_DRIVER: z.enum(["local"]).default("local"),
+  STORAGE_DIR: z.string().min(1).default("./storage"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 

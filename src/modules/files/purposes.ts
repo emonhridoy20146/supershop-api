@@ -1,0 +1,49 @@
+import { FILE_PURPOSE_LIMITS, type FilePurpose, type Permission } from "@supershop/shared";
+import type { DetectedType } from "./inspect";
+
+/**
+ * Server-side rules per upload purpose: the shared limits (size, visibility) plus who may upload
+ * and how images are re-encoded. Every image is decoded and re-encoded to WebP, which strips
+ * metadata such as GPS positions (docs/06-security.md §7).
+ */
+export interface FilePurposeRule {
+  readonly maxBytes: number;
+  readonly visibility: "public" | "private";
+  readonly accepts: readonly DetectedType[];
+  /** Any one of these permissions allows the upload. */
+  readonly uploadAnyOf: readonly Permission[];
+  readonly image: { readonly maxWidth: number; readonly maxHeight: number };
+}
+
+export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> = {
+  business_logo: {
+    maxBytes: FILE_PURPOSE_LIMITS.business_logo.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.business_logo.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["business.update"],
+    image: { maxWidth: 1024, maxHeight: 1024 },
+  },
+  document_attachment: {
+    maxBytes: FILE_PURPOSE_LIMITS.document_attachment.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.document_attachment.visibility,
+    accepts: ["pdf", "jpeg", "png"],
+    // Staff who create documents that take attachments (supplier invoices, expense bills …).
+    uploadAnyOf: [
+      "grn.create",
+      "purchase_return.create",
+      "expense.create",
+      "stock.adjust",
+      "supplier.manage",
+    ],
+    image: { maxWidth: 2400, maxHeight: 2400 },
+  },
+};
+
+/**
+ * Who may read a private file once it is attached to an entity, by owner type. Each module
+ * adds its document types when it starts taking attachments (e.g. `goods_receipt: "grn.view"`).
+ * Unattached private files are readable by their uploader and owners only.
+ */
+export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Permission>>> = {
+  business: "business.view",
+};

@@ -1,14 +1,43 @@
-import type { FileRefDto } from "@supershop/shared";
-import { db, type DbOrTx } from "../../db/client";
-import { AppError } from "../../lib/errors";
+import { createHash } from "node:crypto";
+import {
+  BUSINESS_RULES,
+  canAny,
+  FILE_PURPOSE_LIMITS,
+  type FileDto,
+  type FilePurpose,
+  type FileRefDto,
+} from "@supershop/shared";
+import { db, type DbOrTx, type Tx } from "../../db/client";
+import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import { logger } from "../../lib/logger";
+import type { Actor, AuthedContext } from "../../lib/request-context";
+import { newStorageKey, storage, STORAGE_KEY_PATTERN } from "../../lib/storage";
+import * as audit from "../audit/audit.service";
 import * as filesRepository from "./files.repository";
 import type { FileRow } from "./files.repository";
+import { detectType, processFile } from "./inspect";
+import { FILE_PURPOSE_RULES, PRIVATE_OWNER_READ_PERMISSIONS } from "./purposes";
 
-/** Public files are served without authentication under /api/v1/media (D-036). */
+/** Public files are served without authentication under /api/v1/media (D-037). */
 export function fileUrl(file: Pick<FileRow, "id" | "storageKey" | "visibility">): string {
   return file.visibility === "public"
     ? `/api/v1/media/${file.storageKey}`
     : `/api/v1/files/${file.id}/content`;
+}
+
+function toDto(file: FileRow): FileDto {
+  return {
+    id: file.id,
+    url: fileUrl(file),
+    purpose: file.purpose,
+    mime: file.mime,
+    size: file.size,
+    width: file.width,
+    height: file.height,
+    originalName: file.originalName,
+    createdAt: file.createdAt.toISOString(),
+  };
 }
 
 export async function fileRef(
@@ -34,4 +63,144 @@ export async function requireFileFor(
     ]);
   }
   return file;
+}
+
+/** Links an uploaded file to the entity that uses it (inside that entity's transaction). */
+export function attachToOwner(
+  tx: Tx,
+  fileId: string,
+  ownerType: string,
+  ownerId: string,
+): Promise<void> {
+  return filesRepository.setOwner(tx, fileId, ownerType, ownerId);
+}
+
+/** Keeps only a safe display name: no path, no control characters, at most 200 characters. */
+function safeName(name: string | undefined): string | null {
+  if (!name) return null;
+  const base = name.split(/[\\/]/).pop() ?? "";
+  const cleaned = [...base]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f && character !== '"';
+    })
+    .join("")
+    .trim()
+    .slice(0, 200);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function describe(purpose: FilePurpose): string {
+  return FILE_PURPOSE_LIMITS[purpose].accept
+    .map(
+      (mime) =>
+        ({
+          "application/pdf": "PDF",
+          "image/jpeg": "JPEG",
+          "image/png": "PNG",
+          "image/webp": "WebP",
+        })[mime] ?? mime,
+    )
+    .join(", ");
+}
+
+/**
+ * Stores an upload (docs/06-security.md §7): permission for the purpose, size limit, type from
+ * the content's signature, images re-encoded, random key, SHA-256 of what is stored.
+ */
+export async function upload(
+  context: AuthedContext,
+  purpose: FilePurpose,
+  file: { buffer: Buffer; originalname?: string },
+): Promise<FileDto> {
+  const rule = FILE_PURPOSE_RULES[purpose];
+  if (!context.actor.isOwner && !canAny(context.actor.permissions, ...rule.uploadAnyOf)) {
+    throw forbidden("You do not have permission to upload this kind of file");
+  }
+  if (file.buffer.length > rule.maxBytes) {
+    throw ruleError(
+      BUSINESS_RULES.FILE_REJECTED,
+      `The file is larger than ${rule.maxBytes / (1024 * 1024)} MB`,
+    );
+  }
+  const type = detectType(file.buffer);
+  if (!type || !rule.accepts.includes(type)) {
+    throw ruleError(BUSINESS_RULES.FILE_REJECTED, `Upload a ${describe(purpose)} file`);
+  }
+  let processed;
+  try {
+    processed = await processFile(file.buffer, type, rule.image);
+  } catch {
+    throw ruleError(BUSINESS_RULES.FILE_REJECTED, "The file is damaged or is not a readable image");
+  }
+
+  const key = newStorageKey(processed.extension);
+  const object = { key, visibility: rule.visibility } as const;
+  await storage.write(object, processed.bytes);
+  try {
+    const row = await db.transaction(async (tx) => {
+      const inserted = await filesRepository.insertFile(tx, {
+        id: newId(),
+        storageKey: key,
+        purpose,
+        visibility: rule.visibility,
+        mime: processed.mime,
+        size: processed.bytes.length,
+        sha256: createHash("sha256").update(processed.bytes).digest("hex"),
+        width: processed.width,
+        height: processed.height,
+        originalName: safeName(file.originalname),
+        uploadedBy: context.actor.id,
+      });
+      await audit.record(tx, context, {
+        action: "file.uploaded",
+        entityType: "file",
+        entityId: inserted.id,
+        after: { purpose, mime: inserted.mime, size: inserted.size, sha256: inserted.sha256 },
+      });
+      return inserted;
+    });
+    return toDto(row);
+  } catch (error) {
+    await storage.remove(object).catch((cleanupError: unknown) => {
+      logger.error({ err: cleanupError, key }, "could not remove an orphaned upload");
+    });
+    throw error;
+  }
+}
+
+function canRead(actor: Actor, file: FileRow): boolean {
+  if (file.visibility === "public" || actor.isOwner || file.uploadedBy === actor.id) return true;
+  const permission = file.ownerType ? PRIVATE_OWNER_READ_PERMISSIONS[file.ownerType] : undefined;
+  return permission !== undefined && actor.permissions.has(permission);
+}
+
+async function loadReadable(context: AuthedContext, id: string): Promise<FileRow> {
+  const file = await filesRepository.findFile(db, id);
+  // Someone who may not read a private file is not told that it exists.
+  if (!file || !canRead(context.actor, file)) throw notFound("File");
+  return file;
+}
+
+export async function getMeta(context: AuthedContext, id: string): Promise<FileDto> {
+  return toDto(await loadReadable(context, id));
+}
+
+export async function readContent(
+  context: AuthedContext,
+  id: string,
+): Promise<{ file: FileRow; bytes: Buffer }> {
+  const file = await loadReadable(context, id);
+  const bytes = await storage.read({ key: file.storageKey, visibility: file.visibility });
+  if (!bytes) throw notFound("File");
+  return { file, bytes };
+}
+
+/** Public media by storage key; private files are never served here. */
+export async function readPublic(key: string): Promise<{ file: FileRow; bytes: Buffer } | null> {
+  if (!STORAGE_KEY_PATTERN.test(key)) return null;
+  const file = await filesRepository.findPublicByKey(db, key);
+  if (!file) return null;
+  const bytes = await storage.read({ key, visibility: "public" });
+  return bytes ? { file, bytes } : null;
 }

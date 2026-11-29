@@ -4,7 +4,7 @@ import { conflictError, notFound } from "../../lib/errors";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
-import { fileRef, requireFileFor } from "../files/files.service";
+import { attachToOwner, fileRef, requireFileFor } from "../files/files.service";
 import * as businessRepository from "./business.repository";
 import type { BusinessRow } from "./business.repository";
 
@@ -36,6 +36,14 @@ async function load(): Promise<BusinessRow> {
   return row;
 }
 
+/** Name and logo for the app shell (part of /auth/me, so every signed-in user has it). */
+export async function summary(): Promise<{ name: string; logoUrl: string | null }> {
+  const row = await businessRepository.findBusiness(db);
+  if (!row) return { name: "SuperShop", logoUrl: null };
+  const logo = await fileRef(row.logoFileId);
+  return { name: row.name, logoUrl: logo?.url ?? null };
+}
+
 export async function get(): Promise<BusinessDto> {
   return toDto(await load());
 }
@@ -63,6 +71,7 @@ export async function update(
       updatedAt: new Date(),
       updatedBy: context.actor.id,
     });
+    if (changes.logoFileId) await attachToOwner(tx, changes.logoFileId, "business", current.id);
     await audit.record(tx, context, {
       action: "business.updated",
       entityType: "business",

@@ -18,6 +18,7 @@ import {
 } from "../../lib/password";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { summary as businessSummary } from "../org/business.service";
 import { loadAccess } from "../users/access.service";
 import * as authRepository from "./auth.repository";
 import { assertPasswordFitsAccount } from "./password-policy";
@@ -55,7 +56,10 @@ export async function buildMe(
   if (!user || !session)
     throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
   const access = await loadAccess(user, database);
-  const branches = await authRepository.activeBranchesOf(database, user.id, access.isOwner);
+  const [branches, business] = await Promise.all([
+    authRepository.activeBranchesOf(database, user.id, access.isOwner),
+    businessSummary(),
+  ]);
   return {
     user: {
       id: user.id,
@@ -68,6 +72,7 @@ export async function buildMe(
       hasPin: user.pinHash !== null,
       lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
     },
+    business,
     roles: access.roles,
     permissions: [...access.permissions].sort(),
     isOwner: access.isOwner,
