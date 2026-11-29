@@ -37,6 +37,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     ],
     image: { maxWidth: 2400, maxHeight: 2400 },
   },
+  // Product photos and category pictures (CAT-07).
+  catalog_image: {
+    maxBytes: FILE_PURPOSE_LIMITS.catalog_image.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.catalog_image.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["product.create", "product.update", "category.manage"],
+    image: { maxWidth: 1600, maxHeight: 1600 },
+  },
 };
 
 /**

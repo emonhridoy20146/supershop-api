@@ -4,7 +4,11 @@ import { createdAt, id, updatedAt, restrict } from "./columns";
 import { users } from "./users";
 
 /** What a file is for; decides allowed types, size, processing and visibility (modules/files). */
-export const filePurpose = pgEnum("file_purpose", ["business_logo", "document_attachment"]);
+export const filePurpose = pgEnum("file_purpose", [
+  "business_logo",
+  "document_attachment",
+  "catalog_image",
+]);
 export const fileVisibility = pgEnum("file_visibility", ["public", "private"]);
 
 /** Stored outside the database under a random key (docs/06-security.md §7). */
