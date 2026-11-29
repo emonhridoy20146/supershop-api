@@ -1,3 +1,4 @@
+import { DOCUMENT_TYPES } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -23,22 +24,7 @@ export const terminalType = pgEnum("terminal_type", ["web", "desktop"]);
 export const settingsScope = pgEnum("settings_scope", ["global", "branch"]);
 
 /** Documents that take a number from `number_series` (docs/07-business-rules.md §6). */
-export const documentType = pgEnum("document_type", [
-  "sale",
-  "sale_return",
-  "purchase_order",
-  "goods_receipt",
-  "purchase_return",
-  "supplier_payment",
-  "customer_payment",
-  "transfer",
-  "adjustment",
-  "stock_count",
-  "repack",
-  "destruction",
-  "journal",
-  "online_order",
-]);
+export const documentType = pgEnum("document_type", DOCUMENT_TYPES);
 
 /** The business profile: exactly one row (ORG-01, ORG-05). */
 export const business = pgTable(

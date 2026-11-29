@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@supershop/shared": "file:../shared",
+    "argon2": "^0.45.2",
     "cookie-parser": "^1",
     "cors": "^2",
     "drizzle-orm": "^0.45",
@@ -40,13 +41,13 @@
     "@types/supertest": "^6",
     "drizzle-kit": "^0.31",
     "eslint": "^9",
+    "prettier": "^3",
     "supertest": "^7",
     "tsup": "^8",
     "tsx": "^4",
     "typescript": "^5",
     "typescript-eslint": "^8",
-    "vitest": "^4",
-    "prettier": "^3"
+    "vitest": "^4"
   },
   "packageManager": "pnpm@10.28.0",
   "engines": {

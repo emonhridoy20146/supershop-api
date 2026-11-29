@@ -1,0 +1,208 @@
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  DOCUMENT_TYPES,
+  SETTING_KEYS,
+  STAFF_PERMISSIONS,
+  SYSTEM_ROLE_DEFINITIONS,
+} from "@supershop/shared";
+import { and, eq, sql } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { verifySecret } from "../lib/password";
+import { withRollback } from "../test/db";
+import type { Tx } from "./client";
+import {
+  branches,
+  business,
+  numberSeries,
+  permissions,
+  rolePermissions,
+  roles,
+  settings,
+  terminals,
+  units,
+  userRoles,
+  users,
+} from "./schema";
+import { SEED_UNITS, seedDatabase, seedOptionsFromEnv, type SeedOptions } from "./seed";
+
+const OPTIONS: SeedOptions = {
+  businessName: "Test Shop",
+  branch: { code: "MN", name: "Main branch" },
+  terminal: { code: "W1", name: "Web POS 1" },
+  owner: { name: "Owner", username: "owner", phone: "01711111111", password: null },
+};
+
+async function permissionsOf(tx: Tx, key: string): Promise<string[]> {
+  const rows = await tx
+    .select({ permission: rolePermissions.permission })
+    .from(rolePermissions)
+    .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
+    .where(eq(roles.key, key));
+  return rows.map((row) => row.permission).sort();
+}
+
+async function count(tx: Tx, table: "users" | "branches" | "terminals" | "number_series") {
+  const result = await tx.execute<{ n: string }>(
+    sql`select count(*)::text as n from ${sql.identifier(table)}`,
+  );
+  return Number(result.rows[0]?.n);
+}
+
+describe("seedDatabase", () => {
+  it("creates the base data on an empty database", () =>
+    withRollback(async (tx) => {
+      const result = await seedDatabase(tx, OPTIONS);
+
+      expect(result.rolesCreated.sort()).toEqual(SYSTEM_ROLE_DEFINITIONS.map((r) => r.key).sort());
+      expect(result.businessCreated && result.branchCreated && result.terminalCreated).toBe(true);
+      expect(await tx.select().from(business)).toHaveLength(1);
+
+      const [branch] = await tx.select().from(branches);
+      expect(branch).toMatchObject({ code: "MN", name: "Main branch", isActive: true });
+      const [terminal] = await tx.select().from(terminals);
+      expect(terminal).toMatchObject({ code: "W1", type: "web", branchId: branch?.id });
+
+      const series = await tx.select().from(numberSeries);
+      expect(series).toHaveLength(DOCUMENT_TYPES.length);
+      const invoices = series.find((row) => row.docType === "sale");
+      expect(invoices?.terminalId).toBe(terminal?.id);
+      expect(series.find((row) => row.docType === "purchase_order")).toMatchObject({
+        prefix: "PO",
+        terminalId: null,
+        nextNumber: 1,
+      });
+
+      expect((await tx.select().from(units)).map((u) => u.code).sort()).toEqual(
+        SEED_UNITS.map((u) => u.code).sort(),
+      );
+      const stored = await tx.select().from(settings);
+      expect(stored.map((row) => row.key).sort()).toEqual([...SETTING_KEYS].sort());
+      expect(stored.every((row) => row.scope === "global" && row.branchId === null)).toBe(true);
+    }));
+
+  it("gives system roles their default permissions and the owner all staff permissions", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      expect(await permissionsOf(tx, "owner")).toEqual([...STAFF_PERMISSIONS].sort());
+      expect(await permissionsOf(tx, "cashier")).toEqual(
+        [...DEFAULT_ROLE_PERMISSIONS.cashier].sort(),
+      );
+      expect(await permissionsOf(tx, "supplier")).toEqual(["supplier_portal.access"]);
+      const [supplierRole] = await tx.select().from(roles).where(eq(roles.key, "supplier"));
+      expect(supplierRole).toMatchObject({ audience: "supplier", isSystem: true, isActive: true });
+    }));
+
+  it("creates an owner with a generated temporary password that must be changed", () =>
+    withRollback(async (tx) => {
+      const result = await seedDatabase(tx, OPTIONS);
+      expect(result.ownerCreated).toBe(true);
+      expect(result.generatedOwnerPassword).toMatch(/^[\w-]{20}$/);
+
+      const [owner] = await tx.select().from(users).where(eq(users.username, "owner"));
+      expect(owner).toMatchObject({
+        type: "staff",
+        phone: "01711111111",
+        mustChangePassword: true,
+      });
+      expect(
+        await verifySecret(owner?.passwordHash ?? "", result.generatedOwnerPassword ?? ""),
+      ).toBe(true);
+      const assigned = await tx
+        .select({ key: roles.key })
+        .from(userRoles)
+        .innerJoin(roles, eq(roles.id, userRoles.roleId))
+        .where(eq(userRoles.userId, owner?.id ?? ""));
+      expect(assigned).toEqual([{ key: "owner" }]);
+    }));
+
+  it("uses a supplied owner password without forcing a change", () =>
+    withRollback(async (tx) => {
+      const result = await seedDatabase(tx, {
+        ...OPTIONS,
+        owner: { ...OPTIONS.owner, password: "a long owner passphrase" },
+      });
+      expect(result.generatedOwnerPassword).toBeNull();
+      const [owner] = await tx.select().from(users).where(eq(users.username, "owner"));
+      expect(owner?.mustChangePassword).toBe(false);
+      expect(await verifySecret(owner?.passwordHash ?? "", "a long owner passphrase")).toBe(true);
+    }));
+
+  it("is idempotent and never overwrites the owner's changes", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      const [manager] = await tx.select().from(roles).where(eq(roles.key, "manager"));
+      await tx
+        .delete(rolePermissions)
+        .where(
+          and(
+            eq(rolePermissions.roleId, manager?.id ?? ""),
+            eq(rolePermissions.permission, "sale.void"),
+          ),
+        );
+      await tx.update(branches).set({ name: "Renamed by the owner" });
+      const before = {
+        users: await count(tx, "users"),
+        branches: await count(tx, "branches"),
+        terminals: await count(tx, "terminals"),
+        series: await count(tx, "number_series"),
+      };
+
+      const again = await seedDatabase(tx, { ...OPTIONS, branch: { code: "XX", name: "Other" } });
+
+      expect(again).toMatchObject({
+        newPermissions: 0,
+        rolesCreated: [],
+        businessCreated: false,
+        branchCreated: false,
+        terminalCreated: false,
+        unitsCreated: 0,
+        settingsCreated: 0,
+        ownerCreated: false,
+        generatedOwnerPassword: null,
+      });
+      expect({
+        users: await count(tx, "users"),
+        branches: await count(tx, "branches"),
+        terminals: await count(tx, "terminals"),
+        series: await count(tx, "number_series"),
+      }).toEqual(before);
+      expect(await permissionsOf(tx, "manager")).not.toContain("sale.void");
+      const [branch] = await tx.select().from(branches);
+      expect(branch?.name).toBe("Renamed by the owner");
+    }));
+
+  it("adds permissions that are new in a release to the roles whose defaults include them", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      // Simulate a database from before `sale.void` existed.
+      await tx.delete(rolePermissions).where(eq(rolePermissions.permission, "sale.void"));
+      await tx.delete(permissions).where(eq(permissions.key, "sale.void"));
+
+      const result = await seedDatabase(tx, OPTIONS);
+
+      expect(result.newPermissions).toBe(1);
+      expect(await permissionsOf(tx, "manager")).toContain("sale.void");
+      expect(await permissionsOf(tx, "owner")).toContain("sale.void");
+      expect(await permissionsOf(tx, "cashier")).not.toContain("sale.void");
+    }));
+});
+
+describe("seedOptionsFromEnv", () => {
+  it("applies defaults", () => {
+    expect(seedOptionsFromEnv({})).toEqual({
+      businessName: "SuperShop",
+      branch: { code: "MN", name: "Main branch" },
+      terminal: { code: "W1", name: "Web POS 1" },
+      owner: { name: "Owner", username: "owner", phone: null, password: null },
+    });
+  });
+
+  it("normalises the owner phone and validates the password policy", () => {
+    expect(seedOptionsFromEnv({ SEED_OWNER_PHONE: "+880 1712-345678" }).owner.phone).toBe(
+      "01712345678",
+    );
+    expect(() => seedOptionsFromEnv({ SEED_OWNER_PASSWORD: "1234567890" })).toThrow();
+    expect(() => seedOptionsFromEnv({ SEED_BRANCH_CODE: "main" })).toThrow();
+    expect(seedOptionsFromEnv({ SEED_OWNER_PASSWORD: "" }).owner.password).toBeNull();
+  });
+});

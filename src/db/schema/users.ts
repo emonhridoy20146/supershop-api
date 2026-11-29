@@ -103,22 +103,34 @@ export const roles = pgTable(
   ],
 );
 
-/** Permission strings from `@supershop/shared` (`permissions.ts`). */
+/**
+ * Every permission string the system has defined (`@supershop/shared` `permissions.ts`), synced by
+ * the seed. Gives `role_permissions` a real foreign key, and tells the seed which permissions are
+ * new in a release so they can be added to the system roles whose defaults include them.
+ */
+export const permissions = pgTable(
+  "permissions",
+  {
+    key: text().primaryKey(),
+    createdAt: createdAt(),
+  },
+  (t) => [check("permissions_key_ck", sql`${t.key} ~ '^[a-z][a-z_]*(\\.[a-z][a-z_]*)+$'`)],
+);
+
 export const rolePermissions = pgTable(
   "role_permissions",
   {
     roleId: uuid()
       .notNull()
       .references(() => roles.id, restrict),
-    permission: text().notNull(),
+    permission: text()
+      .notNull()
+      .references(() => permissions.key, restrict),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.roleId, t.permission] }),
-    check(
-      "role_permissions_permission_ck",
-      sql`${t.permission} ~ '^[a-z][a-z_]*(\\.[a-z][a-z_]*)+$'`,
-    ),
+    index("role_permissions_permission_idx").on(t.permission),
   ],
 );
 

@@ -1,5 +1,8 @@
+import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { runMigrations } from "../db/migrate";
+import * as schema from "../db/schema";
+import { syncPermissions } from "../db/seed";
 
 /**
  * Runs once per `vitest run`: creates the test database if needed, wipes it, and applies every
@@ -36,4 +39,12 @@ export default async function globalSetup(): Promise<void> {
   }
 
   await runMigrations(TEST_DATABASE_URL);
+
+  // The permission catalogue is reference data (like an enum): every test needs it.
+  const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL, max: 1 });
+  try {
+    await syncPermissions(drizzle(pool, { schema, casing: "snake_case" }));
+  } finally {
+    await pool.end();
+  }
 }
