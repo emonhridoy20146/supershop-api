@@ -19,6 +19,8 @@ export const PG_ERROR = {
   APPEND_ONLY: "SS001",
   /** Raised by reject_posted_delete() (migrations/0001). */
   POSTED_DELETE: "SS002",
+  /** Raised by reject_immutable_update() and the final-state guards (migrations/0016). */
+  IMMUTABLE_UPDATE: "SS003",
 } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -462,10 +462,7 @@ export const priceChanges = pgTable(
       .where(sql`${t.status} = 'scheduled'`),
     index("price_changes_branch_id_idx").on(t.branchId),
     index("price_changes_price_group_id_idx").on(t.priceGroupId),
-    check(
-      "price_changes_one_target_ck",
-      sql`${t.branchId} is null or ${t.priceGroupId} is null`,
-    ),
+    check("price_changes_one_target_ck", sql`${t.branchId} is null or ${t.priceGroupId} is null`),
     index("price_changes_created_by_idx").on(t.createdBy),
     index("price_changes_cancelled_by_idx").on(t.cancelledBy),
     check("price_changes_price_ck", sql`${t.newPricePaisa} >= 0 and ${t.oldPricePaisa} >= 0`),

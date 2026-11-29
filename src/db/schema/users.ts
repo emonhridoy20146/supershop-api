@@ -13,7 +13,15 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { createdAt, id, syncVersion, timestamptz, updatedAt, restrict } from "./columns";
+import {
+  createdAt,
+  id,
+  paisaColumn,
+  restrict,
+  syncVersion,
+  timestamptz,
+  updatedAt,
+} from "./columns";
 import { branches, terminals } from "./org";
 import { suppliers } from "./suppliers";
 
@@ -94,6 +102,14 @@ export const roles = pgTable(
     audience: userType().notNull().default("staff"),
     isSystem: boolean().notNull().default(false),
     isActive: boolean().notNull().default(true),
+    /**
+     * PRC-06: the largest manual discount this role gives without a manager PIN (share of the
+     * line or bill, and optional amount caps). A user with several roles gets the largest.
+     */
+    maxLineDiscountBp: integer().notNull().default(0),
+    maxBillDiscountBp: integer().notNull().default(0),
+    maxLineDiscountPaisa: paisaColumn(),
+    maxBillDiscountPaisa: paisaColumn(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -105,6 +121,10 @@ export const roles = pgTable(
     index("roles_created_by_idx").on(t.createdBy),
     index("roles_updated_by_idx").on(t.updatedBy),
     check("roles_key_ck", sql`${t.key} ~ '^[a-z][a-z0-9_]{1,39}$'`),
+    check(
+      "roles_discount_limits_ck",
+      sql`${t.maxLineDiscountBp} between 0 and 10000 and ${t.maxBillDiscountBp} between 0 and 10000 and ${t.maxLineDiscountPaisa} >= 0 and ${t.maxBillDiscountPaisa} >= 0`,
+    ),
   ],
 );
 

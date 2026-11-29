@@ -1,0 +1,228 @@
+import {
+  CREDIT_ACCOUNT_STATUSES,
+  CREDIT_INVOICE_STATUSES,
+  CUSTOMER_LEDGER_TYPES,
+} from "@supershop/shared";
+import { sql } from "drizzle-orm";
+import {
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import {
+  createdAt,
+  id,
+  paisaColumn,
+  restrict,
+  syncVersion,
+  timestamptz,
+  updatedAt,
+} from "./columns";
+import { customers } from "./customers";
+import { branches, terminals } from "./org";
+import { sales } from "./sales";
+import { paymentMethod, shifts } from "./tills";
+import { users } from "./users";
+
+export const creditAccountStatus = pgEnum("credit_account_status", CREDIT_ACCOUNT_STATUSES);
+export const customerLedgerType = pgEnum("customer_ledger_type", CUSTOMER_LEDGER_TYPES);
+export const creditInvoiceStatus = pgEnum("credit_invoice_status", CREDIT_INVOICE_STATUSES);
+
+/** CRD-01: one credit account per customer, one limit across all branches (CRD-10). */
+export const creditAccounts = pgTable(
+  "credit_accounts",
+  {
+    customerId: uuid()
+      .primaryKey()
+      .references(() => customers.id, restrict),
+    limitPaisa: paisaColumn().notNull(),
+    termsDays: integer().notNull(),
+    graceDays: integer().notNull().default(0),
+    status: creditAccountStatus().notNull().default("active"),
+    statusReason: text(),
+    /** Cached outstanding amount: what the customer owes. */
+    balancePaisa: paisaColumn().notNull().default(0),
+    /** Earliest due date of an open invoice that is past due (cached for the POS check). */
+    overdueSince: date({ mode: "string" }),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("credit_accounts_created_by_idx").on(t.createdBy),
+    index("credit_accounts_updated_by_idx").on(t.updatedBy),
+    check(
+      "credit_accounts_terms_ck",
+      sql`${t.limitPaisa} >= 0 and ${t.termsDays} between 0 and 365 and ${t.graceDays} between 0 and 365`,
+    ),
+  ],
+);
+
+/** CRD-02: every limit change with its reason. */
+export const creditLimitChanges = pgTable(
+  "credit_limit_changes",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => creditAccounts.customerId, restrict),
+    oldLimitPaisa: paisaColumn(),
+    newLimitPaisa: paisaColumn().notNull(),
+    reason: text().notNull(),
+    createdAt: createdAt(),
+    changedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("credit_limit_changes_customer_idx").on(t.customerId, t.createdAt),
+    index("credit_limit_changes_changed_by_idx").on(t.changedBy),
+    check("credit_limit_changes_limit_ck", sql`${t.newLimitPaisa} >= 0`),
+  ],
+);
+
+/** CRD-05: the customer ledger, append-only; written only by the credit ledger service. */
+export const customerLedger = pgTable(
+  "customer_ledger",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid().references(() => branches.id, restrict),
+    businessDate: date({ mode: "string" }).notNull(),
+    type: customerLedgerType().notNull(),
+    refType: text(),
+    refId: uuid(),
+    debitPaisa: paisaColumn().notNull().default(0),
+    creditPaisa: paisaColumn().notNull().default(0),
+    balanceAfterPaisa: paisaColumn().notNull(),
+    dueDate: date({ mode: "string" }),
+    note: text(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("customer_ledger_customer_idx").on(t.customerId, t.createdAt),
+    index("customer_ledger_branch_id_idx").on(t.branchId),
+    index("customer_ledger_created_by_idx").on(t.createdBy),
+    uniqueIndex("customer_ledger_type_ref_uq")
+      .on(t.type, t.refType, t.refId)
+      .where(sql`${t.refId} is not null`),
+    check(
+      "customer_ledger_amounts_ck",
+      sql`${t.debitPaisa} >= 0 and ${t.creditPaisa} >= 0 and (${t.debitPaisa} > 0) <> (${t.creditPaisa} > 0)`,
+    ),
+  ],
+);
+
+/**
+ * Open items of credit sales (CRD-06, CRD-07): what each credit sale still owes. The sale's
+ * partition key (`sold_at`) is part of the reference.
+ */
+export const creditInvoices = pgTable(
+  "credit_invoices",
+  {
+    saleId: uuid().primaryKey(),
+    saleSoldAt: timestamptz().notNull(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    invoiceNo: text().notNull(),
+    businessDate: date({ mode: "string" }).notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    paidPaisa: paisaColumn().notNull().default(0),
+    /** Reduced by returns on the sale (docs/07 §8.6) and write-offs. */
+    creditedPaisa: paisaColumn().notNull().default(0),
+    dueDate: date({ mode: "string" }).notNull(),
+    status: creditInvoiceStatus().notNull().default("open"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "credit_invoices_sale_fk",
+      columns: [t.saleId, t.saleSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    index("credit_invoices_customer_idx").on(t.customerId, t.dueDate),
+    index("credit_invoices_branch_id_idx").on(t.branchId),
+    index("credit_invoices_open_idx")
+      .on(t.dueDate)
+      .where(sql`${t.status} = 'open'`),
+    check(
+      "credit_invoices_amounts_ck",
+      sql`${t.amountPaisa} > 0 and ${t.paidPaisa} >= 0 and ${t.creditedPaisa} >= 0 and ${t.paidPaisa} + ${t.creditedPaisa} <= ${t.amountPaisa}`,
+    ),
+  ],
+);
+
+/** CRD-06: a payment received from a customer at any branch, allocated to invoices. */
+export const customerPayments = pgTable(
+  "customer_payments",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid().references(() => terminals.id, restrict),
+    /** The open shift the cash went into (cash collections at a till). */
+    shiftId: uuid().references(() => shifts.id, restrict),
+    number: text().notNull().unique("customer_payments_number_uq"),
+    businessDate: date({ mode: "string" }).notNull(),
+    method: paymentMethod().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    reference: text(),
+    notes: text(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("customer_payments_customer_idx").on(t.customerId, t.createdAt),
+    index("customer_payments_branch_idx").on(t.branchId, t.businessDate),
+    index("customer_payments_terminal_id_idx").on(t.terminalId),
+    index("customer_payments_shift_id_idx").on(t.shiftId),
+    index("customer_payments_created_by_idx").on(t.createdBy),
+    check("customer_payments_amount_ck", sql`${t.amountPaisa} > 0`),
+    check(
+      "customer_payments_method_ck",
+      sql`${t.method} not in ('credit', 'points', 'store_credit', 'gift_card', 'bank_points')`,
+    ),
+  ],
+);
+
+export const customerPaymentAllocations = pgTable(
+  "customer_payment_allocations",
+  {
+    id: id(),
+    customerPaymentId: uuid()
+      .notNull()
+      .references(() => customerPayments.id, restrict),
+    saleId: uuid()
+      .notNull()
+      .references(() => creditInvoices.saleId, restrict),
+    amountPaisa: paisaColumn().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("customer_payment_allocations_uq").on(t.customerPaymentId, t.saleId),
+    index("customer_payment_allocations_sale_id_idx").on(t.saleId),
+    check("customer_payment_allocations_amount_ck", sql`${t.amountPaisa} > 0`),
+  ],
+);

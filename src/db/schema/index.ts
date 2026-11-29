@@ -2,10 +2,15 @@
 // Table definitions must follow docs/03-database.md exactly.
 export * from "./audit";
 export * from "./catalog";
+export * from "./credit";
+export * from "./customers";
 export * from "./files";
 export * from "./inventory";
 export * from "./org";
+export * from "./promotions";
 export * from "./purchasing";
+export * from "./sales";
 export * from "./saved-views";
 export * from "./suppliers";
+export * from "./tills";
 export * from "./users";

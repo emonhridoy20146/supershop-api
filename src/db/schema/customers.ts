@@ -1,0 +1,155 @@
+import { POINTS_ENTRY_TYPES } from "@supershop/shared";
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  numeric,
+  pgEnum,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { createdAt, id, restrict, syncVersion, updatedAt } from "./columns";
+import { branches } from "./org";
+import { users } from "./users";
+
+export const pointsEntryType = pgEnum("points_entry_type", POINTS_ENTRY_TYPES);
+
+/** CUS-04: groups (regular, wholesale, staff …) with an optional member discount. */
+export const customerGroups = pgTable(
+  "customer_groups",
+  {
+    id: id(),
+    name: text().notNull(),
+    /** Member discount competing with promotions (docs/07 §4, pricing decisions). */
+    discountBp: integer(),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("customer_groups_name_lower_uq").on(sql`lower(${t.name})`),
+    index("customer_groups_created_by_idx").on(t.createdBy),
+    index("customer_groups_updated_by_idx").on(t.updatedBy),
+    check("customer_groups_discount_ck", sql`${t.discountBp} between 1 and 10000`),
+  ],
+);
+
+/** CUS-01: the customer master. A phone number belongs to one customer. */
+export const customers = pgTable(
+  "customers",
+  {
+    id: id(),
+    code: text().notNull().unique("customers_code_uq"),
+    name: text().notNull(),
+    /** Normalised `01XXXXXXXXX`. */
+    phone: text(),
+    email: text(),
+    groupId: uuid().references(() => customerGroups.id, restrict),
+    marketingConsent: boolean().notNull().default(false),
+    notes: text(),
+    /** The branch where the customer was registered (reports; customers are company-wide). */
+    homeBranchId: uuid().references(() => branches.id, restrict),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("customers_phone_uq")
+      .on(t.phone)
+      .where(sql`${t.phone} is not null`),
+    index("customers_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
+    index("customers_group_id_idx").on(t.groupId),
+    index("customers_home_branch_id_idx").on(t.homeBranchId),
+    index("customers_created_by_idx").on(t.createdBy),
+    index("customers_updated_by_idx").on(t.updatedBy),
+    check("customers_phone_ck", sql`${t.phone} ~ '^01[3-9][0-9]{8}$'`),
+    check("customers_code_ck", sql`${t.code} ~ '^[A-Z0-9][A-Z0-9-]{1,19}$'`),
+  ],
+);
+
+export const customerAddresses = pgTable(
+  "customer_addresses",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    label: text().notNull(),
+    line: text().notNull(),
+    area: text(),
+    /** Delivery zone (phase 5); the FK arrives with `delivery_zones`. */
+    deliveryZoneId: uuid(),
+    lat: numeric({ precision: 9, scale: 6 }),
+    lng: numeric({ precision: 9, scale: 6 }),
+    isDefault: boolean().notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("customer_addresses_customer_id_idx").on(t.customerId),
+    uniqueIndex("customer_addresses_default_uq")
+      .on(t.customerId)
+      .where(sql`${t.isDefault}`),
+  ],
+);
+
+/**
+ * Loyalty points (CUS-03), append-only. Earned entries are the lots that expire first-in
+ * first-out (`earned_on` + expiry months); `balance_after` is the customer's balance after the row.
+ */
+export const pointsLedger = pgTable(
+  "points_ledger",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid().references(() => branches.id, restrict),
+    type: pointsEntryType().notNull(),
+    points: integer().notNull(),
+    balanceAfter: integer().notNull(),
+    businessDate: date({ mode: "string" }).notNull(),
+    /** Earn rows: the last day the lot can be used. */
+    expiresOn: date({ mode: "string" }),
+    refType: text(),
+    refId: uuid(),
+    note: text(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("points_ledger_customer_idx").on(t.customerId, t.createdAt),
+    index("points_ledger_ref_idx").on(t.refType, t.refId),
+    index("points_ledger_branch_id_idx").on(t.branchId),
+    index("points_ledger_created_by_idx").on(t.createdBy),
+    index("points_ledger_expiry_idx")
+      .on(t.expiresOn)
+      .where(sql`${t.type} = 'earn'`),
+    check("points_ledger_points_ck", sql`${t.points} <> 0 and ${t.balanceAfter} >= 0`),
+  ],
+);
+
+/** Cached points balance; updated with every ledger row under a row lock. */
+export const customerPoints = pgTable(
+  "customer_points",
+  {
+    customerId: uuid()
+      .primaryKey()
+      .references(() => customers.id, restrict),
+    balance: integer().notNull().default(0),
+    syncVersion: syncVersion(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("customer_points_balance_ck", sql`${t.balance} >= 0`)],
+);

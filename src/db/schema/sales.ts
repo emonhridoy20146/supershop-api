@@ -1,0 +1,515 @@
+import {
+  OVERRIDE_TYPES,
+  SALE_CHANNELS,
+  SALE_CHARGE_TYPES,
+  SALE_DISCOUNT_KINDS,
+  SALE_ORIGINS,
+  SALE_PRICE_SOURCES,
+  SALE_STATUSES,
+} from "@supershop/shared";
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { variants } from "./catalog";
+import {
+  createdAt,
+  id,
+  milliColumn,
+  paisaColumn,
+  restrict,
+  timestamptz,
+  updatedAt,
+} from "./columns";
+import { customers } from "./customers";
+import { locations, stockBatches } from "./inventory";
+import { branches, terminals } from "./org";
+import { coupons, promotions } from "./promotions";
+import { paymentMethod, shifts } from "./tills";
+import { users } from "./users";
+
+export const saleStatus = pgEnum("sale_status", SALE_STATUSES);
+export const saleOrigin = pgEnum("sale_origin", SALE_ORIGINS);
+export const saleChannel = pgEnum("sale_channel", SALE_CHANNELS);
+export const salePriceSource = pgEnum("sale_price_source", SALE_PRICE_SOURCES);
+export const saleDiscountKind = pgEnum("sale_discount_kind", SALE_DISCOUNT_KINDS);
+export const saleChargeType = pgEnum("sale_charge_type", SALE_CHARGE_TYPES);
+export const overrideType = pgEnum("override_type", OVERRIDE_TYPES);
+
+/**
+ * Sales (POS-01…18), range-partitioned by month on `sold_at` (docs/03 §2a): the primary key and
+ * every reference carry it. Immutable after insert except the void fields.
+ */
+export const sales = pgTable(
+  "sales",
+  {
+    id: uuid().notNull(),
+    soldAt: timestamptz().notNull(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid()
+      .notNull()
+      .references(() => terminals.id, restrict),
+    shiftId: uuid().references(() => shifts.id, restrict),
+    cashierId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    customerId: uuid().references(() => customers.id, restrict),
+    invoiceNo: text().notNull(),
+    channel: saleChannel().notNull().default("pos"),
+    origin: saleOrigin().notNull().default("online"),
+    businessDate: date({ mode: "string" }).notNull(),
+    subtotalPaisa: paisaColumn().notNull(),
+    lineDiscountPaisa: paisaColumn().notNull(),
+    billDiscountPaisa: paisaColumn().notNull(),
+    discountPaisa: paisaColumn().notNull(),
+    chargesPaisa: paisaColumn().notNull().default(0),
+    netPaisa: paisaColumn().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    roundingPaisa: paisaColumn().notNull(),
+    totalPaisa: paisaColumn().notNull(),
+    paidPaisa: paisaColumn().notNull(),
+    changePaisa: paisaColumn().notNull(),
+    creditPaisa: paisaColumn().notNull().default(0),
+    pointsEarned: integer().notNull().default(0),
+    pointsRedeemed: integer().notNull().default(0),
+    pointsRedeemedValuePaisa: paisaColumn().notNull().default(0),
+    /** The VAT registration the receipt prints (VAT-02): the branch's BIN, else the business's. */
+    vatRegistered: boolean().notNull(),
+    bin: text(),
+    pricingHash: text().notNull(),
+    pricingEngineVersion: text().notNull(),
+    status: saleStatus().notNull().default("completed"),
+    voidedAt: timestamptz(),
+    voidedBy: uuid().references(() => users.id, restrict),
+    voidReason: text(),
+    voidOverrideId: uuid(),
+    /** Offline uploads that differ from the server's recompute (docs/08 §5): kept, flagged. */
+    needsReview: boolean().notNull().default(false),
+    reviewNotes: jsonb(),
+    /** VAT-06: fiscal device (EFD/SDC) fields for a later NBR integration. */
+    fiscalDeviceId: text(),
+    fiscalRef: text(),
+    fiscalSignedAt: timestamptz(),
+    notes: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id, t.soldAt] }),
+    index("sales_branch_idx").on(t.branchId, t.businessDate),
+    index("sales_terminal_idx").on(t.terminalId, t.soldAt),
+    index("sales_shift_idx").on(t.shiftId),
+    index("sales_cashier_idx").on(t.cashierId, t.soldAt),
+    index("sales_customer_idx").on(t.customerId, t.soldAt),
+    index("sales_invoice_no_idx").on(t.invoiceNo),
+    index("sales_voided_by_idx").on(t.voidedBy),
+    check(
+      "sales_amounts_ck",
+      sql`subtotal_paisa >= 0 and discount_paisa >= 0 and net_paisa >= 0 and vat_paisa >= 0 and total_paisa >= 0 and paid_paisa >= 0 and change_paisa >= 0 and credit_paisa >= 0`,
+    ),
+    check("sales_discount_ck", sql`discount_paisa = line_discount_paisa + bill_discount_paisa`),
+    check("sales_net_ck", sql`net_paisa = subtotal_paisa - discount_paisa + charges_paisa`),
+    check("sales_total_ck", sql`total_paisa = net_paisa + rounding_paisa`),
+    check("sales_paid_ck", sql`paid_paisa = total_paisa + change_paisa`),
+    check(
+      "sales_voided_ck",
+      sql`(status = 'voided') = (voided_at is not null and voided_by is not null and void_reason is not null)`,
+    ),
+  ],
+);
+
+/**
+ * The index of every sale outside the partitions: one row per invoice number and per sale id, so
+ * both stay unique across months (idempotent creates, POS-18, docs/07 §6.3).
+ */
+export const saleInvoices = pgTable(
+  "sale_invoices",
+  {
+    invoiceNo: text().primaryKey(),
+    saleId: uuid().notNull().unique("sale_invoices_sale_id_uq"),
+    soldAt: timestamptz().notNull(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid()
+      .notNull()
+      .references(() => terminals.id, restrict),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "sale_invoices_sale_fk",
+      columns: [t.saleId, t.soldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    index("sale_invoices_branch_id_idx").on(t.branchId),
+    index("sale_invoices_terminal_id_idx").on(t.terminalId),
+  ],
+);
+
+/** Lines of a sale, partitioned like `sales`. Snapshots keep old invoices reprintable. */
+export const saleItems = pgTable(
+  "sale_items",
+  {
+    id: uuid().notNull(),
+    soldAt: timestamptz().notNull(),
+    saleId: uuid().notNull(),
+    lineNo: integer().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    /** The pricing engine's line id (the cart line's id, or a derived id for a reward part). */
+    lineRef: text().notNull(),
+    /** The cart line a reward part or added gift line came from (CFD-10). */
+    sourceLineRef: text(),
+    batchId: uuid().references(() => stockBatches.id, restrict),
+    locationId: uuid().references(() => locations.id, restrict),
+    skuSnapshot: text().notNull(),
+    nameSnapshot: text().notNull(),
+    qtyMilli: milliColumn().notNull(),
+    listUnitPricePaisa: paisaColumn().notNull(),
+    unitPricePaisa: paisaColumn().notNull(),
+    priceSource: salePriceSource().notNull(),
+    mrpPaisa: paisaColumn(),
+    grossPaisa: paisaColumn().notNull(),
+    promotionId: uuid().references(() => promotions.id, restrict),
+    discountKind: saleDiscountKind(),
+    discountPaisa: paisaColumn().notNull(),
+    isReward: boolean().notNull().default(false),
+    lineTotalPaisa: paisaColumn().notNull(),
+    billDiscountPaisa: paisaColumn().notNull(),
+    netPaisa: paisaColumn().notNull(),
+    vatRateBp: integer().notNull(),
+    vatExempt: boolean().notNull().default(false),
+    vatPaisa: paisaColumn().notNull(),
+    pointsEligiblePaisa: paisaColumn().notNull(),
+    /** Average cost when sold (docs/07 §7.3); gross profit reports use it. */
+    unitCostPaisa: paisaColumn().notNull(),
+    /** The stock went below zero on this line (docs/07 §7.5): flagged for review. */
+    wentNegative: boolean().notNull().default(false),
+    returnedMilli: milliColumn().notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id, t.soldAt] }),
+    foreignKey({
+      name: "sale_items_sale_fk",
+      columns: [t.saleId, t.soldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    unique("sale_items_line_uq").on(t.saleId, t.lineNo, t.soldAt),
+    unique("sale_items_line_ref_uq").on(t.saleId, t.lineRef, t.soldAt),
+    index("sale_items_variant_idx").on(t.variantId, t.soldAt),
+    index("sale_items_batch_id_idx").on(t.batchId),
+    index("sale_items_promotion_id_idx").on(t.promotionId),
+    check(
+      "sale_items_amounts_ck",
+      sql`qty_milli > 0 and unit_price_paisa >= 0 and gross_paisa >= 0 and discount_paisa >= 0 and line_total_paisa >= 0 and bill_discount_paisa >= 0 and net_paisa >= 0 and vat_paisa >= 0 and unit_cost_paisa >= 0`,
+    ),
+    check("sale_items_line_total_ck", sql`line_total_paisa = gross_paisa - discount_paisa`),
+    check("sale_items_net_ck", sql`net_paisa = line_total_paisa - bill_discount_paisa`),
+    check("sale_items_returned_ck", sql`returned_milli between 0 and qty_milli`),
+    check("sale_items_mrp_ck", sql`mrp_paisa is null or unit_price_paisa <= mrp_paisa`),
+  ],
+);
+
+/** Payments of a sale (POS-05), partitioned like `sales`. */
+export const salePayments = pgTable(
+  "sale_payments",
+  {
+    id: uuid().notNull(),
+    soldAt: timestamptz().notNull(),
+    saleId: uuid().notNull(),
+    lineNo: integer().notNull(),
+    method: paymentMethod().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    /** MFS transaction id, card approval code, bank reference. */
+    reference: text(),
+    /** Card BIN prefix (tender offers, PRC-14); never the full card number. */
+    cardBin: text(),
+    campaignCode: text(),
+    verifiedAt: timestamptz(),
+    verifiedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id, t.soldAt] }),
+    foreignKey({
+      name: "sale_payments_sale_fk",
+      columns: [t.saleId, t.soldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    unique("sale_payments_line_uq").on(t.saleId, t.lineNo, t.soldAt),
+    index("sale_payments_method_idx").on(t.method, t.soldAt),
+    index("sale_payments_verified_by_idx").on(t.verifiedBy),
+    check("sale_payments_amount_ck", sql`amount_paisa > 0`),
+    check("sale_payments_card_bin_ck", sql`card_bin is null or card_bin ~ '^[0-9]{4,8}$'`),
+  ],
+);
+
+/** Non-item lines of a sale: delivery, service, packaging charges (VAT-22). */
+export const saleCharges = pgTable(
+  "sale_charges",
+  {
+    id: id(),
+    saleId: uuid().notNull(),
+    saleSoldAt: timestamptz().notNull(),
+    lineNo: integer().notNull(),
+    type: saleChargeType().notNull(),
+    name: text().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    vatRateBp: integer().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "sale_charges_sale_fk",
+      columns: [t.saleId, t.saleSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    unique("sale_charges_line_uq").on(t.saleId, t.lineNo),
+    check(
+      "sale_charges_amounts_ck",
+      sql`${t.amountPaisa} > 0 and ${t.vatPaisa} >= 0 and ${t.vatRateBp} between 0 and 10000`,
+    ),
+  ],
+);
+
+/** Promotions and coupons applied to a sale: usage counts and budgets (PRC-07, PRC-15, PRC-19). */
+export const salePromotions = pgTable(
+  "sale_promotions",
+  {
+    id: id(),
+    saleId: uuid().notNull(),
+    saleSoldAt: timestamptz().notNull(),
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, restrict),
+    couponId: uuid().references(() => coupons.id, restrict),
+    customerId: uuid().references(() => customers.id, restrict),
+    discountPaisa: paisaColumn().notNull(),
+    fundedPaisa: paisaColumn().notNull().default(0),
+    /** False once the sale is voided: the use and its discount are given back. */
+    isCounted: boolean().notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "sale_promotions_sale_fk",
+      columns: [t.saleId, t.saleSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    unique("sale_promotions_uq").on(t.saleId, t.promotionId),
+    index("sale_promotions_promotion_idx").on(t.promotionId, t.customerId),
+    index("sale_promotions_coupon_id_idx").on(t.couponId),
+    index("sale_promotions_customer_id_idx").on(t.customerId),
+    check("sale_promotions_amounts_ck", sql`${t.discountPaisa} >= 0 and ${t.fundedPaisa} >= 0`),
+  ],
+);
+
+/** POS-09: returns against an original invoice (the credit-note equivalent, VAT-05). */
+export const saleReturns = pgTable(
+  "sale_returns",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid()
+      .notNull()
+      .references(() => terminals.id, restrict),
+    shiftId: uuid().references(() => shifts.id, restrict),
+    originalSaleId: uuid().notNull(),
+    originalSoldAt: timestamptz().notNull(),
+    customerId: uuid().references(() => customers.id, restrict),
+    number: text().notNull().unique("sale_returns_number_uq"),
+    businessDate: date({ mode: "string" }).notNull(),
+    returnedAt: timestamptz().notNull(),
+    /** What the returned lines were worth (their net share): refunds + credit reduced + points. */
+    amountPaisa: paisaColumn().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    creditReducedPaisa: paisaColumn().notNull().default(0),
+    refundPaisa: paisaColumn().notNull().default(0),
+    cashRoundingPaisa: paisaColumn().notNull().default(0),
+    pointsReversed: integer().notNull().default(0),
+    pointsRestored: integer().notNull().default(0),
+    reason: text().notNull(),
+    overrideId: uuid(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    foreignKey({
+      name: "sale_returns_sale_fk",
+      columns: [t.originalSaleId, t.originalSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    index("sale_returns_branch_idx").on(t.branchId, t.businessDate),
+    index("sale_returns_sale_idx").on(t.originalSaleId),
+    index("sale_returns_terminal_id_idx").on(t.terminalId),
+    index("sale_returns_shift_id_idx").on(t.shiftId),
+    index("sale_returns_customer_id_idx").on(t.customerId),
+    index("sale_returns_created_by_idx").on(t.createdBy),
+    check(
+      "sale_returns_amounts_ck",
+      sql`${t.amountPaisa} > 0 and ${t.vatPaisa} >= 0 and ${t.creditReducedPaisa} >= 0 and ${t.refundPaisa} >= 0 and ${t.pointsReversed} >= 0 and ${t.pointsRestored} >= 0`,
+    ),
+  ],
+);
+
+export const saleReturnItems = pgTable(
+  "sale_return_items",
+  {
+    id: id(),
+    saleReturnId: uuid()
+      .notNull()
+      .references(() => saleReturns.id, restrict),
+    saleItemId: uuid().notNull(),
+    saleItemSoldAt: timestamptz().notNull(),
+    lineNo: integer().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    batchId: uuid().references(() => stockBatches.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    /** Resaleable goods go back to the sales floor; damaged ones to the damaged location. */
+    restock: boolean().notNull(),
+    locationId: uuid()
+      .notNull()
+      .references(() => locations.id, restrict),
+    unitCostPaisa: paisaColumn().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "sale_return_items_item_fk",
+      columns: [t.saleItemId, t.saleItemSoldAt],
+      foreignColumns: [saleItems.id, saleItems.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    unique("sale_return_items_line_uq").on(t.saleReturnId, t.lineNo),
+    index("sale_return_items_sale_item_idx").on(t.saleItemId),
+    index("sale_return_items_variant_id_idx").on(t.variantId),
+    index("sale_return_items_batch_id_idx").on(t.batchId),
+    index("sale_return_items_location_id_idx").on(t.locationId),
+    check(
+      "sale_return_items_amounts_ck",
+      sql`${t.qtyMilli} > 0 and ${t.amountPaisa} >= 0 and ${t.vatPaisa} >= 0 and ${t.unitCostPaisa} >= 0`,
+    ),
+  ],
+);
+
+/** How a return was paid back (docs/07 §9.4): per method. */
+export const saleReturnRefunds = pgTable(
+  "sale_return_refunds",
+  {
+    id: id(),
+    saleReturnId: uuid()
+      .notNull()
+      .references(() => saleReturns.id, restrict),
+    method: paymentMethod().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    reference: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("sale_return_refunds_method_uq").on(t.saleReturnId, t.method),
+    check("sale_return_refunds_amount_ck", sql`${t.amountPaisa} > 0`),
+  ],
+);
+
+/** POS-07: bills put aside at a terminal; not a financial record, deletable. */
+export const heldCarts = pgTable(
+  "held_carts",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid()
+      .notNull()
+      .references(() => terminals.id, restrict),
+    shiftId: uuid().references(() => shifts.id, restrict),
+    cashierId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    label: text().notNull(),
+    cart: jsonb().notNull(),
+    lineCount: integer().notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("held_carts_terminal_idx").on(t.terminalId, t.createdAt),
+    index("held_carts_branch_id_idx").on(t.branchId),
+    index("held_carts_shift_id_idx").on(t.shiftId),
+    index("held_carts_cashier_id_idx").on(t.cashierId),
+  ],
+);
+
+/**
+ * Every manager approval by PIN (docs/06 §3, PRC-06, CRD-04, POS-10): verified by the API, used
+ * once by the action it approved (`ref_type`, `ref_id` are set then). Never deleted.
+ */
+export const overrides = pgTable(
+  "overrides",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid().references(() => terminals.id, restrict),
+    type: overrideType().notNull(),
+    requestedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    approvedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    reason: text().notNull(),
+    /** What was approved: amounts, lines, limits (checked against the action that uses it). */
+    details: jsonb().notNull(),
+    expiresAt: timestamptz().notNull(),
+    usedAt: timestamptz(),
+    refType: text(),
+    refId: uuid(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("overrides_branch_idx").on(t.branchId, t.createdAt),
+    index("overrides_terminal_id_idx").on(t.terminalId),
+    index("overrides_requested_by_idx").on(t.requestedBy),
+    index("overrides_approved_by_idx").on(t.approvedBy, t.createdAt),
+    index("overrides_ref_idx").on(t.refType, t.refId),
+    check("overrides_used_ck", sql`(${t.usedAt} is null) = (${t.refId} is null)`),
+  ],
+);
