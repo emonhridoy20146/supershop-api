@@ -18,6 +18,7 @@ import {
   rolePermissions,
   roles,
   sessions,
+  suppliers,
   terminals,
   userBranches,
   userRoles,
@@ -221,4 +222,18 @@ export async function buildSession(
     .returning();
   if (!session) throw new Error("buildSession failed");
   return { token, session };
+}
+
+/** A supplier with a unique code (company-wide master data, PUR-01). */
+export async function buildSupplier(
+  database: DbOrTx,
+  overrides: Partial<typeof suppliers.$inferInsert> = {},
+): Promise<typeof suppliers.$inferSelect> {
+  const code = overrides.code ?? `SUP${next().toString(36).toUpperCase().padStart(4, "0")}`;
+  const [row] = await database
+    .insert(suppliers)
+    .values({ id: newId(), code, name: `Supplier ${code}`, ...overrides })
+    .returning();
+  if (!row) throw new Error("buildSupplier failed");
+  return row;
 }

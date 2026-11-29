@@ -18,6 +18,7 @@ import { numberSeriesRouter } from "./modules/org/number-series.routes";
 import { regionsRouter } from "./modules/org/regions.routes";
 import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
+import { supplierProductsRouter, suppliersRouter } from "./modules/suppliers/suppliers.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -70,6 +71,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/number-series", numberSeriesRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
+  app.use("/api/v1/suppliers", suppliersRouter);
+  app.use("/api/v1/supplier-products", supplierProductsRouter);
 
   options.mount?.(app);
   app.use(notFound);
