@@ -13,16 +13,22 @@ import {
 import { eq } from "drizzle-orm";
 import type { DbOrTx } from "../db/client";
 import {
+  barcodes,
   branches,
+  brands,
   business,
+  categories,
+  products,
   rolePermissions,
   roles,
   sessions,
   suppliers,
   terminals,
   userBranches,
+  units,
   userRoles,
   users,
+  variants,
 } from "../db/schema";
 import { newId } from "../lib/ids";
 import { hashSecret } from "../lib/password";
@@ -236,4 +242,154 @@ export async function buildSupplier(
     .returning();
   if (!row) throw new Error("buildSupplier failed");
   return row;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Catalog (phase 2)
+
+function letters(value: number): string {
+  let rest = value;
+  let text = "";
+  do {
+    text = String.fromCharCode(97 + (rest % 26)) + text;
+    rest = Math.floor(rest / 26);
+  } while (rest > 0);
+  return text;
+}
+
+/** A unit of measure with a unique code (counted by default; `allowsFraction` for kg, l …). */
+export async function buildUnit(
+  database: DbOrTx,
+  overrides: Partial<typeof units.$inferInsert> = {},
+): Promise<typeof units.$inferSelect> {
+  const code = overrides.code ?? `u${letters(next())}`.slice(0, 8);
+  const [row] = await database
+    .insert(units)
+    .values({ id: newId(), code, name: `Unit ${code}`, allowsFraction: false, ...overrides })
+    .returning();
+  if (!row) throw new Error("buildUnit failed");
+  return row;
+}
+
+/** A category; a root unless `parentId` is given (the depth follows the parent). */
+export async function buildCategory(
+  database: DbOrTx,
+  overrides: Partial<typeof categories.$inferInsert> = {},
+): Promise<typeof categories.$inferSelect> {
+  const tag = next();
+  let depth = overrides.depth ?? 1;
+  if (overrides.depth === undefined && overrides.parentId) {
+    const [parent] = await database
+      .select({ depth: categories.depth })
+      .from(categories)
+      .where(eq(categories.id, overrides.parentId));
+    depth = (parent?.depth ?? 0) + 1;
+  }
+  const [row] = await database
+    .insert(categories)
+    .values({
+      id: newId(),
+      name: `Category ${tag}`,
+      slug: `category-${tag}`,
+      ...overrides,
+      depth,
+    })
+    .returning();
+  if (!row) throw new Error("buildCategory failed");
+  return row;
+}
+
+export async function buildBrand(
+  database: DbOrTx,
+  overrides: Partial<typeof brands.$inferInsert> = {},
+): Promise<typeof brands.$inferSelect> {
+  const [row] = await database
+    .insert(brands)
+    .values({ id: newId(), name: `Brand ${next()}`, ...overrides })
+    .returning();
+  if (!row) throw new Error("buildBrand failed");
+  return row;
+}
+
+/** One more SKU of an existing product (not the default unless asked). */
+export async function buildVariant(
+  database: DbOrTx,
+  productId: string,
+  overrides: Partial<typeof variants.$inferInsert> & { barcode?: string } = {},
+): Promise<typeof variants.$inferSelect> {
+  const { barcode, ...values } = overrides;
+  const tag = next();
+  const [row] = await database
+    .insert(variants)
+    .values({
+      id: newId(),
+      productId,
+      sku: `TSKU-${tag}`,
+      name: `Variant ${tag}`,
+      pricePaisa: 10_000,
+      ...values,
+    })
+    .returning();
+  if (!row) throw new Error("buildVariant failed");
+  if (barcode) {
+    await database.insert(barcodes).values({
+      id: newId(),
+      variantId: row.id,
+      code: barcode,
+      kind: "other",
+      isPrimary: true,
+    });
+  }
+  return row;
+}
+
+export interface BuiltProduct {
+  readonly product: typeof products.$inferSelect;
+  /** The default SKU. */
+  readonly variant: typeof variants.$inferSelect;
+  readonly unit: typeof units.$inferSelect;
+  readonly category: typeof categories.$inferSelect;
+}
+
+/**
+ * An active product with one default SKU (৳100.00, no MRP unless given). Creates its own unit
+ * and category unless `baseUnitId` / `categoryId` are passed. `saleType` follows the unit:
+ * pass `saleType: "weight"` (or `"volume"`) to get a fractional unit.
+ */
+export async function buildProduct(
+  database: DbOrTx,
+  options: Partial<typeof products.$inferInsert> & {
+    variant?: Partial<typeof variants.$inferInsert> & { barcode?: string };
+  } = {},
+): Promise<BuiltProduct> {
+  const { variant: variantOverrides = {}, ...overrides } = options;
+  const saleType = overrides.saleType ?? "piece";
+  const unit = overrides.baseUnitId
+    ? (await database.select().from(units).where(eq(units.id, overrides.baseUnitId)))[0]
+    : await buildUnit(database, { allowsFraction: saleType !== "piece" });
+  const category = overrides.categoryId
+    ? (await database.select().from(categories).where(eq(categories.id, overrides.categoryId)))[0]
+    : await buildCategory(database);
+  if (!unit || !category) throw new Error("buildProduct: unit or category not found");
+  const tag = next();
+  const [product] = await database
+    .insert(products)
+    .values({
+      id: newId(),
+      name: `Product ${tag}`,
+      slug: `product-${tag}`,
+      vatRateBp: 1500,
+      ...overrides,
+      saleType,
+      categoryId: category.id,
+      baseUnitId: unit.id,
+    })
+    .returning();
+  if (!product) throw new Error("buildProduct failed");
+  const variant = await buildVariant(database, product.id, {
+    name: product.name,
+    isDefault: true,
+    ...variantOverrides,
+  });
+  return { product, variant, unit, category };
 }

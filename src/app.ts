@@ -10,6 +10,12 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { authRouter } from "./modules/auth/auth.routes";
+import { brandsRouter } from "./modules/catalog/brands.routes";
+import { categoriesRouter } from "./modules/catalog/categories.routes";
+import { productsRouter } from "./modules/catalog/products.routes";
+import { catalogSearchRouter } from "./modules/catalog/search.routes";
+import { unitsRouter } from "./modules/catalog/units.routes";
+import { variantsRouter } from "./modules/catalog/variants.routes";
 import { filesRouter, mediaRouter } from "./modules/files/files.routes";
 import {
   locationsRouter,
@@ -81,6 +87,12 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/saved-views", savedViewsRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
+  app.use("/api/v1/categories", categoriesRouter);
+  app.use("/api/v1/brands", brandsRouter);
+  app.use("/api/v1/units", unitsRouter);
+  app.use("/api/v1/products", productsRouter);
+  app.use("/api/v1/variants", variantsRouter);
+  app.use("/api/v1/catalog", catalogSearchRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
 

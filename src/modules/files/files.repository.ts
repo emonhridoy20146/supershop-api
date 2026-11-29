@@ -31,3 +31,16 @@ export async function setOwner(
 ): Promise<void> {
   await tx.update(files).set({ ownerType, ownerId, updatedAt: new Date() }).where(eq(files.id, id));
 }
+
+/** Frees a file from the given owner (the file itself is kept). */
+export async function clearOwner(
+  tx: Tx,
+  id: string,
+  ownerType: string,
+  ownerId: string,
+): Promise<void> {
+  await tx
+    .update(files)
+    .set({ ownerType: null, ownerId: null, updatedAt: new Date() })
+    .where(and(eq(files.id, id), eq(files.ownerType, ownerType), eq(files.ownerId, ownerId)));
+}

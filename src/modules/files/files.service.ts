@@ -75,6 +75,36 @@ export function attachToOwner(
   return filesRepository.setOwner(tx, fileId, ownerType, ownerId);
 }
 
+/** Unlinks a file from the entity that used it (inside that entity's transaction). */
+export function detachFromOwner(
+  tx: Tx,
+  fileId: string,
+  ownerType: string,
+  ownerId: string,
+): Promise<void> {
+  return filesRepository.clearOwner(tx, fileId, ownerType, ownerId);
+}
+
+/**
+ * An uploaded file of the given purpose that is free to be linked to `owner`: not yet attached,
+ * or already attached to this same owner. A file used elsewhere is refused.
+ */
+export async function requireFreeFileFor(
+  id: string,
+  purpose: FileRow["purpose"],
+  field: string,
+  owner: { readonly type: string; readonly id: string },
+  database: DbOrTx = db,
+): Promise<FileRow> {
+  const file = await requireFileFor(id, purpose, field, database);
+  if (file.ownerType !== null && (file.ownerType !== owner.type || file.ownerId !== owner.id)) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: field, message: "This file is already used elsewhere; upload it again" },
+    ]);
+  }
+  return file;
+}
+
 /** Keeps only a safe display name: no path, no control characters, at most 200 characters. */
 function safeName(name: string | undefined): string | null {
   if (!name) return null;
