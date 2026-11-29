@@ -1,0 +1,2 @@
+DROP INDEX "supplier_ledger_ref_idx";--> statement-breakpoint
+CREATE UNIQUE INDEX "supplier_ledger_type_ref_uq" ON "supplier_ledger" USING btree ("type","ref_type","ref_id") WHERE "supplier_ledger"."ref_id" is not null;

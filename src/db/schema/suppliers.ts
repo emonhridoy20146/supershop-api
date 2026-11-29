@@ -173,7 +173,10 @@ export const supplierLedger = pgTable(
     index("supplier_ledger_supplier_idx").on(t.supplierId, t.createdAt, t.id),
     index("supplier_ledger_supplier_date_idx").on(t.supplierId, t.businessDate),
     index("supplier_ledger_branch_id_idx").on(t.branchId),
-    index("supplier_ledger_ref_idx").on(t.refType, t.refId),
+    // A document posts at most one entry of a type: retries cannot post twice.
+    uniqueIndex("supplier_ledger_type_ref_uq")
+      .on(t.type, t.refType, t.refId)
+      .where(sql`${t.refId} is not null`),
     index("supplier_ledger_created_by_idx").on(t.createdBy),
     check(
       "supplier_ledger_amounts_ck",
