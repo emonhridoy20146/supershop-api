@@ -25,6 +25,7 @@ import {
 } from "../db/schema";
 import { newId } from "../lib/ids";
 import { hashSecret } from "../lib/password";
+import { createDefaultLocations } from "../modules/inventory/default-locations";
 import { hashSessionToken, newSessionToken } from "../modules/auth/session-tokens";
 
 export const TEST_PASSWORD = "correct horse battery staple";
@@ -79,6 +80,7 @@ export async function buildBranch(
     .values({ id: newId(), code, name: `Branch ${code}`, ...overrides })
     .returning();
   if (!row) throw new Error("buildBranch failed");
+  await createDefaultLocations(database, row.id, null);
   return row;
 }
 

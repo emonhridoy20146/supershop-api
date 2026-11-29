@@ -18,6 +18,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { newId } from "../lib/ids";
+import { createDefaultLocations } from "../modules/inventory/default-locations";
 import { generatePassword, hashSecret } from "../lib/password";
 import { systemContext } from "../lib/request-context";
 import * as audit from "../modules/audit/audit.service";
@@ -210,6 +211,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
       .returning();
   }
   if (!branch) throw new Error("Could not create the first branch");
+  await createDefaultLocations(tx, branch.id, null);
 
   const [anyTerminal] = await tx
     .select()

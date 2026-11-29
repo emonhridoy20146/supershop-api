@@ -24,6 +24,7 @@ import {
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { createDefaultLocations } from "../inventory/default-locations";
 import * as branchesRepository from "./branches.repository";
 import type { BranchRow } from "./branches.repository";
 import { createBranchSeries, setBranchInvoicePrefix } from "./number-series.service";
@@ -205,6 +206,7 @@ export async function create(
         updatedBy: context.actor.id,
       });
       await createBranchSeries(tx, branch.id);
+      await createDefaultLocations(tx, branch.id, context.actor.id);
       await audit.record(tx, context, {
         action: "branch.created",
         entityType: "branch",

@@ -19,3 +19,9 @@ export const updatedAt = () => timestamptz().notNull().defaultNow();
  * the default is never visible.
  */
 export const syncVersion = () => bigint({ mode: "number" }).notNull().default(0);
+
+/** Money: integer paisa in a `bigint` column (docs/07-business-rules.md §1). */
+export const paisaColumn = () => bigint({ mode: "number" });
+
+/** Quantity: integer milli-units in a `bigint` column (docs/07-business-rules.md §2). */
+export const milliColumn = () => bigint({ mode: "number" });

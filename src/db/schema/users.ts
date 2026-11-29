@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { createdAt, id, syncVersion, timestamptz, updatedAt, restrict } from "./columns";
 import { branches, terminals } from "./org";
+import { suppliers } from "./suppliers";
 
 export const userType = pgEnum("user_type", ["staff", "supplier", "customer"]);
 export const sessionClient = pgEnum("session_client", ["web", "desktop", "mobile"]);
@@ -37,7 +38,7 @@ export const otpPurpose = pgEnum("otp_purpose", [
 /**
  * One table for all principals (staff, supplier users, customers). A phone or e-mail is unique
  * per type, so a cashier can also shop online as a customer with the same number (D-027).
- * `supplier_id` / `customer_id` are added with their tables in phases 2 and 3.
+ * `customer_id` is added with its table in phase 3.
  */
 export const users = pgTable(
   "users",
@@ -57,6 +58,8 @@ export const users = pgTable(
     lockedUntil: timestamptz(),
     lastLoginAt: timestamptz(),
     isActive: boolean().notNull().default(true),
+    /** Supplier-portal users belong to one supplier (set only for type `supplier`). */
+    supplierId: uuid().references((): AnyPgColumn => suppliers.id, restrict),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -68,6 +71,8 @@ export const users = pgTable(
     unique("users_type_phone_uq").on(t.type, t.phone),
     unique("users_type_email_uq").on(t.type, t.email),
     index("users_created_by_idx").on(t.createdBy),
+    index("users_supplier_id_idx").on(t.supplierId),
+    check("users_supplier_ck", sql`${t.supplierId} is null or ${t.type} = 'supplier'`),
     index("users_updated_by_idx").on(t.updatedBy),
     check("users_username_ck", sql`${t.username} ~ '^[a-z0-9][a-z0-9._-]{2,31}$'`),
     check("users_email_lower_ck", sql`${t.email} = lower(${t.email})`),

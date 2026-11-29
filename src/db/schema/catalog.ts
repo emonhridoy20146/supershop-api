@@ -1,11 +1,47 @@
+import {
+  BARCODE_KINDS,
+  PRICE_CHANGE_STATUSES,
+  PRODUCT_STATUSES,
+  SALE_TYPES,
+  STORAGE_CONDITIONS,
+} from "@supershop/shared";
 import { sql } from "drizzle-orm";
-import { boolean, check, pgTable, text } from "drizzle-orm/pg-core";
-import { createdAt, id, syncVersion, updatedAt } from "./columns";
+import {
+  type AnyPgColumn,
+  boolean,
+  check,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  smallint,
+  text,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import {
+  createdAt,
+  id,
+  milliColumn,
+  paisaColumn,
+  restrict,
+  syncVersion,
+  timestamptz,
+  updatedAt,
+} from "./columns";
+import { files } from "./files";
+import { branches } from "./org";
+import { users } from "./users";
 
-/**
- * Units of measure (CAT-01). Created in phase 1 because the seed provides them; the rest of the
- * catalog schema arrives in task 2.2.
- */
+export const saleType = pgEnum("sale_type", SALE_TYPES);
+export const productStatus = pgEnum("product_status", PRODUCT_STATUSES);
+export const barcodeKind = pgEnum("barcode_kind", BARCODE_KINDS);
+export const storageCondition = pgEnum("storage_condition", STORAGE_CONDITIONS);
+export const priceChangeStatus = pgEnum("price_change_status", PRICE_CHANGE_STATUSES);
+
+/** Units of measure (CAT-01). Seeded in phase 1; managed from the catalog since phase 2. */
 export const units = pgTable(
   "units",
   {
@@ -17,6 +53,332 @@ export const units = pgTable(
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
   },
-  (t) => [check("units_code_ck", sql`${t.code} ~ '^[a-z]{1,8}$'`)],
+  (t) => [
+    index("units_created_by_idx").on(t.createdBy),
+    index("units_updated_by_idx").on(t.updatedBy),
+    check("units_code_ck", sql`${t.code} ~ '^[a-z]{1,8}$'`),
+  ],
+);
+
+/** Category tree, at most three levels deep (CAT-01). Names are unique among siblings. */
+export const categories = pgTable(
+  "categories",
+  {
+    id: id(),
+    parentId: uuid().references((): AnyPgColumn => categories.id, restrict),
+    name: text().notNull(),
+    slug: text().notNull().unique("categories_slug_uq"),
+    depth: smallint().notNull(),
+    sortOrder: integer().notNull().default(0),
+    imageFileId: uuid().references(() => files.id, restrict),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("categories_parent_name_uq").on(
+      sql`coalesce(${t.parentId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      sql`lower(${t.name})`,
+    ),
+    index("categories_parent_id_idx").on(t.parentId),
+    index("categories_image_file_id_idx").on(t.imageFileId),
+    index("categories_created_by_idx").on(t.createdBy),
+    index("categories_updated_by_idx").on(t.updatedBy),
+    check("categories_depth_ck", sql`${t.depth} between 1 and 3`),
+    check("categories_root_depth_ck", sql`(${t.parentId} is null) = (${t.depth} = 1)`),
+    check("categories_not_own_parent_ck", sql`${t.parentId} is distinct from ${t.id}`),
+    check("categories_slug_ck", sql`${t.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
+    check("categories_sort_order_ck", sql`${t.sortOrder} >= 0`),
+  ],
+);
+
+export const brands = pgTable(
+  "brands",
+  {
+    id: id(),
+    name: text().notNull(),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("brands_name_lower_uq").on(sql`lower(${t.name})`),
+    index("brands_created_by_idx").on(t.createdBy),
+    index("brands_updated_by_idx").on(t.updatedBy),
+  ],
+);
+
+/** The product family; each sellable SKU is a row of `variants` (CAT-02). */
+export const products = pgTable(
+  "products",
+  {
+    id: id(),
+    name: text().notNull(),
+    slug: text().notNull().unique("products_slug_uq"),
+    categoryId: uuid()
+      .notNull()
+      .references(() => categories.id, restrict),
+    brandId: uuid().references(() => brands.id, restrict),
+    description: text(),
+    baseUnitId: uuid()
+      .notNull()
+      .references(() => units.id, restrict),
+    saleType: saleType().notNull(),
+    vatRateBp: integer().notNull(),
+    hsCode: text(),
+    trackExpiry: boolean().notNull().default(false),
+    shelfLifeDays: integer(),
+    status: productStatus().notNull().default("active"),
+    statusReason: text(),
+    statusChangedAt: timestamptz(),
+    statusChangedBy: uuid().references(() => users.id, restrict),
+    isOnline: boolean().notNull().default(false),
+    // Compliance (CAT-16)
+    bstiLicenceNo: text(),
+    countryOfOrigin: text(),
+    importer: text(),
+    ingredients: text(),
+    allergens: text(),
+    storageCondition: storageCondition(),
+    storageInstructions: text(),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("products_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
+    index("products_category_id_idx").on(t.categoryId),
+    index("products_brand_id_idx").on(t.brandId),
+    index("products_base_unit_id_idx").on(t.baseUnitId),
+    index("products_status_changed_by_idx").on(t.statusChangedBy),
+    index("products_created_by_idx").on(t.createdBy),
+    index("products_updated_by_idx").on(t.updatedBy),
+    check("products_slug_ck", sql`${t.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
+    check("products_vat_rate_ck", sql`${t.vatRateBp} between 0 and 10000`),
+    check("products_hs_code_ck", sql`${t.hsCode} ~ '^[0-9]{4,10}$'`),
+    check("products_shelf_life_ck", sql`${t.shelfLifeDays} between 1 and 3650`),
+    check("products_country_ck", sql`${t.countryOfOrigin} ~ '^[A-Z]{2}$'`),
+  ],
+);
+
+/** The sellable SKU. Prices include VAT and never exceed the MRP (docs/07 §3; MRP optional, D-043). */
+export const variants = pgTable(
+  "variants",
+  {
+    id: id(),
+    productId: uuid()
+      .notNull()
+      .references(() => products.id, restrict),
+    sku: text().notNull().unique("variants_sku_uq"),
+    name: text().notNull(),
+    attributes: jsonb().$type<Record<string, string>>().notNull().default({}),
+    mrpPaisa: paisaColumn(),
+    pricePaisa: paisaColumn().notNull(),
+    isDefault: boolean().notNull().default(false),
+    status: productStatus().notNull().default("active"),
+    sortOrder: integer().notNull().default(0),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("variants_product_default_uq")
+      .on(t.productId)
+      .where(sql`${t.isDefault}`),
+    index("variants_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
+    index("variants_product_id_idx").on(t.productId),
+    index("variants_created_by_idx").on(t.createdBy),
+    index("variants_updated_by_idx").on(t.updatedBy),
+    check("variants_sku_ck", sql`${t.sku} ~ '^[A-Z0-9][A-Z0-9._-]{1,39}$'`),
+    check("variants_price_ck", sql`${t.pricePaisa} >= 0`),
+    check("variants_mrp_ck", sql`${t.mrpPaisa} > 0`),
+    check("variants_price_mrp_ck", sql`${t.mrpPaisa} is null or ${t.pricePaisa} <= ${t.mrpPaisa}`),
+    check("variants_sort_order_ck", sql`${t.sortOrder} >= 0`),
+  ],
+);
+
+/** Pack units: buy by the carton, sell by the piece (CAT-05). `factor_milli` base units per pack. */
+export const variantPacks = pgTable(
+  "variant_packs",
+  {
+    id: id(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    unitId: uuid()
+      .notNull()
+      .references(() => units.id, restrict),
+    factorMilli: milliColumn().notNull(),
+    isPurchaseDefault: boolean().notNull().default(false),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("variant_packs_variant_unit_factor_uq").on(t.variantId, t.unitId, t.factorMilli),
+    uniqueIndex("variant_packs_purchase_default_uq")
+      .on(t.variantId)
+      .where(sql`${t.isPurchaseDefault} and ${t.isActive}`),
+    index("variant_packs_unit_id_idx").on(t.unitId),
+    index("variant_packs_created_by_idx").on(t.createdBy),
+    index("variant_packs_updated_by_idx").on(t.updatedBy),
+    check("variant_packs_factor_ck", sql`${t.factorMilli} >= 2`),
+  ],
+);
+
+/** Barcodes of a SKU (CAT-03). A pack barcode sells `pack_qty_milli` base units per scan. */
+export const barcodes = pgTable(
+  "barcodes",
+  {
+    id: id(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    code: text().notNull(),
+    kind: barcodeKind().notNull(),
+    packQtyMilli: milliColumn().notNull().default(1000),
+    packId: uuid().references(() => variantPacks.id, restrict),
+    isPrimary: boolean().notNull().default(false),
+    isActive: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("barcodes_code_active_uq")
+      .on(t.code)
+      .where(sql`${t.isActive}`),
+    uniqueIndex("barcodes_variant_primary_uq")
+      .on(t.variantId)
+      .where(sql`${t.isPrimary} and ${t.isActive}`),
+    index("barcodes_code_idx").on(t.code),
+    index("barcodes_variant_id_idx").on(t.variantId),
+    index("barcodes_pack_id_idx").on(t.packId),
+    index("barcodes_created_by_idx").on(t.createdBy),
+    index("barcodes_updated_by_idx").on(t.updatedBy),
+    check("barcodes_code_ck", sql`${t.code} ~ '^[0-9A-Za-z.-]{4,40}$'`),
+    check("barcodes_pack_qty_ck", sql`${t.packQtyMilli} > 0`),
+  ],
+);
+
+/** Per-branch listing, price override and stock levels of a SKU (CAT-08, PRC-01). */
+export const variantBranch = pgTable(
+  "variant_branch",
+  {
+    id: id(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    pricePaisa: paisaColumn(),
+    minQtyMilli: milliColumn(),
+    maxQtyMilli: milliColumn(),
+    reorderQtyMilli: milliColumn(),
+    isListed: boolean().notNull().default(true),
+    syncVersion: syncVersion(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("variant_branch_variant_branch_uq").on(t.variantId, t.branchId),
+    index("variant_branch_branch_id_idx").on(t.branchId),
+    index("variant_branch_updated_by_idx").on(t.updatedBy),
+    check("variant_branch_price_ck", sql`${t.pricePaisa} >= 0`),
+    check(
+      "variant_branch_levels_ck",
+      sql`${t.minQtyMilli} >= 0 and ${t.maxQtyMilli} >= 0 and ${t.reorderQtyMilli} >= 0`,
+    ),
+    check(
+      "variant_branch_min_max_ck",
+      sql`${t.minQtyMilli} is null or ${t.maxQtyMilli} is null or ${t.maxQtyMilli} >= ${t.minQtyMilli}`,
+    ),
+  ],
+);
+
+/** Product photos (CAT-07): public WebP files, ordered. */
+export const productImages = pgTable(
+  "product_images",
+  {
+    id: id(),
+    productId: uuid()
+      .notNull()
+      .references(() => products.id, restrict),
+    fileId: uuid()
+      .notNull()
+      .references(() => files.id, restrict),
+    sortOrder: integer().notNull().default(0),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("product_images_file_id_uq").on(t.fileId),
+    index("product_images_product_id_idx").on(t.productId, t.sortOrder),
+    index("product_images_created_by_idx").on(t.createdBy),
+  ],
+);
+
+/**
+ * Price history and schedule (PRC-01, PRC-02). `branch_id` null = base price; a null new price
+ * removes a branch override. Rows are never deleted; a scheduled change can be cancelled.
+ */
+export const priceChanges = pgTable(
+  "price_changes",
+  {
+    id: id(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    branchId: uuid().references(() => branches.id, restrict),
+    oldPricePaisa: paisaColumn(),
+    newPricePaisa: paisaColumn(),
+    effectiveAt: timestamptz().notNull(),
+    status: priceChangeStatus().notNull(),
+    appliedAt: timestamptz(),
+    reason: text(),
+    failureReason: text(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    cancelledBy: uuid().references(() => users.id, restrict),
+    cancelledAt: timestamptz(),
+  },
+  (t) => [
+    index("price_changes_variant_idx").on(t.variantId, t.effectiveAt),
+    index("price_changes_due_idx")
+      .on(t.effectiveAt)
+      .where(sql`${t.status} = 'scheduled'`),
+    index("price_changes_branch_id_idx").on(t.branchId),
+    index("price_changes_created_by_idx").on(t.createdBy),
+    index("price_changes_cancelled_by_idx").on(t.cancelledBy),
+    check("price_changes_price_ck", sql`${t.newPricePaisa} >= 0 and ${t.oldPricePaisa} >= 0`),
+    check(
+      "price_changes_base_price_ck",
+      sql`${t.branchId} is not null or ${t.newPricePaisa} is not null`,
+    ),
+    check(
+      "price_changes_applied_ck",
+      sql`(${t.status} = 'applied') = (${t.appliedAt} is not null)`,
+    ),
+  ],
 );

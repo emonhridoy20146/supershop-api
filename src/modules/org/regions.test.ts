@@ -127,15 +127,12 @@ describe("regions (ORG-11)", () => {
     const owner = await actor({ roles: ["owner"] });
     const north = await createRegion(owner.headers);
     const sub = await createRegion(owner.headers, { parentId: north.body.data.id });
-    const branch = await request(app)
-      .post("/api/v1/branches")
-      .set(owner.headers)
-      .send({
-        id: newId(),
-        code: uniqueBranchCode(),
-        name: "Region branch",
-        regionId: sub.body.data.id,
-      });
+    const branch = await request(app).post("/api/v1/branches").set(owner.headers).send({
+      id: newId(),
+      code: uniqueBranchCode(),
+      name: "Region branch",
+      regionId: sub.body.data.id,
+    });
     expect(branch.status).toBe(201);
     expect(branch.body.data.region).toMatchObject({ id: sub.body.data.id });
 
@@ -277,16 +274,13 @@ describe("branch profile, VAT fields and closing rule (ORG-10, 12, 15)", () => {
       .set(owner.headers)
       .send({ id: newId(), code: uniqueBranchCode(), name: "Prefix branch", invoicePrefix: "MS" });
     const terminalId = newId();
-    await request(app)
-      .post("/api/v1/terminals")
-      .set(owner.headers)
-      .send({
-        id: terminalId,
-        branchId: branch.body.data.id,
-        code: "C1",
-        name: "Counter 1",
-        type: "web",
-      });
+    await request(app).post("/api/v1/terminals").set(owner.headers).send({
+      id: terminalId,
+      branchId: branch.body.data.id,
+      code: "C1",
+      name: "Counter 1",
+      type: "web",
+    });
     const series = () =>
       db
         .select()
