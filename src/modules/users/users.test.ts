@@ -401,3 +401,68 @@ describe("deactivation, password reset and PIN", () => {
     ).toBe(403);
   });
 });
+
+describe("credentials of users with more access (docs/06 §3: no privilege escalation)", () => {
+  async function scene() {
+    const [branchA, branchB] = await Promise.all([buildBranch(db), buildBranch(db)]);
+    const admin = await actor({ roles: ["system_admin"], branchIds: [branchA.id] });
+    const manager = await buildUser(db, { roles: ["manager"], branchIds: [branchA.id] });
+    const cashier = await buildUser(db, { roles: ["cashier"], branchIds: [branchA.id] });
+    const widerCashier = await buildUser(db, {
+      roles: ["cashier"],
+      branchIds: [branchA.id, branchB.id],
+    });
+    return { admin, manager, cashier, widerCashier };
+  }
+
+  it("refuses a password reset, PIN or sign-in identifier change on a user holding sensitive access the actor lacks", async () => {
+    const { admin, manager } = await scene();
+    const before = await db.select().from(users).where(eq(users.id, manager.user.id));
+
+    const reset = await request(app)
+      .post(`/api/v1/users/${manager.user.id}/reset-password`)
+      .set(admin.headers)
+      .send({});
+    expect(reset.status).toBe(422);
+    expect(reset.body.error.details.rule).toBe("PRIVILEGE_ESCALATION");
+
+    const pin = await request(app)
+      .post(`/api/v1/users/${manager.user.id}/pin`)
+      .set(admin.headers)
+      .send({ pin: "4821" });
+    expect(pin.status).toBe(422);
+
+    const identifier = await request(app)
+      .patch(`/api/v1/users/${manager.user.id}`)
+      .set(admin.headers)
+      .send({ username: uniqueUsername() });
+    expect(identifier.status).toBe(422);
+
+    expect(await db.select().from(users).where(eq(users.id, manager.user.id))).toEqual(before);
+
+    const rename = await request(app)
+      .patch(`/api/v1/users/${manager.user.id}`)
+      .set(admin.headers)
+      .send({ name: "Renamed Manager" });
+    expect(rename.status).toBe(200);
+  });
+
+  it("refuses the same on a user who also works in branches outside the actor's scope", async () => {
+    const { admin, widerCashier } = await scene();
+    const reset = await request(app)
+      .post(`/api/v1/users/${widerCashier.user.id}/reset-password`)
+      .set(admin.headers)
+      .send({});
+    expect(reset.status).toBe(403);
+  });
+
+  it("still lets an administrator reset a cashier of their own branch", async () => {
+    const { admin, cashier } = await scene();
+    const reset = await request(app)
+      .post(`/api/v1/users/${cashier.user.id}/reset-password`)
+      .set(admin.headers)
+      .send({});
+    expect(reset.status).toBe(200);
+    expect(reset.body.data.temporaryPassword).toEqual(expect.any(String));
+  });
+});

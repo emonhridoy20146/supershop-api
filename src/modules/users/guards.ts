@@ -1,4 +1,4 @@
-import { BUSINESS_RULES, OWNER_ROLE } from "@supershop/shared";
+import { BUSINESS_RULES, isPermission, OWNER_ROLE, permissionInfo } from "@supershop/shared";
 import { forbidden, ruleError } from "../../lib/errors";
 import type { Actor } from "../../lib/request-context";
 
@@ -60,4 +60,30 @@ export function isUserInScope(
 
 export function assertNotSelf(actor: Actor, targetId: string, message: string): void {
   if (actor.id === targetId) throw ruleError(BUSINESS_RULES.SELF_CHANGE, message);
+}
+
+/**
+ * Setting someone's password or PIN, or changing what they sign in with, lets the actor act as
+ * that user. So it is refused when the target holds a sensitive permission the actor lacks, or
+ * works in a branch outside the actor's scope (docs/06-security.md §3, D-044).
+ */
+export function assertCanTakeCredentials(
+  actor: Actor,
+  target: { readonly permissions: Iterable<string>; readonly branchIds: Iterable<string> },
+): void {
+  if (actor.isOwner) return;
+  assertBranchesInScope(actor, target.branchIds);
+  const missing = [...new Set(target.permissions)].filter(
+    (permission) =>
+      isPermission(permission) &&
+      permissionInfo(permission).sensitive === true &&
+      !(actor.permissions as ReadonlySet<string>).has(permission),
+  );
+  if (missing.length > 0) {
+    throw ruleError(
+      BUSINESS_RULES.PRIVILEGE_ESCALATION,
+      "This user has access you do not have, so you cannot change how they sign in",
+      { missing: missing.sort() },
+    );
+  }
 }

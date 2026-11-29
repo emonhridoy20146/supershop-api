@@ -27,9 +27,11 @@ import * as orgBranches from "../org/branches.service";
 import {
   assertBranchesInScope,
   assertCanHandleRoles,
+  assertCanTakeCredentials,
   assertNotSelf,
   isUserInScope,
 } from "./guards";
+import * as accessRepository from "./access.repository";
 import * as rolesRepository from "./roles.repository";
 import * as usersRepository from "./users.repository";
 import type { UserRow } from "./users.repository";
@@ -151,6 +153,22 @@ async function loadManageable(context: AuthedContext, id: string): Promise<Loade
   if (loaded.isOwner && !context.actor.isOwner)
     throw forbidden("Only an owner can change an owner");
   return loaded;
+}
+
+/** Manageable, and the actor may also take over how the user signs in (password, PIN, identifiers). */
+async function assertCredentialsManageable(
+  context: AuthedContext,
+  loaded: LoadedUser,
+): Promise<void> {
+  if (context.actor.isOwner) return;
+  const rows = await accessRepository.findPermissionsOfRoles(
+    db,
+    loaded.roles.map((role) => role.id),
+  );
+  assertCanTakeCredentials(context.actor, {
+    permissions: rows.map((row) => row.permission),
+    branchIds: loaded.branches.map((branch) => branch.id),
+  });
 }
 
 async function assertNotLastOwner(loaded: LoadedUser, message: string): Promise<void> {
@@ -365,6 +383,9 @@ export async function update(
     username: body.username !== undefined ? body.username : user.username,
     email: body.email !== undefined ? body.email : user.email,
   };
+  if (next.phone !== user.phone || next.username !== user.username || next.email !== user.email) {
+    await assertCredentialsManageable(context, loaded);
+  }
   if (next.phone === null && next.username === null) {
     throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
       { path: "username", message: "Give a phone number or a username to sign in with" },
@@ -564,6 +585,7 @@ export async function resetPassword(
 ): Promise<PasswordResetResultDto> {
   assertNotSelf(context.actor, id, "Change your own password from your account page");
   const loaded = await loadManageable(context, id);
+  await assertCredentialsManageable(context, loaded);
   if (password) assertPasswordFitsAccount(password, loaded.user, "password");
   const temporaryPassword = password ? undefined : generatePassword();
   const passwordHash = await hashSecret(password ?? temporaryPassword ?? "");
@@ -594,6 +616,7 @@ export async function resetPassword(
 export async function setPin(context: AuthedContext, id: string, pin: string): Promise<UserDto> {
   assertNotSelf(context.actor, id, "Set your own PIN from your account page");
   const loaded = await loadManageable(context, id);
+  await assertCredentialsManageable(context, loaded);
   const pinHash = await hashSecret(pin);
   const user = await db.transaction(async (tx) => {
     const now = new Date();
