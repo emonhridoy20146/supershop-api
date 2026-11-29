@@ -497,7 +497,7 @@ export const overrides = pgTable(
       .references(() => users.id, restrict),
     reason: text().notNull(),
     /** What was approved: amounts, lines, limits (checked against the action that uses it). */
-    details: jsonb().notNull(),
+    details: jsonb().$type<Record<string, unknown>>().notNull(),
     expiresAt: timestamptz().notNull(),
     usedAt: timestamptz(),
     refType: text(),

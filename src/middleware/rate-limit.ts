@@ -100,6 +100,25 @@ export const pinLimiter = limiter({
   message: "Too many PIN attempts. Sign in again with your password.",
 });
 
+/**
+ * 5 approval attempts per 5 minutes per approver (docs/06 §6): a manager's PIN cannot be guessed
+ * from several counters at once. Successful approvals do not count.
+ */
+export const overridePinLimiter = limiter({
+  windowMs: 5 * MINUTE,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    const body: unknown = req.body;
+    const approver =
+      typeof body === "object" && body !== null && "approverId" in body
+        ? String(body.approverId)
+        : clientIp(req);
+    return `override:${approver}`;
+  },
+  message: "Too many PIN attempts for this approver. Wait 5 minutes.",
+});
+
 /** 60 requests per minute per network address on the public purchase-order share links. */
 export const shareLinkLimiter = limiter({
   windowMs: MINUTE,
