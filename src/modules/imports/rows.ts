@@ -22,13 +22,16 @@ import {
   positiveMilliQtySchema,
   positivePaisaSchema,
   PRODUCT_IMPORT_COLUMNS,
+  RESTRICTED_CLASSES,
   SALE_TYPES,
+  searchAliasesSchema,
   skuSchema,
   STORAGE_CONDITIONS,
   textSchema,
   unitCodeSchema,
   type ImportColumn,
   type ImportRowError,
+  type RestrictedClass,
   type SaleType,
   type StorageCondition,
 } from "@supershop/shared";
@@ -56,6 +59,10 @@ export interface ProductImportRow {
   readonly countryOfOrigin?: string | null;
   readonly bstiLicenceNo?: string | null;
   readonly storageCondition?: StorageCondition | null;
+  readonly bfsaNo?: string | null;
+  readonly bfsaValidUntil?: string | null;
+  readonly restrictedClass?: RestrictedClass | null;
+  readonly searchAliases?: readonly string[];
 }
 
 export interface OpeningImportRow {
@@ -266,6 +273,22 @@ function barcodeList(text: string): string[] {
   return parsed;
 }
 
+function isoDate(text: string): string {
+  const parsed = businessDateSchema.safeParse(text);
+  if (!parsed.success) throw new CellError("Write the date as YYYY-MM-DD");
+  return parsed.data;
+}
+
+function aliasList(text: string): string[] {
+  const aliases = text
+    .split("|")
+    .map((alias) => alias.trim())
+    .filter((alias) => alias !== "");
+  const parsed = searchAliasesSchema.safeParse(aliases);
+  if (!parsed.success) throw new CellError(firstIssue(parsed.error));
+  return parsed.data;
+}
+
 function quantity(text: string): number {
   let value: number;
   try {
@@ -326,6 +349,10 @@ function productRow(row: TableRow, positions: ReadonlyMap<string, number>) {
   );
   const bstiLicenceNo = optional(read, errors, "bsti_licence_no", withSchema(textSchema(60)));
   const storageCondition = optional(read, errors, "storage_condition", oneOf(STORAGE_CONDITIONS));
+  const bfsaNo = optional(read, errors, "bfsa_no", withSchema(textSchema(60)));
+  const bfsaValidUntil = optional(read, errors, "bfsa_valid_until", isoDate);
+  const restrictedClass = optional(read, errors, "restricted_class", oneOf(RESTRICTED_CLASSES));
+  const searchAliases = optional(read, errors, "search_aliases", aliasList);
   if (errors.list.length > 0 || productName === null || path === null || unitCode === null) {
     return { row: null, errors: errors.list };
   }
@@ -350,6 +377,10 @@ function productRow(row: TableRow, positions: ReadonlyMap<string, number>) {
     ...(countryOfOrigin !== undefined ? { countryOfOrigin } : {}),
     ...(bstiLicenceNo !== undefined ? { bstiLicenceNo } : {}),
     ...(storageCondition !== undefined ? { storageCondition } : {}),
+    ...(bfsaNo !== undefined ? { bfsaNo } : {}),
+    ...(bfsaValidUntil !== undefined ? { bfsaValidUntil } : {}),
+    ...(restrictedClass !== undefined ? { restrictedClass } : {}),
+    ...(searchAliases !== undefined ? { searchAliases: searchAliases ?? [] } : {}),
   };
   return { row: parsed, errors: errors.list };
 }
@@ -392,12 +423,7 @@ function openingRow(row: TableRow, positions: ReadonlyMap<string, number>) {
     }
   }
   const batchNo = optional(read, errors, "batch_no", withSchema(textSchema(40))) ?? null;
-  const expiryDate =
-    optional(read, errors, "expiry_date", (text) => {
-      const parsed = businessDateSchema.safeParse(text);
-      if (!parsed.success) throw new CellError("Write the date as YYYY-MM-DD");
-      return parsed.data;
-    }) ?? null;
+  const expiryDate = optional(read, errors, "expiry_date", isoDate) ?? null;
   const mrpPaisa = optional(read, errors, "mrp", taka(positivePaisaSchema)) ?? null;
   if (errors.list.length > 0 || qtyMilli === null || unitCostPaisa === null) {
     return { row: null, errors: errors.list };

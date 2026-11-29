@@ -3,6 +3,7 @@ import {
   PRICE_CHANGE_STATUSES,
   PRODUCT_STATUSES,
   SALE_TYPES,
+  RESTRICTED_CLASSES,
   STORAGE_CONDITIONS,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
@@ -10,6 +11,7 @@ import {
   type AnyPgColumn,
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -39,6 +41,7 @@ export const saleType = pgEnum("sale_type", SALE_TYPES);
 export const productStatus = pgEnum("product_status", PRODUCT_STATUSES);
 export const barcodeKind = pgEnum("barcode_kind", BARCODE_KINDS);
 export const storageCondition = pgEnum("storage_condition", STORAGE_CONDITIONS);
+export const restrictedClass = pgEnum("restricted_class", RESTRICTED_CLASSES);
 export const priceChangeStatus = pgEnum("price_change_status", PRICE_CHANGE_STATUSES);
 
 /** Units of measure (CAT-01). Seeded in phase 1; managed from the catalog since phase 2. */
@@ -150,6 +153,10 @@ export const products = pgTable(
     allergens: text(),
     storageCondition: storageCondition(),
     storageInstructions: text(),
+    // CAT-19, CAT-20
+    bfsaNo: text(),
+    bfsaValidUntil: date({ mode: "string" }),
+    restrictedClass: restrictedClass(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -313,6 +320,23 @@ export const variantBranch = pgTable(
       "variant_branch_min_max_ck",
       sql`${t.minQtyMilli} is null or ${t.maxQtyMilli} is null or ${t.maxQtyMilli} >= ${t.minQtyMilli}`,
     ),
+  ],
+);
+
+/** Search synonyms and transliterated names of a product (CAT-26), e.g. "alu" for potato. */
+export const productAliases = pgTable(
+  "product_aliases",
+  {
+    id: id(),
+    productId: uuid()
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    alias: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("product_aliases_product_alias_uq").on(t.productId, sql`lower(${t.alias})`),
+    index("product_aliases_alias_trgm_idx").using("gin", sql`${t.alias} gin_trgm_ops`),
   ],
 );
 

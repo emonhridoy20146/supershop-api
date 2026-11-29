@@ -3,7 +3,15 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { auditLog, repackItems, repacks } from "../../db/schema";
+import {
+  auditLog,
+  branches,
+  products,
+  repackItems,
+  repacks,
+  units,
+  variants,
+} from "../../db/schema";
 import { newId } from "../../lib/ids";
 import {
   actor,
@@ -15,6 +23,7 @@ import {
   openStock,
   type Headers,
 } from "./doc-test-helpers";
+import { buildBusiness } from "../../test/builders";
 import { insertTestVariant } from "./test-helpers";
 
 const app = createApp();
@@ -247,5 +256,105 @@ describe("repacking (CAT-10)", () => {
     });
     expect(await onHand(bulk.variantId, branch.id)).toBe(10_000);
     await expectLevelsMatchMovements(bulk.variantId, pack.variantId, jar.variantId);
+  });
+});
+
+describe("repack labels (CAT-18, CAT-25)", () => {
+  it("prints the legal content, and refuses labels that are incomplete or out of registration", async () => {
+    await buildBusiness(db, { name: "Label Shop", legalName: "Label Shop Ltd." });
+    const { owner, branch, sack, oneKg } = await sackScene();
+    await db
+      .update(branches)
+      .set({ address: "College Road, Madhupur" })
+      .where(eq(branches.id, branch.id));
+    const kgUnit = "kg";
+    await db
+      .update(units)
+      .set({ code: kgUnit })
+      .where(
+        eq(
+          units.id,
+          (await db.select().from(products).where(eq(products.id, sack.productId)))[0]
+            ?.baseUnitId ?? "",
+        ),
+      );
+    // The pack SKU sells for ৳90.00; a pack MRP below that is refused.
+    await db.update(variants).set({ pricePaisa: 9000 }).where(eq(variants.id, oneKg.variantId));
+    const lowMrp = await repack(owner.headers, {
+      input: { variantId: sack.variantId, qtyMilli: 5000 },
+      outputs: [{ variantId: oneKg.variantId, qtyMilli: 5000, contentMilli: 1000, mrpPaisa: 8000 }],
+    });
+    expect(lowMrp.status).toBe(422);
+    expect(lowMrp.body.error.details).toMatchObject({
+      rule: "PRICE_ABOVE_MRP",
+      field: "outputs.0.mrpPaisa",
+    });
+
+    const id = newId();
+    const made = await repack(
+      owner.headers,
+      {
+        input: { variantId: sack.variantId, qtyMilli: 5000 },
+        outputs: [
+          { variantId: oneKg.variantId, qtyMilli: 4000, contentMilli: 1000, mrpPaisa: 9500 },
+        ],
+      },
+      id,
+    );
+    expect(made.status).toBe(201);
+    expect(made.body.data.outputs[0]).toMatchObject({ mrpPaisa: 9500 });
+
+    // No registration and no expiry yet: printing is refused, saying what is missing.
+    const labels = () => request(app).get(`/api/v1/repacks/${id}/labels`).set(owner.headers);
+    const incomplete = await labels();
+    expect(incomplete.status).toBe(422);
+    expect(incomplete.body.error.details).toMatchObject({
+      rule: "LABEL_INCOMPLETE",
+      lines: [{ lineNo: 2, missing: ["registrationNo", "expiryDate"] }],
+    });
+
+    await db
+      .update(products)
+      .set({ bfsaNo: "BFSA-77", bfsaValidUntil: "2000-01-01", shelfLifeDays: 180 })
+      .where(eq(products.id, oneKg.productId));
+    const expired = await labels();
+    expect(expired.status).toBe(422);
+    expect(expired.body.error.details).toMatchObject({
+      rule: "REGISTRATION_EXPIRED",
+      lines: [{ lineNo: 2, registrationValidUntil: "2000-01-01" }],
+    });
+
+    await db
+      .update(products)
+      .set({ bfsaValidUntil: "2099-12-31" })
+      .where(eq(products.id, oneKg.productId));
+    const printed = await labels();
+    expect(printed.status).toBe(200);
+    const packDate = made.body.data.businessDate as string;
+    const expiry = new Date(`${packDate}T00:00:00Z`);
+    expiry.setUTCDate(expiry.getUTCDate() + 180);
+    expect(printed.body.data).toEqual([
+      {
+        lineNo: 2,
+        sku: oneKg.sku,
+        productName: expect.any(String),
+        variantName: "Standard",
+        barcode: null,
+        netQuantity: { qtyMilli: 1000, unitCode: kgUnit },
+        mrpPaisa: 9500,
+        packDate,
+        expiryDate: expiry.toISOString().slice(0, 10),
+        batchNo: null,
+        registrationNo: "BFSA-77",
+        registrationValidUntil: "2099-12-31",
+        packer: { name: "Label Shop Ltd.", address: "College Road, Madhupur" },
+        copies: 4,
+      },
+    ]);
+    // Label printing has its own permission.
+    const counter = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+    expect(
+      (await request(app).get(`/api/v1/repacks/${id}/labels`).set(counter.headers)).status,
+    ).toBe(403);
   });
 });

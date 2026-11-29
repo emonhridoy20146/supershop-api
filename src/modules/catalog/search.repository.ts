@@ -1,7 +1,14 @@
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { union, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
-import { barcodes, products, units, variantBranch, variants } from "../../db/schema";
+import {
+  barcodes,
+  productAliases,
+  products,
+  units,
+  variantBranch,
+  variants,
+} from "../../db/schema";
 import { likePattern } from "../../lib/pagination";
 
 /**
@@ -113,9 +120,16 @@ export function searchByName(
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))
       .where(or(...tokens.map((token) => nameMatches(products.name, token)))),
+    // Search words of the product (CAT-26) find all of its SKUs.
+    database
+      .select({ id: variants.id })
+      .from(variants)
+      .innerJoin(productAliases, eq(productAliases.productId, variants.productId))
+      .where(or(...tokens.map((token) => nameMatches(productAliases.alias, token)))),
   );
-  const label = sql`(${products.name} || ' ' || ${variants.name})`;
-  const score = sql<number>`greatest(word_similarity(${query}, ${label}), word_similarity(${query}, ${products.name}), word_similarity(${query}, ${variants.name}))`;
+  const aliases = sql`coalesce((select string_agg(${productAliases.alias}, ' ') from ${productAliases} where ${productAliases.productId} = ${products.id}), '')`;
+  const label = sql`(${products.name} || ' ' || ${variants.name} || ' ' || ${aliases})`;
+  const score = sql<number>`greatest(word_similarity(${query}, ${label}), word_similarity(${query}, ${products.name}), word_similarity(${query}, ${variants.name}), word_similarity(${query}, ${aliases}))`;
   const prefix = `${likePattern(query).slice(1)}`;
   return hits(database, branchId)
     .where(

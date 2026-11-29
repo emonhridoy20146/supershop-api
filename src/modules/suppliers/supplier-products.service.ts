@@ -12,7 +12,7 @@ import {
   type VariantSupplierDto,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db, type Tx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
@@ -230,4 +230,29 @@ export async function recordLastCost(
     costPaisa,
     at,
   });
+}
+
+export interface SupplierOrderTerms {
+  readonly minOrderMilli: number | null;
+  readonly packMilli: number | null;
+  readonly packUnitCode: string | null;
+}
+
+/** The supplier's minimum order and pack size per SKU, where they are set (PUR-10). */
+export async function orderTermsOf(
+  database: DbOrTx,
+  supplierId: string,
+  variantIds: readonly string[],
+): Promise<Map<string, SupplierOrderTerms>> {
+  const rows = await productsRepository.orderTerms(database, supplierId, variantIds);
+  return new Map(
+    rows.map((row) => [
+      row.variantId,
+      {
+        minOrderMilli: row.minOrderMilli,
+        packMilli: row.packMilli,
+        packUnitCode: row.packUnitCode,
+      },
+    ]),
+  );
 }

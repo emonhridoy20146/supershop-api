@@ -7,6 +7,7 @@ import {
   type ProductImageDto,
   type ProductListItemDto,
   type ProductStatus,
+  type RestrictedClass,
   type SaleType,
   type StorageCondition,
   type VariantDto,
@@ -15,6 +16,7 @@ import {
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
@@ -61,12 +63,13 @@ async function toDto(
   row: ProductRow,
   database: DbOrTx = db,
 ): Promise<ProductDto> {
-  const [categories, brand, unit, variantRows, images] = await Promise.all([
+  const [categories, brand, unit, variantRows, images, aliases] = await Promise.all([
     categoryMap(database),
     row.brandId ? brandsRepository.findBrand(database, row.brandId) : undefined,
     unitsRepository.findUnit(database, row.baseUnitId),
     variantsRepository.variantsOfProducts(database, [row.id]),
     productsRepository.imagesOf(database, [row.id]),
+    productsRepository.aliasesOf(database, [row.id]),
   ]);
   if (!unit) throw new Error(`product ${row.id} has no base unit`);
   return {
@@ -97,6 +100,10 @@ async function toDto(
     allergens: row.allergens,
     storageCondition: row.storageCondition,
     storageInstructions: row.storageInstructions,
+    bfsaNo: row.bfsaNo,
+    bfsaValidUntil: row.bfsaValidUntil,
+    restrictedClass: row.restrictedClass,
+    searchAliases: aliases.get(row.id) ?? [],
     variants: await variantDtos(context, variantRows, database),
     images: images.map(imageDto),
     createdAt: row.createdAt.toISOString(),
@@ -126,6 +133,9 @@ function snapshot(row: ProductRow) {
     allergens: row.allergens,
     storageCondition: row.storageCondition,
     storageInstructions: row.storageInstructions,
+    bfsaNo: row.bfsaNo,
+    bfsaValidUntil: row.bfsaValidUntil,
+    restrictedClass: row.restrictedClass,
   };
 }
 
@@ -174,6 +184,7 @@ export async function list(
       status: row.status,
       isOnline: row.isOnline,
       vatRateBp: row.vatRateBp,
+      restrictedClass: row.restrictedClass,
       variantCount: summaries.counts.get(row.id) ?? 0,
       defaultVariant: defaultVariant
         ? {
@@ -246,6 +257,10 @@ export interface CreateProductInput {
   allergens: string | null;
   storageCondition: StorageCondition | null;
   storageInstructions: string | null;
+  bfsaNo: string | null;
+  bfsaValidUntil: string | null;
+  restrictedClass: RestrictedClass | null;
+  searchAliases: string[];
   variants: VariantInput[];
 }
 
@@ -311,13 +326,14 @@ export async function create(
 export async function insertProductTree(
   tx: Tx,
   context: AuthedContext,
-  input: Omit<CreateProductInput, "slug" | "variants"> & {
+  input: Omit<CreateProductInput, "slug" | "variants" | "searchAliases"> & {
+    readonly searchAliases: readonly string[];
     readonly slug: string;
     readonly variants: readonly VariantInput[];
     readonly defaultIndex: number;
   },
 ): Promise<ProductRow> {
-  const { variants: variantInputs, defaultIndex, ...fields } = input;
+  const { variants: variantInputs, defaultIndex, searchAliases, ...fields } = input;
   await useActiveCategory(tx, fields.categoryId, "categoryId");
   if (fields.brandId) await useActiveBrand(tx, fields.brandId, "brandId");
   const unit = await useActiveUnit(tx, fields.baseUnitId, "baseUnitId");
@@ -330,6 +346,12 @@ export async function insertProductTree(
     createdBy: context.actor.id,
     updatedBy: context.actor.id,
   });
+  await productsRepository.replaceAliases(
+    tx,
+    row.id,
+    searchAliases.map((alias) => ({ id: newId(), alias })),
+    now,
+  );
   const tree = await insertVariantTree(tx, context, row, variantInputs, {
     pathOf: (index) => `variants.${index}.`,
     firstSortOrder: 0,
@@ -340,7 +362,7 @@ export async function insertProductTree(
     entityType: "product",
     entityId: row.id,
     branchId: null,
-    after: { ...snapshot(row), variants: treeSnapshot(tree) },
+    after: { ...snapshot(row), searchAliases, variants: treeSnapshot(tree) },
   });
   return row;
 }
@@ -383,9 +405,20 @@ export async function update(
           { field: "trackExpiry" },
         );
       }
+      const { searchAliases, ...fieldChanges } = changes;
+      const now = new Date();
+      const aliasesBefore = (await productsRepository.aliasesOf(tx, [id])).get(id) ?? [];
+      if (searchAliases !== undefined) {
+        await productsRepository.replaceAliases(
+          tx,
+          id,
+          searchAliases.map((alias) => ({ id: newId(), alias })),
+          now,
+        );
+      }
       const updated = await productsRepository.updateProduct(tx, id, {
-        ...changes,
-        updatedAt: new Date(),
+        ...fieldChanges,
+        updatedAt: now,
         updatedBy: context.actor.id,
       });
       await audit.record(tx, context, {
@@ -393,8 +426,8 @@ export async function update(
         entityType: "product",
         entityId: id,
         branchId: null,
-        before: snapshot(current),
-        after: snapshot(updated),
+        before: { ...snapshot(current), searchAliases: aliasesBefore },
+        after: { ...snapshot(updated), searchAliases: searchAliases ?? aliasesBefore },
       });
     });
   } catch (error) {

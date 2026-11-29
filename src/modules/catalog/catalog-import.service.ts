@@ -21,6 +21,7 @@ import {
   milliQty,
   paisa,
   type ImportRowError,
+  type RestrictedClass,
   type SaleType,
   type StorageCondition,
   type VariantInput,
@@ -68,6 +69,10 @@ export interface ProductRowInput {
   readonly countryOfOrigin?: string | null;
   readonly bstiLicenceNo?: string | null;
   readonly storageCondition?: StorageCondition | null;
+  readonly bfsaNo?: string | null;
+  readonly bfsaValidUntil?: string | null;
+  readonly restrictedClass?: RestrictedClass | null;
+  readonly searchAliases?: readonly string[];
 }
 
 /** A category or brand: an existing id, or one the import creates. */
@@ -91,6 +96,9 @@ interface ProductFields {
   readonly countryOfOrigin: string | null;
   readonly bstiLicenceNo: string | null;
   readonly storageCondition: StorageCondition | null;
+  readonly bfsaNo: string | null;
+  readonly bfsaValidUntil: string | null;
+  readonly restrictedClass: RestrictedClass | null;
 }
 
 interface NewProduct {
@@ -99,6 +107,7 @@ interface NewProduct {
   readonly baseUnitId: string;
   readonly saleType: SaleType;
   readonly fields: ProductFields;
+  readonly searchAliases: readonly string[];
   readonly variants: VariantInput[];
 }
 
@@ -115,6 +124,8 @@ type FieldChanges = { -readonly [K in keyof ProductFields]?: ProductFields[K] } 
 interface ProductUpdate {
   readonly product: ProductRow;
   readonly changes: FieldChanges;
+  /** Replaces the search words when the file has the column and they differ. */
+  readonly searchAliases: readonly string[] | undefined;
   readonly newVariants: VariantInput[];
   readonly variantUpdates: VariantUpdate[];
 }
@@ -410,6 +421,10 @@ export async function planProductImport(
       country_of_origin: row.countryOfOrigin,
       bsti_licence_no: row.bstiLicenceNo,
       storage_condition: row.storageCondition,
+      bfsa_no: row.bfsaNo,
+      bfsa_valid_until: row.bfsaValidUntil,
+      restricted_class: row.restrictedClass,
+      search_aliases: row.searchAliases?.map(lower).join("|"),
     };
   };
   for (const [key, groupRows] of groups) {
@@ -467,6 +482,9 @@ export async function planProductImport(
       countryOfOrigin: row.countryOfOrigin ?? null,
       bstiLicenceNo: row.bstiLicenceNo ?? null,
       storageCondition: row.storageCondition ?? null,
+      bfsaNo: row.bfsaNo ?? null,
+      bfsaValidUntil: row.bfsaValidUntil ?? null,
+      restrictedClass: row.restrictedClass ?? null,
     };
   };
 
@@ -500,6 +518,7 @@ export async function planProductImport(
       baseUnitId: unit.id,
       saleType,
       fields: fieldsOf(first, category),
+      searchAliases: first.searchAliases ?? [],
       variants: usable.map(variantOf),
     });
   }
@@ -509,6 +528,7 @@ export async function planProductImport(
     key.startsWith("p:") ? [key.slice(2)] : [],
   );
   const siblings = await variantsRepository.variantsOfProducts(database, productIds);
+  const aliasesNow = await productsRepository.aliasesOf(database, productIds);
   const barcodesOfSkus = await variantsRepository.barcodesOf(
     database,
     [...existingVariants.values()].map((variant) => variant.id),
@@ -570,6 +590,21 @@ export async function planProductImport(
       "storageCondition",
       first.storageCondition === undefined ? undefined : (first.storageCondition ?? null),
     );
+    optionalField("bfsaNo", first.bfsaNo === undefined ? undefined : (first.bfsaNo ?? null));
+    optionalField(
+      "bfsaValidUntil",
+      first.bfsaValidUntil === undefined ? undefined : (first.bfsaValidUntil ?? null),
+    );
+    optionalField(
+      "restrictedClass",
+      first.restrictedClass === undefined ? undefined : (first.restrictedClass ?? null),
+    );
+    const currentAliases = aliasesNow.get(product.id) ?? [];
+    const searchAliases =
+      first.searchAliases !== undefined &&
+      first.searchAliases.join("\u0000") !== currentAliases.join("\u0000")
+        ? first.searchAliases
+        : undefined;
     if (
       changes.trackExpiry !== undefined &&
       (await productsRepository.hasStock(database, product.id))
@@ -639,7 +674,7 @@ export async function planProductImport(
         addBarcodes,
       });
     }
-    updates.push({ product, changes, newVariants, variantUpdates });
+    updates.push({ product, changes, searchAliases, newVariants, variantUpdates });
   }
 
   // Only what the writable rows use is created.
@@ -674,7 +709,9 @@ export async function planProductImport(
     validRows: writable.length,
     summary: {
       productsCreated: creates.length,
-      productsUpdated: updates.filter((update) => Object.keys(update.changes).length > 0).length,
+      productsUpdated: updates.filter(
+        (update) => Object.keys(update.changes).length > 0 || update.searchAliases !== undefined,
+      ).length,
       variantsCreated:
         creates.reduce((sum, create) => sum + create.variants.length, 0) +
         updates.reduce((sum, update) => sum + update.newVariants.length, 0),
@@ -805,6 +842,7 @@ export async function applyProductImport(
       allergens: null,
       storageInstructions: null,
       ...create.fields,
+      searchAliases: create.searchAliases,
       variants: create.variants.map(withSku),
       defaultIndex: 0,
     });
@@ -814,7 +852,16 @@ export async function applyProductImport(
   const afterPrices: { variant: VariantRow; mrpPaisa: number | null }[] = [];
   for (const update of plan.updates) {
     const productId = update.product.id;
-    if (Object.keys(update.changes).length > 0) {
+    if (Object.keys(update.changes).length > 0 || update.searchAliases !== undefined) {
+      const aliasesBefore = (await productsRepository.aliasesOf(tx, [productId])).get(productId);
+      if (update.searchAliases !== undefined) {
+        await productsRepository.replaceAliases(
+          tx,
+          productId,
+          update.searchAliases.map((alias) => ({ id: newId(), alias })),
+          now,
+        );
+      }
       const updated = await productsRepository.updateProduct(tx, productId, {
         ...update.changes,
         updatedAt: now,
@@ -825,8 +872,11 @@ export async function applyProductImport(
         entityType: "product",
         entityId: productId,
         branchId: null,
-        before: productSnapshot(update.product),
-        after: productSnapshot(updated),
+        before: { ...productSnapshot(update.product), searchAliases: aliasesBefore ?? [] },
+        after: {
+          ...productSnapshot(updated),
+          searchAliases: update.searchAliases ?? aliasesBefore ?? [],
+        },
         reason: options.reason,
       });
     }
@@ -1038,6 +1088,10 @@ export async function exportProductRows(
     unitsRepository.allUnits(database),
   ]);
   const productRows = await productsRepository.allProducts(database, filters.categoryIds);
+  const aliases = await productsRepository.aliasesOf(
+    database,
+    productRows.map((product) => product.id),
+  );
   const variantRows = await variantsRepository.variantsOfProducts(
     database,
     productRows.map((product) => product.id),
@@ -1095,6 +1149,10 @@ export async function exportProductRows(
       product.countryOfOrigin ?? "",
       product.bstiLicenceNo ?? "",
       product.storageCondition ?? "",
+      product.bfsaNo ?? "",
+      product.bfsaValidUntil ?? "",
+      product.restrictedClass ?? "",
+      (aliases.get(product.id) ?? []).join("|"),
     ]);
   }
   return rows;

@@ -49,3 +49,15 @@ repacksRouter.get(
     res.json({ data: await repacksService.get(authedCtx(req), params.id) });
   },
 );
+
+/** The legal content of the pack labels (CAT-25); refused while incomplete or expired. */
+repacksRouter.get(
+  "/:id/labels",
+  requireAuth(),
+  requirePermission("label.print"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await repacksService.labels(authedCtx(req), params.id) });
+  },
+);

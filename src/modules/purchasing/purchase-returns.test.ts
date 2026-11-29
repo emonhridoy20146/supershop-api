@@ -75,8 +75,17 @@ async function auditActions(entityId: string): Promise<string[]> {
 
 describe("purchase returns (PUR-07)", () => {
   it("creates a draft once per id, crediting the receipt line's unit value by default", async () => {
-    const { owner, branch, supplier, a, receipt, receiptNumber, receiptLineId, location, returnBody } =
-      await received();
+    const {
+      owner,
+      branch,
+      supplier,
+      a,
+      receipt,
+      receiptNumber,
+      receiptLineId,
+      location,
+      returnBody,
+    } = await received();
     const body = returnBody([{ variantId: a.variantId, qtyMilli: 5000 }], { notes: "Torn bags" });
     const created = await api.createReturn(owner.headers, body);
     expect(created.status).toBe(201);
@@ -109,7 +118,9 @@ describe("purchase returns (PUR-07)", () => {
     const again = await api.createReturn(owner.headers, { ...body, reason: "expired" });
     expect(again.status).toBe(200);
     expect(again.body.data.reason).toBe("damaged");
-    expect(await db.select().from(purchaseReturns).where(eq(purchaseReturns.id, body.id))).toHaveLength(1);
+    expect(
+      await db.select().from(purchaseReturns).where(eq(purchaseReturns.id, body.id)),
+    ).toHaveLength(1);
     // A draft moves nothing.
     expect(await movementsOf(body.id)).toEqual([]);
     expect(await supplierBalance(supplier.id)).toBe(200_000);
@@ -180,7 +191,10 @@ describe("purchase returns (PUR-07)", () => {
       },
     ]);
     const receiptAfter = await api.getReceipt(owner.headers, receipt.id);
-    expect(receiptAfter.body.data.lines[0]).toMatchObject({ id: receiptLineId, returnedMilli: 5000 });
+    expect(receiptAfter.body.data.lines[0]).toMatchObject({
+      id: receiptLineId,
+      returnedMilli: 5000,
+    });
     expect(await auditActions(body.id)).toEqual([
       "purchase_return.created",
       "purchase_return.posted",
@@ -323,7 +337,10 @@ describe("purchase returns (PUR-07)", () => {
     });
     const posted = await api.postReturn(owner.headers, expired.id);
     expect(posted.status).toBe(200);
-    expect(posted.body.data.lines[0]).toMatchObject({ lineTotalPaisa: 39_000, stockCostPaisa: 7000 });
+    expect(posted.body.data.lines[0]).toMatchObject({
+      lineTotalPaisa: 39_000,
+      stockCostPaisa: 7000,
+    });
     expect(await expectLevelsMatchMovements(dated.variantId)).toBe(0);
     // The supplier now owes us: a negative balance.
     expect(await supplierBalance(supplier.id)).toBe(-39_000);
@@ -368,6 +385,8 @@ describe("purchase returns (PUR-07)", () => {
     const receipt = {
       id: newId(),
       supplierId: supplier.id,
+      mushakNo: "6.3-0099",
+      mushakBin: "000123456",
       discountPaisa: 5000,
       chargesPaisa: 3000,
       lines: [
@@ -434,7 +453,9 @@ describe("purchase returns (PUR-07)", () => {
     expect(wrongSupplier.status).toBe(400);
     expect(wrongSupplier.body.error.details[0].path).toBe("goodsReceiptId");
     const wrongLine = await api.createReturn(owner.headers, {
-      ...returnBody([{ variantId: a.variantId, goodsReceiptItemId: receiptLineId, qtyMilli: 1000 }]),
+      ...returnBody([
+        { variantId: a.variantId, goodsReceiptItemId: receiptLineId, qtyMilli: 1000 },
+      ]),
       goodsReceiptId: null,
       supplierId: other.id,
     });
@@ -457,7 +478,9 @@ describe("purchase returns (PUR-07)", () => {
     expect(stranger.body.error.details[0].path).toBe("lines.0.variantId");
     // A line may name its receipt line without the return naming the receipt.
     const byLine = await api.createReturn(owner.headers, {
-      ...returnBody([{ variantId: a.variantId, goodsReceiptItemId: receiptLineId, qtyMilli: 1000 }]),
+      ...returnBody([
+        { variantId: a.variantId, goodsReceiptItemId: receiptLineId, qtyMilli: 1000 },
+      ]),
       goodsReceiptId: null,
     });
     expect(byLine.status).toBe(201);

@@ -513,6 +513,8 @@ describe("opening balance and supplier statement", () => {
       locationId: await locationOf(branchA.id),
       subtotalPaisa: 1_000_000,
       totalPaisa: 1_000_000,
+      supplierBinStatus: "missing",
+      vatClaimable: false,
       postedAt: new Date(),
       postedBy: owner.user.id,
     });

@@ -1027,3 +1027,61 @@ describe("variants, barcodes and packs (CAT-02, 03, 05, 13)", () => {
     }
   });
 });
+
+describe("compliance fields and search words (CAT-19, CAT-20, CAT-26)", () => {
+  it("stores the BFSA registration, the restricted class and the search words", async () => {
+    const owner = await actor({ roles: ["owner"] });
+    const refs = await references();
+    const body = productBody(refs, {
+      name: "Potato",
+      bfsaNo: "BFSA-2026-0042",
+      bfsaValidUntil: "2027-12-31",
+      restrictedClass: null,
+      searchAliases: ["alu", "Aloo", "batata"],
+    });
+    const created = await post(owner.headers, "/products", body);
+    expect(created.status).toBe(201);
+    expect(created.body.data).toMatchObject({
+      bfsaNo: "BFSA-2026-0042",
+      bfsaValidUntil: "2027-12-31",
+      restrictedClass: null,
+      searchAliases: ["alu", "Aloo", "batata"],
+    });
+    const twice = await post(owner.headers, "/products", {
+      ...productBody(refs),
+      searchAliases: ["chal", "CHAL"],
+    });
+    expect(twice.status).toBe(400);
+    expect(twice.body.error.details[0].path).toBe("searchAliases");
+
+    const patched = await request(app)
+      .patch(`/api/v1/products/${body.id}`)
+      .set(owner.headers)
+      .send({ restrictedClass: "banned_packaging", searchAliases: ["alu"] });
+    expect(patched.status).toBe(200);
+    expect(patched.body.data).toMatchObject({
+      restrictedClass: "banned_packaging",
+      searchAliases: ["alu"],
+      bfsaNo: "BFSA-2026-0042",
+    });
+    const listed = await request(app).get("/api/v1/products?q=Potato").set(owner.headers);
+    expect(listed.body.data[0]).toMatchObject({ restrictedClass: "banned_packaging" });
+    const [row] = await db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entityId, body.id), eq(auditLog.action, "product.updated")));
+    expect(row?.before).toMatchObject({
+      restrictedClass: null,
+      searchAliases: ["alu", "Aloo", "batata"],
+    });
+    expect(row?.after).toMatchObject({
+      restrictedClass: "banned_packaging",
+      searchAliases: ["alu"],
+    });
+    const unknown = await request(app)
+      .patch(`/api/v1/products/${body.id}`)
+      .set(owner.headers)
+      .send({ restrictedClass: "alcohol" });
+    expect(unknown.status).toBe(400);
+  });
+});

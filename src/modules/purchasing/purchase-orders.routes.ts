@@ -1,4 +1,5 @@
 import {
+  approvePurchaseOrderBodySchema,
   createPurchaseOrderBodySchema,
   documentReasonBodySchema,
   idParamSchema,
@@ -100,15 +101,16 @@ purchaseOrdersRouter.delete(
   },
 );
 
+const approveSchemas = { params: idParamSchema, body: approvePurchaseOrderBodySchema };
 purchaseOrdersRouter.post(
   "/:id/approve",
   requireAuth(),
   requirePermission("po.approve"),
   optionalBranch(),
-  validate(idSchemas),
+  validate(approveSchemas),
   async (req, res) => {
-    const { params } = input(req, idSchemas);
-    res.json({ data: await ordersService.approve(authedCtx(req), params.id) });
+    const { params, body } = input(req, approveSchemas);
+    res.json({ data: await ordersService.approve(authedCtx(req), params.id, body) });
   },
 );
 

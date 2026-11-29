@@ -3,12 +3,20 @@
  * input leaves at its average cost and its whole value moves to the outputs, so normal wastage is
  * part of their cost; the wastage quantity is recorded (D-043). Posted at once, never edited.
  */
-import { BUSINESS_RULES, repackSplit, type RepackDto } from "@supershop/shared";
+import {
+  BUSINESS_RULES,
+  MILLI,
+  repackSplit,
+  type RepackDto,
+  type RepackLabelDto,
+} from "@supershop/shared";
 import { db } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { findBranch } from "../org/branches.repository";
+import { get as getBusiness } from "../org/business.service";
 import { issueNumber } from "../org/number-series.service";
 import {
   assertWholeQty,
@@ -95,6 +103,7 @@ async function toDtos(context: AuthedContext, rows: readonly RepackRow[]): Promi
           qtyMilli: item.qtyMilli,
           contentMilli: item.contentMilli ?? 0,
           batch: toBatchRef(batches, item.batchId),
+          mrpPaisa: item.batchId ? (batches.get(item.batchId)?.mrpPaisa ?? null) : null,
           ...(withCost ? { unitCostPaisa: item.unitCostPaisa, valuePaisa: item.valuePaisa } : {}),
         })),
       wastageMilli: row.wastageMilli,
@@ -137,6 +146,7 @@ interface RepackOutput {
   readonly contentMilli: number;
   readonly batchNo: string | null;
   readonly expiryDate: string | null;
+  readonly mrpPaisa: number | null;
 }
 
 /** What the outputs use of the input, before any stock moves. */
@@ -199,6 +209,18 @@ export async function create(
         },
       ]);
     }
+    // A pack never carries an MRP below the price it is sold at (docs/07 §3.2).
+    if (output.mrpPaisa !== null && variant.pricePaisa > output.mrpPaisa) {
+      throw ruleError(
+        BUSINESS_RULES.PRICE_ABOVE_MRP,
+        `${variant.sku} sells for more than this MRP; lower the price first`,
+        {
+          field: `outputs.${index}.mrpPaisa`,
+          pricePaisa: variant.pricePaisa,
+          mrpPaisa: output.mrpPaisa,
+        },
+      );
+    }
   }
   // Refuse an impossible split before any stock is touched (the value does not matter here).
   splitOrRefuse(body.input.qtyMilli, 0, body.outputs);
@@ -251,16 +273,18 @@ export async function create(
             batchNo: output.batchNo,
             expiryDate: output.expiryDate,
             manufactureDate: null,
-            mrpPaisa: null,
+            mrpPaisa: output.mrpPaisa,
           }
         : variant.trackExpiry && inherited
           ? {
               batchNo: inherited.batchNo,
               expiryDate: inherited.expiryDate,
               manufactureDate: inherited.manufactureDate,
-              mrpPaisa: null,
+              mrpPaisa: output.mrpPaisa,
             }
-          : null;
+          : output.mrpPaisa !== null
+            ? { batchNo: null, expiryDate: null, manufactureDate: null, mrpPaisa: output.mrpPaisa }
+            : null;
       const valuePaisa = split.values[index] ?? 0;
       const received = await ledger.receive(tx, context, {
         branchId,
@@ -316,4 +340,111 @@ export async function create(
     });
   });
   return { repack: await reload(context, body.id), created: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Labels (CAT-25)
+
+function addDays(date: string, days: number): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
+
+/**
+ * The labels of a repack's packs with the content the law requires: the product's registration
+ * (BFSA) and its validity, net quantity, MRP (the batch's, else the SKU's), pack date, expiry date
+ * (the batch's, else pack date + shelf life) and the packer (business and branch address).
+ * Refused while anything is missing or the registration has expired on the pack date.
+ */
+export async function labels(context: AuthedContext, id: string): Promise<RepackLabelDto[]> {
+  const row = await repacksRepository.findRepack(db, id);
+  if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Repack");
+  const items = (await repacksRepository.itemsOf(db, [row.id])).filter(
+    (item) => item.direction === "in",
+  );
+  const input = (await repacksRepository.itemsOf(db, [row.id])).find(
+    (item) => item.direction === "out",
+  );
+  const [facts, batches, inputFacts, business, branch] = await Promise.all([
+    repacksRepository.labelFacts(
+      db,
+      items.map((item) => item.variantId),
+    ),
+    batchInfos(
+      db,
+      items.map((item) => item.batchId),
+    ),
+    input ? repacksRepository.labelFacts(db, [input.variantId]) : new Map(),
+    getBusiness(),
+    findBranch(db, row.branchId),
+  ]);
+  const inputUnit = input ? inputFacts.get(input.variantId)?.unitCode : undefined;
+  const packerName = business.legalName ?? business.name;
+  const packerAddress = branch?.address ?? business.address;
+  const missing: { lineNo: number; sku: string; missing: string[] }[] = [];
+  const expired: { lineNo: number; sku: string; registrationValidUntil: string }[] = [];
+  const result: RepackLabelDto[] = [];
+  for (const item of items) {
+    const fact = facts.get(item.variantId);
+    if (!fact) throw notFound("Product");
+    const batch = item.batchId ? batches.get(item.batchId) : undefined;
+    const mrpPaisa = batch?.mrpPaisa ?? fact.mrpPaisa;
+    const expiryDate =
+      batch?.expiryDate ??
+      (fact.shelfLifeDays !== null ? addDays(row.businessDate, fact.shelfLifeDays) : null);
+    const piece = fact.saleType === "piece";
+    const net = piece
+      ? { qtyMilli: item.contentMilli ?? 0, unitCode: inputUnit ?? "" }
+      : { qtyMilli: item.qtyMilli, unitCode: fact.unitCode };
+    const gaps = [
+      ...(fact.bfsaNo === null ? ["registrationNo"] : []),
+      ...(mrpPaisa === null ? ["mrpPaisa"] : []),
+      ...(expiryDate === null ? ["expiryDate"] : []),
+      ...(net.qtyMilli <= 0 || net.unitCode === "" ? ["netQuantity"] : []),
+      ...(packerAddress === null ? ["packerAddress"] : []),
+    ];
+    if (gaps.length > 0) missing.push({ lineNo: item.lineNo, sku: fact.sku, missing: gaps });
+    if (fact.bfsaValidUntil !== null && fact.bfsaValidUntil < row.businessDate) {
+      expired.push({
+        lineNo: item.lineNo,
+        sku: fact.sku,
+        registrationValidUntil: fact.bfsaValidUntil,
+      });
+    }
+    if (gaps.length > 0 || mrpPaisa === null || expiryDate === null || fact.bfsaNo === null) {
+      continue;
+    }
+    result.push({
+      lineNo: item.lineNo,
+      sku: fact.sku,
+      productName: fact.productName,
+      variantName: fact.variantName,
+      barcode: fact.barcode,
+      netQuantity: net,
+      mrpPaisa,
+      packDate: row.businessDate,
+      expiryDate,
+      batchNo: batch?.batchNo ?? null,
+      registrationNo: fact.bfsaNo,
+      registrationValidUntil: fact.bfsaValidUntil,
+      packer: { name: packerName, address: packerAddress ?? "" },
+      copies: piece ? Math.trunc(item.qtyMilli / MILLI) : 1,
+    });
+  }
+  if (expired.length > 0) {
+    throw ruleError(
+      BUSINESS_RULES.REGISTRATION_EXPIRED,
+      "The registration of a product on this repack has expired; renew it before printing labels",
+      { lines: expired },
+    );
+  }
+  if (missing.length > 0) {
+    throw ruleError(
+      BUSINESS_RULES.LABEL_INCOMPLETE,
+      "These labels would lack content the law requires; complete the products first",
+      { lines: missing },
+    );
+  }
+  return result;
 }

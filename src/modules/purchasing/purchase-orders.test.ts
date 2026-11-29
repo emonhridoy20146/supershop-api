@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { formatBDT, paisa } from "@supershop/shared";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
-import { auditLog, products, purchaseOrders, suppliers } from "../../db/schema";
+import { auditLog, products, purchaseOrders, suppliers, variantPacks } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildBranch } from "../../test/builders";
+import { buildBranch, buildUnit } from "../../test/builders";
 import { insertTestVariant } from "../inventory/test-helpers";
 import {
   actor,
@@ -574,5 +574,85 @@ describe("purchase order share link (PUR-03)", () => {
       else expect(response.status).toBe(404);
     }
     expect(limited).toBeGreaterThan(0);
+  });
+});
+
+describe("supplier order terms (PUR-10)", () => {
+  it("flags lines below the minimum order or not in whole packs, and needs them confirmed", async () => {
+    const { owner, approver, supplier } = await scene();
+    const soap = await insertTestVariant(db, { name: "Soap" });
+    const salt = await insertTestVariant(db, { name: "Salt" });
+    const free = await insertTestVariant(db, { name: "Free terms" });
+    const carton = await buildUnit(db);
+    const packId = newId();
+    await db
+      .insert(variantPacks)
+      .values({ id: packId, variantId: soap.variantId, unitId: carton.id, factorMilli: 12_000 });
+    const terms = (variantId: string, body: object) =>
+      request(app)
+        .put(`/api/v1/suppliers/${supplier.id}/products/${variantId}`)
+        .set(owner.headers)
+        .send({ supplierSku: null, leadTimeDays: null, isPreferred: false, ...body });
+    expect((await terms(soap.variantId, { packId, minOrderMilli: 30_000 })).status).toBe(201);
+    expect((await terms(salt.variantId, { packId: null, minOrderMilli: 5000 })).status).toBe(201);
+
+    const order = {
+      id: newId(),
+      supplierId: supplier.id,
+      lines: [
+        { variantId: soap.variantId, qtyMilli: 40_000, costPaisa: 3000 },
+        { variantId: salt.variantId, qtyMilli: 2000, costPaisa: 4000 },
+        { variantId: free.variantId, qtyMilli: 7000, costPaisa: 100 },
+      ],
+    };
+    const created = await api.createOrder(owner.headers, order);
+    expect(created.body.data.warnings).toEqual([
+      expect.objectContaining({
+        lineNo: 1,
+        kind: "not_whole_packs",
+        qtyMilli: 40_000,
+        suggestedQtyMilli: 48_000,
+        packMilli: 12_000,
+      }),
+      expect.objectContaining({
+        lineNo: 2,
+        kind: "below_min_order",
+        qtyMilli: 2000,
+        suggestedQtyMilli: 5000,
+        minOrderMilli: 5000,
+      }),
+    ]);
+    const refused = await api.approveOrder(approver.headers, order.id);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.details.rule).toBe("PO_WARNINGS_UNACKNOWLEDGED");
+
+    // Taking the suggestions clears the warnings; confirming them approves as entered.
+    const fixed = await request(app)
+      .patch(`${URL}/${order.id}`)
+      .set(owner.headers)
+      .send({
+        lines: [
+          { variantId: soap.variantId, qtyMilli: 48_000, costPaisa: 3000 },
+          { variantId: salt.variantId, qtyMilli: 2000, costPaisa: 4000 },
+        ],
+      });
+    expect(fixed.body.data.warnings.map((warning: { kind: string }) => warning.kind)).toEqual([
+      "below_min_order",
+    ]);
+    const approved = await request(app)
+      .post(`${URL}/${order.id}/approve`)
+      .set(approver.headers)
+      .send({ acknowledgeWarnings: true });
+    expect(approved.status).toBe(200);
+    expect(approved.body.data).toMatchObject({ status: "approved", warnings: [] });
+    const [row] = await db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entityId, order.id))
+      .orderBy(desc(auditLog.seq))
+      .limit(1);
+    expect(row?.after).toMatchObject({
+      acknowledgedWarnings: [{ lineNo: 2, kind: "below_min_order" }],
+    });
   });
 });

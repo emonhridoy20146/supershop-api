@@ -174,7 +174,7 @@ async function buildItems(
   await checkLineVariants(
     database,
     lines.map((line) => ({ variantId: line.variantId, quantities: [line.qtyMilli] })),
-    { purchasable: false },
+    { purchasable: false, inbound: false },
   );
   await requireReceipt(database, scope);
   const headerLines = scope.goodsReceiptId

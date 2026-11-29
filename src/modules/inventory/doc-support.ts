@@ -117,6 +117,7 @@ export interface StockVariantInfo {
   readonly saleType: "piece" | "weight" | "volume";
   readonly trackExpiry: boolean;
   readonly categoryId: string;
+  readonly pricePaisa: number;
 }
 
 /** What documents need to know about a SKU before they reach the stock ledger. */
@@ -133,6 +134,7 @@ export async function stockVariants(
       saleType: products.saleType,
       trackExpiry: products.trackExpiry,
       categoryId: products.categoryId,
+      pricePaisa: variants.pricePaisa,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))

@@ -7,10 +7,12 @@ import {
   files,
   goodsReceiptItems,
   goodsReceipts,
+  products,
   stockBatches,
   stockMovements,
   supplierLedger,
   supplierProducts,
+  suppliers,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { buildBranch, buildSupplier } from "../../test/builders";
@@ -292,7 +294,9 @@ describe("goods receipt posting (PUR-05, PUR-06, D-043)", () => {
   });
 
   it("keeps reclaimed input VAT out of stock cost when purchasing.inputVatRecoverable is on", async () => {
-    const { owner, branch, supplier, a, b, body } = await bill();
+    const { owner, branch, supplier, a, b, body: plain } = await bill();
+    // Input VAT is reclaimed only with the supplier's Mushak-6.3 and BIN (PUR-11).
+    const body = { ...plain, mushakNo: "6.3-0042", mushakBin: "000123456" };
     await setInputVatRecoverable(owner.headers, true);
     try {
       const draft = await api.createReceipt(owner.headers, body);
@@ -797,5 +801,152 @@ describe("goods receipt matching (PUR-08)", () => {
         { lineNo: 3, kind: "not_on_order" },
       ]),
     });
+  });
+});
+
+describe("banned packaging (CAT-20, CAT-22)", () => {
+  it("is never ordered or received, even against an older order, but can go back", async () => {
+    const { owner, approver, supplier, branch } = await scene();
+    const bags = await insertTestVariant(db, { pricePaisa: 500 });
+    const order = {
+      id: newId(),
+      supplierId: supplier.id,
+      lines: [{ variantId: bags.variantId, qtyMilli: 10_000, costPaisa: 300 }],
+    };
+    expect((await api.createOrder(owner.headers, order)).status).toBe(201);
+    expect((await api.approveOrder(approver.headers, order.id)).status).toBe(200);
+    const draft = {
+      id: newId(),
+      supplierId: supplier.id,
+      purchaseOrderId: order.id,
+      lines: [{ variantId: bags.variantId, qtyMilli: 5000, costPaisa: 300 }],
+    };
+    expect((await api.createReceipt(owner.headers, draft)).status).toBe(201);
+    await openingStock(owner.headers, [
+      { variantId: bags.variantId, qtyMilli: 4000, unitCostPaisa: 300 },
+    ]);
+
+    await db
+      .update(products)
+      .set({ restrictedClass: "banned_packaging" })
+      .where(eq(products.id, bags.productId));
+    const blockedOrder = await api.createOrder(owner.headers, { ...order, id: newId() });
+    expect(blockedOrder.status).toBe(422);
+    expect(blockedOrder.body.error.details).toMatchObject({
+      rule: "PRODUCT_RESTRICTED",
+      restrictedClass: "banned_packaging",
+      line: 1,
+    });
+    const blockedReceipt = await api.createReceipt(owner.headers, { ...draft, id: newId() });
+    expect(blockedReceipt.body.error.details.rule).toBe("PRODUCT_RESTRICTED");
+    // The draft made before the product was flagged cannot be posted either.
+    const blockedPost = await api.postReceipt(owner.headers, draft.id, true);
+    expect(blockedPost.body.error.details.rule).toBe("PRODUCT_RESTRICTED");
+    expect(await movementsOf(draft.id)).toEqual([]);
+
+    // Stock already on the shelf goes back to the supplier.
+    const back = {
+      id: newId(),
+      supplierId: supplier.id,
+      reason: "other",
+      lines: [{ variantId: bags.variantId, qtyMilli: 4000 }],
+    };
+    expect((await api.createReturn(owner.headers, back)).status).toBe(201);
+    expect((await api.postReturn(owner.headers, back.id)).status).toBe(200);
+    expect((await costOf(bags.variantId, branch.id))?.onHandMilli).toBe(0);
+  });
+});
+
+describe("the supplier's VAT invoice (PUR-11)", () => {
+  it("records the Mushak-6.3, checks its VAT and BIN, and reclaims VAT only with both", async () => {
+    const { owner, supplier } = await scene();
+    await db.update(suppliers).set({ bin: "000777888" }).where(eq(suppliers.id, supplier.id));
+    const item = await insertTestVariant(db, { pricePaisa: 15_000 });
+    const response = await request(app)
+      .put("/api/v1/settings/purchasing.inputVatRecoverable")
+      .set(owner.headers)
+      .send({ value: true });
+    expect(response.status).toBe(200);
+    try {
+      const line = {
+        variantId: item.variantId,
+        qtyMilli: 10_000,
+        lineTotalPaisa: 115_000,
+        vatPaisa: 15_000,
+      };
+      // No Mushak-6.3: the VAT stays in the cost, and the draft says so.
+      const without = { id: newId(), supplierId: supplier.id, lines: [line] };
+      const draft = await api.createReceipt(owner.headers, without);
+      expect(draft.body.data).toMatchObject({
+        mushakNo: null,
+        supplierBin: "000777888",
+        supplierBinStatus: "valid",
+        vatClaimable: false,
+      });
+      expect(draft.body.data.warnings.map((warning: { kind: string }) => warning.kind)).toContain(
+        "vat_not_claimable",
+      );
+      const posted = await api.postReceipt(owner.headers, without.id, true);
+      expect(posted.body.data.lines[0].netValuePaisa).toBe(115_000);
+
+      // A Mushak-6.3 whose VAT and BIN disagree with the bill and the supplier record.
+      const wrong = {
+        id: newId(),
+        supplierId: supplier.id,
+        mushakNo: "6.3-1",
+        mushakDate: "2026-11-28",
+        mushakVatPaisa: 14_000,
+        mushakBin: "000999999",
+        lines: [line],
+      };
+      const flagged = await api.createReceipt(owner.headers, wrong);
+      expect(flagged.body.data).toMatchObject({
+        mushakVatPaisa: 14_000,
+        supplierBinStatus: "mismatch",
+        vatClaimable: false,
+      });
+      expect(
+        flagged.body.data.warnings.filter((warning: { kind: string }) =>
+          ["mushak_vat_mismatch", "bin_mismatch", "vat_not_claimable"].includes(warning.kind),
+        ),
+      ).toMatchObject([
+        { kind: "mushak_vat_mismatch", mushakVatPaisa: 14_000, linesVatPaisa: 15_000 },
+        { kind: "bin_mismatch" },
+        { kind: "vat_not_claimable" },
+      ]);
+      const blocked = await api.postReceipt(owner.headers, wrong.id);
+      expect(blocked.body.error.details.rule).toBe("COST_WARNINGS_UNACKNOWLEDGED");
+
+      // Corrected: the VAT is reclaimed and kept out of the cost; the BIN is fixed on posting.
+      const fixed = await request(app)
+        .patch(`${URL}/${wrong.id}`)
+        .set(owner.headers)
+        .send({ mushakVatPaisa: 15_000, mushakBin: null });
+      expect(fixed.body.data).toMatchObject({ supplierBinStatus: "valid", vatClaimable: true });
+      const claimed = await api.postReceipt(owner.headers, wrong.id, true);
+      expect(claimed.body.data).toMatchObject({
+        status: "posted",
+        mushakNo: "6.3-1",
+        mushakDate: "2026-11-28",
+        supplierBin: "000777888",
+        supplierBinStatus: "valid",
+        vatClaimable: true,
+      });
+      expect(claimed.body.data.lines[0].netValuePaisa).toBe(100_000);
+      // What was booked does not move when the supplier record changes later.
+      await db.update(suppliers).set({ bin: null }).where(eq(suppliers.id, supplier.id));
+      const later = await api.getReceipt(owner.headers, wrong.id);
+      expect(later.body.data).toMatchObject({ supplierBin: "000777888", vatClaimable: true });
+      // Without cost.view the VAT amount is hidden like the other amounts.
+      const receiver = await staff(claimed.body.data.branch.id, PURCHASING_PERMISSIONS);
+      const seen = await api.getReceipt(receiver.headers, wrong.id);
+      expect(seen.body.data).not.toHaveProperty("mushakVatPaisa");
+      expect(seen.body.data.mushakNo).toBe("6.3-1");
+    } finally {
+      await request(app)
+        .put("/api/v1/settings/purchasing.inputVatRecoverable")
+        .set(owner.headers)
+        .send({ value: false });
+    }
   });
 });

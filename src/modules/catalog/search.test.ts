@@ -8,9 +8,11 @@ import { barcodes, variantBranch, variantCosts } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import {
   buildBranch,
+  buildCategory,
   buildProduct,
   buildRole,
   buildSession,
+  buildUnit,
   buildUser,
   buildVariant,
 } from "../../test/builders";
@@ -185,6 +187,37 @@ describe("GET /catalog/search (CAT-14)", () => {
     // LIKE wildcards are plain text.
     const wildcard = await search(pos.headers, "%");
     expect(wildcard.body.data).toEqual([]);
+  });
+
+  it("finds a product by one of its search words, misspelt or not (CAT-26)", async () => {
+    const owner = await actor({ roles: ["owner"] });
+    const refs = {
+      category: await buildCategory(db),
+      unit: await buildUnit(db),
+    };
+    const created = await request(app)
+      .post("/api/v1/products")
+      .set(owner.headers)
+      .send({
+        id: newId(),
+        name: "Potato Diamond",
+        categoryId: refs.category.id,
+        baseUnitId: refs.unit.id,
+        saleType: "piece",
+        vatRateBp: 0,
+        searchAliases: ["alu", "gol alu"],
+        variants: [{ id: newId(), name: "Loose", pricePaisa: 4000 }],
+      });
+    expect(created.status).toBe(201);
+    for (const q of ["alu", "gol alu", "aloo diamond"]) {
+      const found = await request(app)
+        .get(`/api/v1/catalog/search?q=${encodeURIComponent(q)}`)
+        .set(owner.headers);
+      expect(found.status).toBe(200);
+      expect(found.body.data.map((hit: { productName: string }) => hit.productName)).toContain(
+        "Potato Diamond",
+      );
+    }
   });
 
   it("prices in the acting branch and shows stock only with stock.view", async () => {

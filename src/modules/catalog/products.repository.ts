@@ -1,6 +1,14 @@
 import { and, asc, desc, eq, exists, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { barcodes, files, productImages, products, stockLevels, variants } from "../../db/schema";
+import {
+  barcodes,
+  files,
+  productAliases,
+  productImages,
+  products,
+  stockLevels,
+  variants,
+} from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
 
 export type ProductRow = typeof products.$inferSelect;
@@ -275,4 +283,43 @@ export async function deleteImage(tx: Tx, id: string): Promise<void> {
 
 export async function setImageOrder(tx: Tx, id: string, sortOrder: number): Promise<void> {
   await tx.update(productImages).set({ sortOrder }).where(eq(productImages.id, id));
+}
+
+/** Search aliases of products (CAT-26), in the order they were given. */
+export async function aliasesOf(
+  database: DbOrTx,
+  productIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  if (productIds.length === 0) return new Map();
+  const rows = await database
+    .select({ productId: productAliases.productId, alias: productAliases.alias })
+    .from(productAliases)
+    .where(inArray(productAliases.productId, [...new Set(productIds)]))
+    .orderBy(asc(productAliases.productId), asc(productAliases.createdAt), asc(productAliases.id));
+  const byProduct = new Map<string, string[]>();
+  for (const row of rows) {
+    const list = byProduct.get(row.productId) ?? [];
+    list.push(row.alias);
+    byProduct.set(row.productId, list);
+  }
+  return byProduct;
+}
+
+export async function replaceAliases(
+  tx: Tx,
+  productId: string,
+  aliases: readonly { readonly id: string; readonly alias: string }[],
+  at: Date,
+): Promise<void> {
+  await tx.delete(productAliases).where(eq(productAliases.productId, productId));
+  if (aliases.length === 0) return;
+  // One row after another in a fixed order: createdAt keeps the given order.
+  await tx.insert(productAliases).values(
+    aliases.map((entry, index) => ({
+      id: entry.id,
+      productId,
+      alias: entry.alias,
+      createdAt: new Date(at.getTime() + index),
+    })),
+  );
 }

@@ -8,6 +8,10 @@ import {
   BUSINESS_RULES,
   businessDateOf,
   CONFLICT_REASONS,
+  formatQty,
+  milliQty,
+  roundOrderQty,
+  type PurchaseOrderWarningDto,
   type PurchaseOrderDto,
   type PurchaseOrderLineDto,
   type PurchaseOrderListItemDto,
@@ -29,6 +33,7 @@ import {
 import { issueNumber } from "../org/number-series.service";
 import { findBranch } from "../org/branches.repository";
 import { findBusiness } from "../org/business.repository";
+import { orderTermsOf } from "../suppliers/supplier-products.service";
 import { findSupplier } from "../suppliers/suppliers.repository";
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
 import {
@@ -126,6 +131,51 @@ function snapshot(row: PurchaseOrderRow, lineCount: number) {
   };
 }
 
+/**
+ * Lines that break the supplier's terms (PUR-10): below the minimum order, or not in whole packs
+ * of the supplier's pack. Each carries the quantity the supplier would accept.
+ */
+async function orderWarnings(
+  database: DbOrTx,
+  supplierId: string,
+  items: readonly Pick<PurchaseOrderItemRow, "lineNo" | "variantId" | "qtyMilli">[],
+): Promise<PurchaseOrderWarningDto[]> {
+  const terms = await orderTermsOf(
+    database,
+    supplierId,
+    items.map((item) => item.variantId),
+  );
+  const warnings: PurchaseOrderWarningDto[] = [];
+  for (const item of items) {
+    const term = terms.get(item.variantId);
+    if (!term) continue;
+    const suggestedQtyMilli = roundOrderQty(item.qtyMilli, term);
+    if (suggestedQtyMilli === item.qtyMilli) continue;
+    const base = {
+      lineNo: item.lineNo,
+      variantId: item.variantId,
+      qtyMilli: item.qtyMilli,
+      suggestedQtyMilli,
+      minOrderMilli: term.minOrderMilli,
+      packMilli: term.packMilli,
+    };
+    if (term.minOrderMilli !== null && item.qtyMilli < term.minOrderMilli) {
+      warnings.push({
+        ...base,
+        kind: "below_min_order",
+        message: `Line ${item.lineNo} is below the supplier's minimum order of ${formatQty(milliQty(term.minOrderMilli))}`,
+      });
+    } else {
+      warnings.push({
+        ...base,
+        kind: "not_whole_packs",
+        message: `Line ${item.lineNo} is not in whole ${term.packUnitCode ?? "pack"}s of ${formatQty(milliQty(term.packMilli ?? 0))}`,
+      });
+    }
+  }
+  return warnings;
+}
+
 async function loadVisible(context: AuthedContext, id: string): Promise<PurchaseOrderRow> {
   const row = await ordersRepository.findOrder(db, id);
   if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Purchase order");
@@ -141,7 +191,7 @@ async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<
 
 async function toDto(context: AuthedContext, row: PurchaseOrderRow): Promise<PurchaseOrderDto> {
   const items = await ordersRepository.orderItems(db, row.id);
-  const [branch, suppliers, variants, packs, receipts, userRef] = await Promise.all([
+  const [branch, suppliers, variants, packs, receipts, userRef, warnings] = await Promise.all([
     branchRef(db, row.branchId),
     supplierRefs(db, [row.supplierId]),
     lineVariants(
@@ -154,6 +204,7 @@ async function toDto(context: AuthedContext, row: PurchaseOrderRow): Promise<Pur
     ),
     ordersRepository.receiptsOfOrder(db, row.id),
     userRefs(db, [row.createdBy, row.approvedBy, row.cancelledBy, row.closedBy]),
+    row.status === "draft" ? orderWarnings(db, row.supplierId, items) : [],
   ]);
   const withCost = canSeeCost(context);
   const lines = items.map((item): PurchaseOrderLineDto => {
@@ -194,6 +245,7 @@ async function toDto(context: AuthedContext, row: PurchaseOrderRow): Promise<Pur
     closedAt: row.closedAt?.toISOString() ?? null,
     closeReason: row.closeReason,
     shareExpiresAt: row.shareExpiresAt?.toISOString() ?? null,
+    warnings,
   };
 }
 
@@ -363,7 +415,11 @@ export async function remove(context: AuthedContext, id: string): Promise<void> 
  * Approves a draft: never by its creator, the owner included (docs/06-security.md §12a). The
  * number is issued here and the order date becomes the approval's business date.
  */
-export async function approve(context: AuthedContext, id: string): Promise<PurchaseOrderDto> {
+export async function approve(
+  context: AuthedContext,
+  id: string,
+  options: { readonly acknowledgeWarnings: boolean } = { acknowledgeWarnings: false },
+): Promise<PurchaseOrderDto> {
   const row = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     if (current.status !== "draft") {
@@ -382,6 +438,14 @@ export async function approve(context: AuthedContext, id: string): Promise<Purch
       items.map((item) => ({ variantId: item.variantId, quantities: [item.qtyMilli] })),
       { purchasable: true },
     );
+    const warnings = await orderWarnings(tx, current.supplierId, items);
+    if (warnings.length > 0 && !options.acknowledgeWarnings) {
+      throw ruleError(
+        BUSINESS_RULES.PO_WARNINGS_UNACKNOWLEDGED,
+        "Some lines break the supplier's minimum order or pack size; confirm them to approve",
+        { warnings },
+      );
+    }
     const now = new Date();
     const orderDate = businessDateOf(now);
     const number = await issueNumber(tx, {
@@ -403,7 +467,13 @@ export async function approve(context: AuthedContext, id: string): Promise<Purch
       entityId: id,
       branchId: current.branchId,
       before: snapshot(current, items.length),
-      after: snapshot(updated, items.length),
+      after: {
+        ...snapshot(updated, items.length),
+        acknowledgedWarnings: warnings.map((warning) => ({
+          lineNo: warning.lineNo,
+          kind: warning.kind,
+        })),
+      },
     });
     return updated;
   });

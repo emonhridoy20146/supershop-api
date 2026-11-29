@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   products,
@@ -233,4 +233,29 @@ export async function upsertLastCost(
       set: { lastCostPaisa: row.costPaisa, lastCostAt: row.at, isActive: true },
       setWhere: sql`${supplierProducts.lastCostAt} is null or ${supplierProducts.lastCostAt} <= ${row.at}`,
     });
+}
+
+/** A supplier's active order terms for some SKUs (PUR-10): minimum order and pack size. */
+export function orderTerms(database: DbOrTx, supplierId: string, variantIds: readonly string[]) {
+  if (variantIds.length === 0) return Promise.resolve([]);
+  return database
+    .select({
+      variantId: supplierProducts.variantId,
+      minOrderMilli: supplierProducts.minOrderMilli,
+      packMilli: variantPacks.factorMilli,
+      packUnitCode: units.code,
+    })
+    .from(supplierProducts)
+    .leftJoin(
+      variantPacks,
+      and(eq(variantPacks.id, supplierProducts.packId), eq(variantPacks.isActive, true)),
+    )
+    .leftJoin(units, eq(units.id, variantPacks.unitId))
+    .where(
+      and(
+        eq(supplierProducts.supplierId, supplierId),
+        eq(supplierProducts.isActive, true),
+        inArray(supplierProducts.variantId, [...new Set(variantIds)]),
+      ),
+    );
 }

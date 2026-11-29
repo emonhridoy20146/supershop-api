@@ -3,9 +3,11 @@ import {
   PURCHASE_ORDER_STATUSES,
   PURCHASE_RETURN_REASONS,
   PURCHASE_RETURN_STATUSES,
+  SUPPLIER_BIN_STATUSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   index,
@@ -38,6 +40,7 @@ export const purchaseOrderStatus = pgEnum("purchase_order_status", PURCHASE_ORDE
 export const goodsReceiptStatus = pgEnum("goods_receipt_status", GOODS_RECEIPT_STATUSES);
 export const purchaseReturnStatus = pgEnum("purchase_return_status", PURCHASE_RETURN_STATUSES);
 export const purchaseReturnReason = pgEnum("purchase_return_reason", PURCHASE_RETURN_REASONS);
+export const supplierBinStatus = pgEnum("supplier_bin_status", SUPPLIER_BIN_STATUSES);
 
 /** Purchase orders (PUR-03). Numbered at approval (D-042); drafts can be deleted. */
 export const purchaseOrders = pgTable(
@@ -139,6 +142,14 @@ export const goodsReceipts = pgTable(
     status: goodsReceiptStatus().notNull().default("draft"),
     supplierInvoiceNo: text(),
     supplierInvoiceDate: date({ mode: "string" }),
+    // The supplier's VAT invoice (PUR-11); BIN status and VAT claim are fixed when posted.
+    mushakNo: text(),
+    mushakDate: date({ mode: "string" }),
+    mushakVatPaisa: paisaColumn(),
+    mushakBin: text(),
+    supplierBin: text(),
+    supplierBinStatus: supplierBinStatus(),
+    vatClaimable: boolean(),
     businessDate: date({ mode: "string" }).notNull(),
     locationId: uuid()
       .notNull()
@@ -174,6 +185,11 @@ export const goodsReceipts = pgTable(
     check(
       "goods_receipts_total_ck",
       sql`${t.totalPaisa} = ${t.subtotalPaisa} - ${t.discountPaisa} + ${t.chargesPaisa}`,
+    ),
+    check("goods_receipts_mushak_vat_ck", sql`${t.mushakVatPaisa} >= 0`),
+    check(
+      "goods_receipts_posted_vat_ck",
+      sql`(${t.status} = 'posted') = (${t.vatClaimable} is not null and ${t.supplierBinStatus} is not null)`,
     ),
     check(
       "goods_receipts_posted_ck",

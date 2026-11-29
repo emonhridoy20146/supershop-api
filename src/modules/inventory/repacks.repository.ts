@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { repackItems, repacks } from "../../db/schema";
+import { barcodes, products, repackItems, repacks, units, variants } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
 
 export type RepackRow = typeof repacks.$inferSelect;
@@ -70,4 +70,52 @@ export async function listRepacks(
     database.$count(repacks, where),
   ]);
   return { rows, total };
+}
+
+export interface LabelFacts {
+  readonly sku: string;
+  readonly productName: string;
+  readonly variantName: string;
+  readonly saleType: "piece" | "weight" | "volume";
+  readonly unitCode: string;
+  readonly mrpPaisa: number | null;
+  readonly shelfLifeDays: number | null;
+  readonly bfsaNo: string | null;
+  readonly bfsaValidUntil: string | null;
+  readonly barcode: string | null;
+}
+
+/** What a pack label needs of each SKU (CAT-25), with its primary unit barcode. */
+export async function labelFacts(
+  database: DbOrTx,
+  variantIds: readonly string[],
+): Promise<Map<string, LabelFacts>> {
+  if (variantIds.length === 0) return new Map();
+  const rows = await database
+    .select({
+      id: variants.id,
+      sku: variants.sku,
+      productName: products.name,
+      variantName: variants.name,
+      saleType: products.saleType,
+      unitCode: units.code,
+      mrpPaisa: variants.mrpPaisa,
+      shelfLifeDays: products.shelfLifeDays,
+      bfsaNo: products.bfsaNo,
+      bfsaValidUntil: products.bfsaValidUntil,
+      barcode: barcodes.code,
+    })
+    .from(variants)
+    .innerJoin(products, eq(products.id, variants.productId))
+    .innerJoin(units, eq(units.id, products.baseUnitId))
+    .leftJoin(
+      barcodes,
+      and(
+        eq(barcodes.variantId, variants.id),
+        eq(barcodes.isPrimary, true),
+        eq(barcodes.isActive, true),
+      ),
+    )
+    .where(inArray(variants.id, [...new Set(variantIds)]));
+  return new Map(rows.map(({ id, ...facts }) => [id, facts]));
 }

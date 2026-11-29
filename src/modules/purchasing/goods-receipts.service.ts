@@ -26,6 +26,7 @@ import {
   type GoodsReceiptWarningKind,
   type LineVariantDto,
   type Paisa,
+  type SupplierBinStatus,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
@@ -49,6 +50,7 @@ import { issueNumber } from "../org/number-series.service";
 import { getSetting } from "../org/settings.service";
 import * as supplierLedger from "../suppliers/supplier-ledger.service";
 import { recordLastCost } from "../suppliers/supplier-products.service";
+import { findSupplier } from "../suppliers/suppliers.repository";
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
 import {
   assertDraft,
@@ -161,6 +163,44 @@ function billTotals(
 }
 
 // ---------------------------------------------------------------------------------------------
+// The supplier's VAT invoice (PUR-11)
+
+interface VatContext {
+  /** The setting `purchasing.inputVatRecoverable`. */
+  readonly recoverable: boolean;
+  readonly supplierBin: string | null;
+  readonly binStatus: SupplierBinStatus;
+  /** Input VAT is reclaimed (kept out of cost) only with a Mushak-6.3 and a valid BIN. */
+  readonly claimable: boolean;
+}
+
+async function vatContextOf(
+  database: DbOrTx,
+  receipt: Pick<GoodsReceiptRow, "branchId" | "supplierId" | "mushakNo" | "mushakBin">,
+): Promise<VatContext> {
+  const recoverable = await getSetting(
+    "purchasing.inputVatRecoverable",
+    receipt.branchId,
+    database,
+  );
+  const supplier = await findSupplier(database, receipt.supplierId);
+  const masterBin = supplier?.bin ?? null;
+  const supplierBin = receipt.mushakBin ?? masterBin;
+  const binStatus: SupplierBinStatus =
+    supplierBin === null
+      ? "missing"
+      : receipt.mushakBin !== null && masterBin !== null && receipt.mushakBin !== masterBin
+        ? "mismatch"
+        : "valid";
+  return {
+    recoverable,
+    supplierBin,
+    binStatus,
+    claimable: recoverable && receipt.mushakNo !== null && binStatus === "valid",
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Warnings (PUR-06, CAT-18)
 
 interface Warning {
@@ -175,6 +215,8 @@ interface Warning {
   readonly mrpPaisa?: number;
   readonly orderCostPaisa?: number;
   readonly billCostPaisa?: number;
+  readonly mushakVatPaisa?: number;
+  readonly linesVatPaisa?: number;
 }
 
 /**
@@ -196,18 +238,24 @@ function toWarningDto(warning: Warning, withCost: boolean): GoodsReceiptWarningD
 
 async function computeWarnings(
   database: DbOrTx,
-  receipt: Pick<GoodsReceiptRow, "branchId" | "discountPaisa" | "chargesPaisa" | "purchaseOrderId">,
+  receipt: Pick<
+    GoodsReceiptRow,
+    | "branchId"
+    | "supplierId"
+    | "discountPaisa"
+    | "chargesPaisa"
+    | "purchaseOrderId"
+    | "mushakNo"
+    | "mushakBin"
+    | "mushakVatPaisa"
+  >,
   items: readonly GoodsReceiptItemRow[],
   /** Costs read under the posting lock; read from the database when omitted (drafts). */
   lockedCosts?: ReadonlyMap<string, { avgCostPaisa: number; lastCostPaisa: number | null }>,
 ): Promise<Warning[]> {
   const variantIds = items.map((item) => item.variantId);
   // One query at a time: inside the posting transaction they share a single connection.
-  const recoverable = await getSetting(
-    "purchasing.inputVatRecoverable",
-    receipt.branchId,
-    database,
-  );
+  const vat = await vatContextOf(database, receipt);
   const thresholdBp = await getSetting("purchasing.costChangeWarnBp", receipt.branchId, database);
   const variants = await purchaseVariants(database, variantIds);
   const overrides = await receiptsRepository.branchPrices(database, receipt.branchId, variantIds);
@@ -222,8 +270,40 @@ async function computeWarnings(
         ]),
       )
     : null;
-  const landed = landedCosts(items, receipt, recoverable);
+  const landed = landedCosts(items, receipt, vat.claimable);
   const warnings: Warning[] = [];
+  // The supplier's VAT invoice (PUR-11): on the receipt as a whole, shown on its first line.
+  const firstLine = items[0];
+  if (firstLine) {
+    const base = { lineNo: firstLine.lineNo, variantId: firstLine.variantId };
+    const linesVatPaisa = sumPaisa(items.map((item) => item.vatPaisa));
+    if (receipt.mushakVatPaisa !== null && receipt.mushakVatPaisa !== linesVatPaisa) {
+      warnings.push({
+        ...base,
+        kind: "mushak_vat_mismatch",
+        message: "The VAT on the Mushak-6.3 differs from the VAT of the lines",
+        mushakVatPaisa: receipt.mushakVatPaisa,
+        linesVatPaisa,
+      });
+    }
+    if (vat.binStatus === "mismatch") {
+      warnings.push({
+        ...base,
+        kind: "bin_mismatch",
+        message: "The BIN on the Mushak-6.3 is not the BIN on record for this supplier",
+      });
+    }
+    if (vat.recoverable && !vat.claimable && linesVatPaisa > 0) {
+      warnings.push({
+        ...base,
+        kind: "vat_not_claimable",
+        message:
+          vat.binStatus === "valid"
+            ? "Without the Mushak-6.3 number the input VAT cannot be reclaimed; it stays in the cost"
+            : "Without a valid supplier BIN the input VAT cannot be reclaimed; it stays in the cost",
+      });
+    }
+  }
   items.forEach((item, index) => {
     const variant = variants.get(item.variantId);
     const newCostPaisa = landed[index]?.unitCostPaisa;
@@ -333,7 +413,7 @@ function toLineDto(
 
 async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<GoodsReceiptDto> {
   const items = await receiptsRepository.receiptItems(db, row.id);
-  const [branch, suppliers, variants, order, location, files, userRef, warnings] =
+  const [branch, suppliers, variants, order, location, files, userRef, warnings, vat] =
     await Promise.all([
       branchRef(db, row.branchId),
       supplierRefs(db, [row.supplierId]),
@@ -346,6 +426,7 @@ async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<Good
       receiptsRepository.attachments(db, row.id),
       userRefs(db, [row.createdBy, row.postedBy]),
       row.status === "draft" ? computeWarnings(db, row, items) : [],
+      row.status === "draft" ? vatContextOf(db, row) : null,
     ]);
   if (!location) throw notFound("Location");
   const withCost = canSeeCost(context);
@@ -371,6 +452,13 @@ async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<Good
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     supplierInvoiceDate: row.supplierInvoiceDate,
+    mushakNo: row.mushakNo,
+    mushakDate: row.mushakDate,
+    ...(withCost ? { mushakVatPaisa: row.mushakVatPaisa } : {}),
+    mushakBin: row.mushakBin,
+    supplierBin: vat ? vat.supplierBin : row.supplierBin,
+    supplierBinStatus: vat ? vat.binStatus : (row.supplierBinStatus ?? "missing"),
+    vatClaimable: vat ? vat.claimable : (row.vatClaimable ?? false),
     location: toLocationRef(location),
     notes: row.notes,
     lines: items.map((item) =>
@@ -529,6 +617,8 @@ function snapshot(row: GoodsReceiptRow, lineCount: number) {
     supplierId: row.supplierId,
     purchaseOrderId: row.purchaseOrderId,
     supplierInvoiceNo: row.supplierInvoiceNo,
+    mushakNo: row.mushakNo,
+    mushakVatPaisa: row.mushakVatPaisa,
     businessDate: row.businessDate,
     subtotalPaisa: row.subtotalPaisa,
     discountPaisa: row.discountPaisa,
@@ -548,6 +638,10 @@ export async function create(
     purchaseOrderId: string | null;
     supplierInvoiceNo: string | null;
     supplierInvoiceDate: string | null;
+    mushakNo: string | null;
+    mushakDate: string | null;
+    mushakVatPaisa: number | null;
+    mushakBin: string | null;
     businessDate?: string | undefined;
     locationId: string | null;
     discountPaisa: number;
@@ -591,6 +685,10 @@ export async function create(
         status: "draft",
         supplierInvoiceNo: body.supplierInvoiceNo,
         supplierInvoiceDate: body.supplierInvoiceDate,
+        mushakNo: body.mushakNo,
+        mushakDate: body.mushakDate,
+        mushakVatPaisa: body.mushakVatPaisa,
+        mushakBin: body.mushakBin,
         businessDate,
         locationId: location.id,
         ...totals,
@@ -620,6 +718,10 @@ export async function update(
   body: {
     supplierInvoiceNo?: string | null | undefined;
     supplierInvoiceDate?: string | null | undefined;
+    mushakNo?: string | null | undefined;
+    mushakDate?: string | null | undefined;
+    mushakVatPaisa?: number | null | undefined;
+    mushakBin?: string | null | undefined;
     businessDate?: string | undefined;
     locationId?: string | null | undefined;
     discountPaisa?: number | undefined;
@@ -656,6 +758,11 @@ export async function update(
         body.supplierInvoiceDate !== undefined
           ? body.supplierInvoiceDate
           : current.supplierInvoiceDate,
+      mushakNo: body.mushakNo !== undefined ? body.mushakNo : current.mushakNo,
+      mushakDate: body.mushakDate !== undefined ? body.mushakDate : current.mushakDate,
+      mushakVatPaisa:
+        body.mushakVatPaisa !== undefined ? body.mushakVatPaisa : current.mushakVatPaisa,
+      mushakBin: body.mushakBin !== undefined ? body.mushakBin : current.mushakBin,
       businessDate:
         body.businessDate !== undefined
           ? resolveBusinessDate(body.businessDate)
@@ -735,6 +842,15 @@ export async function post(
       }
     }
     const items = await receiptsRepository.receiptItems(tx, id);
+    // Restrictions may have been set since the draft (CAT-22: banned packaging is never received).
+    await checkLineVariants(
+      tx,
+      items.map((item) => ({
+        variantId: item.variantId,
+        quantities: [item.qtyMilli, item.freeQtyMilli],
+      })),
+      { purchasable: false },
+    );
     const variants = await lineVariants(
       tx,
       items.map((item) => item.variantId),
@@ -749,9 +865,9 @@ export async function post(
         });
       }
     }
-    const recoverable = await getSetting("purchasing.inputVatRecoverable", current.branchId, tx);
+    const vat = await vatContextOf(tx, current);
     const totals = billTotals(items, current);
-    const landed = landedCosts(items, current, recoverable);
+    const landed = landedCosts(items, current, vat.claimable);
 
     const costs = await ledger.lockVariants(
       tx,
@@ -842,6 +958,9 @@ export async function post(
       ...totals,
       status: "posted",
       number,
+      supplierBin: vat.supplierBin,
+      supplierBinStatus: vat.binStatus,
+      vatClaimable: vat.claimable,
       postedBy: context.actor.id,
       postedAt: now,
       updatedAt: now,
@@ -855,7 +974,9 @@ export async function post(
       after: {
         ...snapshot(posted, items.length),
         stockValuePaisa,
-        inputVatRecoverable: recoverable,
+        inputVatRecoverable: vat.recoverable,
+        vatClaimable: vat.claimable,
+        supplierBinStatus: vat.binStatus,
         acknowledgedWarnings: warnings.map((warning) => ({
           lineNo: warning.lineNo,
           kind: warning.kind,

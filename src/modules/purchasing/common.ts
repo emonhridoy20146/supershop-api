@@ -14,6 +14,7 @@ import {
   paisa,
   unitCostOf,
   type Paisa,
+  type RestrictedClass,
   type SupplierRefDto,
   type UserRefDto,
 } from "@supershop/shared";
@@ -85,6 +86,7 @@ export interface PurchaseVariant {
   readonly trackExpiry: boolean;
   readonly status: "active" | "discontinued" | "blocked";
   readonly productStatus: "active" | "discontinued" | "blocked";
+  readonly restrictedClass: RestrictedClass | null;
   readonly pricePaisa: number;
 }
 
@@ -101,6 +103,7 @@ export async function purchaseVariants(
       trackExpiry: products.trackExpiry,
       status: variants.status,
       productStatus: products.status,
+      restrictedClass: products.restrictedClass,
       pricePaisa: variants.pricePaisa,
     })
     .from(variants)
@@ -112,12 +115,17 @@ export async function purchaseVariants(
 /**
  * Checks the products of a document's lines: they exist, piece-type SKUs come in whole pieces,
  * and — for new purchasing (`purchasable`) — neither the product nor the SKU is discontinued
- * (CAT-13: discontinued = no purchase; blocked = no sale, purchasing stays possible).
+ * (CAT-13: discontinued = no purchase; blocked = no sale, purchasing stays possible). Goods in
+ * banned packaging are never bought (`inbound`, CAT-22), not even against an older order.
  */
 export async function checkLineVariants(
   database: DbOrTx,
   lines: readonly { readonly variantId: string; readonly quantities: readonly number[] }[],
-  options: { readonly purchasable: boolean | ((index: number) => boolean) },
+  options: {
+    readonly purchasable: boolean | ((index: number) => boolean);
+    /** Orders and receipts; returns to the supplier take banned goods back out. */
+    readonly inbound?: boolean;
+  },
 ): Promise<Map<string, PurchaseVariant>> {
   const found = await purchaseVariants(
     database,
@@ -132,6 +140,18 @@ export async function checkLineVariants(
         sku: variant.sku,
         line: index + 1,
       });
+    }
+    if (options.inbound !== false && variant.restrictedClass === "banned_packaging") {
+      throw ruleError(
+        BUSINESS_RULES.PRODUCT_RESTRICTED,
+        `${variant.sku} is in banned packaging and cannot be ordered or received`,
+        {
+          variantId: variant.id,
+          sku: variant.sku,
+          line: index + 1,
+          restrictedClass: variant.restrictedClass,
+        },
+      );
     }
     const purchasable =
       typeof options.purchasable === "function" ? options.purchasable(index) : options.purchasable;

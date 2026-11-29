@@ -85,6 +85,20 @@
       "when": 1795965167501,
       "tag": "0011_goods_receipt_invoice_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795966869563,
+      "tag": "0012_product_compliance_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795967399797,
+      "tag": "0013_goods_receipt_mushak",
+      "breakpoints": true
     }
   ]
 }
