@@ -54,4 +54,6 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
  */
 export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Permission>>> = {
   business: "business.view",
+  goods_receipt: "grn.view",
+  adjustment: "stock.view",
 };

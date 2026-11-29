@@ -18,11 +18,15 @@ import { catalogSearchRouter } from "./modules/catalog/search.routes";
 import { unitsRouter } from "./modules/catalog/units.routes";
 import { variantsRouter } from "./modules/catalog/variants.routes";
 import { filesRouter, mediaRouter } from "./modules/files/files.routes";
+import { adjustmentsRouter } from "./modules/inventory/adjustments.routes";
 import {
   locationsRouter,
   stockRelocationsRouter,
   stockRouter,
 } from "./modules/inventory/inventory.routes";
+import { repacksRouter } from "./modules/inventory/repacks.routes";
+import { stockCountsRouter } from "./modules/inventory/stock-counts.routes";
+import { transfersRouter } from "./modules/inventory/transfers.routes";
 import { healthRouter } from "./modules/health/health.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
 import { businessRouter } from "./modules/org/business.routes";
@@ -89,6 +93,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/locations", locationsRouter);
   app.use("/api/v1/stock", stockRouter);
   app.use("/api/v1/stock-relocations", stockRelocationsRouter);
+  app.use("/api/v1/transfers", transfersRouter);
+  app.use("/api/v1/adjustments", adjustmentsRouter);
+  app.use("/api/v1/stock-counts", stockCountsRouter);
+  app.use("/api/v1/repacks", repacksRouter);
   app.use("/api/v1/saved-views", savedViewsRouter);
   app.use("/api/v1/files", filesRouter);
   app.use("/api/v1/media", mediaRouter);
