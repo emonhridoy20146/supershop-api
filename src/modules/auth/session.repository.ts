@@ -84,3 +84,18 @@ export async function revokeUserSessions(
     .returning({ id: sessions.id });
   return revoked.map((row) => row.id);
 }
+
+/** Revokes every unrevoked session bound to a terminal (terminal deactivated). */
+export async function revokeTerminalSessions(
+  database: DbOrTx,
+  terminalId: string,
+  reason: SessionEndReason,
+  at: Date,
+): Promise<number> {
+  const revoked = await database
+    .update(sessions)
+    .set({ revokedAt: at, revokedReason: reason })
+    .where(and(eq(sessions.terminalId, terminalId), isNull(sessions.revokedAt)))
+    .returning({ id: sessions.id });
+  return revoked.length;
+}

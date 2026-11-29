@@ -1,0 +1,174 @@
+import {
+  BUSINESS_RULES,
+  CONFLICT_REASONS,
+  isSettingKey,
+  SETTING_KEYS,
+  settingDefinition,
+  type SettingDto,
+  type SettingKey,
+  type SettingValue,
+} from "@supershop/shared";
+import { db, type DbOrTx } from "../../db/client";
+import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import type { AuthedContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import { loadVisible as loadVisibleBranch } from "./branches.service";
+import * as settingsRepository from "./settings.repository";
+import type { SettingRow } from "./settings.repository";
+
+function toDto(
+  key: SettingKey,
+  global: SettingRow | undefined,
+  branch: SettingRow | undefined,
+): SettingDto {
+  const definition = settingDefinition(key);
+  const source = branch ? "branch" : global ? "global" : "default";
+  const value = branch ? branch.value : global ? global.value : definition.defaultValue;
+  return {
+    key,
+    label: definition.label,
+    description: definition.description,
+    group: definition.group,
+    branchOverride: definition.branchOverride,
+    value,
+    source,
+    globalValue: global ? global.value : definition.defaultValue,
+    branchValue: branch ? branch.value : null,
+    defaultValue: definition.defaultValue,
+    updatedAt: (branch ?? global)?.updatedAt.toISOString() ?? null,
+  };
+}
+
+function assertKey(key: string): SettingKey {
+  if (!isSettingKey(key)) throw notFound("Setting");
+  return key;
+}
+
+async function assertBranch(context: AuthedContext, branchId: string): Promise<void> {
+  const scope = context.actor.branchIds;
+  if (scope !== "all" && !scope.has(branchId))
+    throw forbidden("You do not have access to this branch");
+  await loadVisibleBranch(context, branchId);
+}
+
+/** Every setting with the value in force globally, or for one branch when given. */
+export async function list(context: AuthedContext, branchId?: string): Promise<SettingDto[]> {
+  if (branchId) await assertBranch(context, branchId);
+  const rows = await settingsRepository.listSettings(db, branchId);
+  return SETTING_KEYS.map((key) =>
+    toDto(
+      key,
+      rows.find((row) => row.key === key && row.scope === "global"),
+      branchId ? rows.find((row) => row.key === key && row.scope === "branch") : undefined,
+    ),
+  );
+}
+
+/** The value in force for a branch (or globally): branch override, else global, else default. */
+export async function getSetting<K extends SettingKey>(
+  key: K,
+  branchId?: string,
+  database: DbOrTx = db,
+): Promise<SettingValue<K>> {
+  const definition = settingDefinition(key);
+  const branchRow =
+    branchId && definition.branchOverride
+      ? await settingsRepository.findSetting(database, key, branchId)
+      : undefined;
+  const row = branchRow ?? (await settingsRepository.findSetting(database, key, null));
+  const parsed = definition.schema.safeParse(row ? row.value : definition.defaultValue);
+  return (parsed.success ? parsed.data : definition.defaultValue) as SettingValue<K>;
+}
+
+/** Changes a setting globally or for one branch; validated by its schema and audited. */
+export async function update(
+  context: AuthedContext,
+  rawKey: string,
+  body: { value: unknown; branchId?: string | undefined; ifUnmodifiedSince?: string | undefined },
+): Promise<SettingDto> {
+  const key = assertKey(rawKey);
+  const definition = settingDefinition(key);
+  const branchId = body.branchId ?? null;
+  if (branchId !== null) {
+    if (!definition.branchOverride) {
+      throw ruleError(
+        BUSINESS_RULES.SETTING_NOT_BRANCH_SCOPED,
+        "This setting applies to every branch alike",
+      );
+    }
+    await assertBranch(context, branchId);
+  } else if (context.actor.branchIds !== "all") {
+    throw forbidden("Only users with access to every branch can change company-wide settings");
+  }
+  const parsed = definition.schema.safeParse(body.value);
+  if (!parsed.success) {
+    throw new AppError(
+      "VALIDATION_FAILED",
+      "Check the highlighted fields",
+      parsed.error.issues.map((issue) => ({
+        path: ["value", ...issue.path.map(String)].join("."),
+        message: issue.message,
+      })),
+    );
+  }
+  const current = await settingsRepository.findSetting(db, key, branchId);
+  if (
+    current &&
+    body.ifUnmodifiedSince &&
+    current.updatedAt.getTime() > Date.parse(body.ifUnmodifiedSince)
+  ) {
+    throw conflictError(
+      CONFLICT_REASONS.STALE,
+      "Someone else changed this setting. Reload and try again.",
+    );
+  }
+  await db.transaction(async (tx) => {
+    const saved = await settingsRepository.upsertSetting(tx, {
+      id: current?.id ?? newId(),
+      key,
+      branchId,
+      value: parsed.data,
+      updatedBy: context.actor.id,
+      at: new Date(),
+    });
+    await audit.record(tx, context, {
+      action: "setting.changed",
+      entityType: "setting",
+      entityId: saved.id,
+      branchId,
+      before: { key, value: current ? current.value : branchId ? null : definition.defaultValue },
+      after: { key, value: parsed.data },
+    });
+  });
+  const [dto] = (await list(context, branchId ?? undefined)).filter(
+    (setting) => setting.key === key,
+  );
+  if (!dto) throw notFound("Setting");
+  return dto;
+}
+
+/** Removes a branch override so the branch follows the global value again. */
+export async function removeOverride(
+  context: AuthedContext,
+  rawKey: string,
+  branchId: string,
+): Promise<SettingDto> {
+  const key = assertKey(rawKey);
+  await assertBranch(context, branchId);
+  await db.transaction(async (tx) => {
+    const deleted = await settingsRepository.deleteBranchSetting(tx, key, branchId);
+    if (deleted) {
+      await audit.record(tx, context, {
+        action: "setting.override_removed",
+        entityType: "setting",
+        entityId: deleted.id,
+        branchId,
+        before: { key, value: deleted.value },
+      });
+    }
+  });
+  const [dto] = (await list(context, branchId)).filter((setting) => setting.key === key);
+  if (!dto) throw notFound("Setting");
+  return dto;
+}

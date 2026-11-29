@@ -58,3 +58,13 @@ export async function endSessionsOfUser(
 export function liveSessionsOf(userId: string, now: Date = new Date(), database: DbOrTx = db) {
   return sessionRepository.listLiveSessions(database, userId, now);
 }
+
+/** Ends every session bound to a terminal; returns how many. */
+export function endSessionsOfTerminal(database: DbOrTx, terminalId: string): Promise<number> {
+  return sessionRepository.revokeTerminalSessions(
+    database,
+    terminalId,
+    "revoked_by_admin",
+    new Date(),
+  );
+}

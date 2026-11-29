@@ -223,14 +223,11 @@ describe("PATCH /users/:id", () => {
   it("updates details, audits the change, and refuses stale edits", async () => {
     const owner = await asOwner();
     const { user } = await buildUser(db);
-    const res = await request(app)
-      .patch(`/api/v1/users/${user.id}`)
-      .set(owner.headers)
-      .send({
-        name: "Renamed",
-        email: "Renamed@Example.com",
-        ifUnmodifiedSince: user.updatedAt.toISOString(),
-      });
+    const res = await request(app).patch(`/api/v1/users/${user.id}`).set(owner.headers).send({
+      name: "Renamed",
+      email: "Renamed@Example.com",
+      ifUnmodifiedSince: user.updatedAt.toISOString(),
+    });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ name: "Renamed", email: "renamed@example.com" });
 
