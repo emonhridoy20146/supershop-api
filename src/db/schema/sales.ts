@@ -518,3 +518,32 @@ export const overrides = pgTable(
     check("overrides_used_ck", sql`(${t.usedAt} is null) = (${t.refId} is null)`),
   ],
 );
+
+/**
+ * POS-08: links that open a sale's receipt without signing in (sent by SMS). The token is shown
+ * once; only its SHA-256 is stored. Never deleted; a link lapses at `expires_at` or is revoked.
+ */
+export const receiptLinks = pgTable(
+  "receipt_links",
+  {
+    id: id(),
+    saleId: uuid().notNull(),
+    saleSoldAt: timestamptz().notNull(),
+    tokenHash: text().notNull().unique("receipt_links_token_hash_uq"),
+    expiresAt: timestamptz().notNull(),
+    revokedAt: timestamptz(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    foreignKey({
+      name: "receipt_links_sale_fk",
+      columns: [t.saleId, t.saleSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    index("receipt_links_sale_idx").on(t.saleId),
+    index("receipt_links_created_by_idx").on(t.createdBy),
+  ],
+);

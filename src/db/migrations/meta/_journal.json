@@ -148,6 +148,13 @@
       "when": 1795976599115,
       "tag": "0020_store_credit",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795977488894,
+      "tag": "0021_receipt_links",
+      "breakpoints": true
     }
   ]
 }

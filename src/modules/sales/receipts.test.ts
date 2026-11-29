@@ -1,0 +1,124 @@
+import { priceCart, type PosCatalogDto } from "@supershop/shared";
+import { eq } from "drizzle-orm";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createApp } from "../../app";
+import { db } from "../../db/client";
+import { auditLog, business } from "../../db/schema";
+import { newId } from "../../lib/ids";
+import { buildBranch, buildBusiness, buildProduct, buildTerminal } from "../../test/builders";
+import { actor, openStock } from "../inventory/doc-test-helpers";
+
+const app = createApp();
+
+async function sellOne(
+  headers: Record<string, string>,
+  variantId: string,
+  tendered: number,
+  extra: object = {},
+) {
+  const catalog: PosCatalogDto = (await request(app).get("/api/v1/pos/catalog").set(headers)).body
+    .data;
+  const lines = [{ id: newId(), variantId, qtyMilli: 1000 }];
+  const payments = [
+    { method: "card", amountPaisa: tendered, reference: "APPROVAL123456", ...extra },
+  ];
+  const priced = priceCart(
+    {
+      branchId: catalog.branchId,
+      channel: "pos",
+      at: new Date().toISOString(),
+      lines,
+      payments: payments as never,
+    },
+    { items: catalog.items, promotions: catalog.promotions },
+    catalog.rules,
+  );
+  const res = await request(app)
+    .post("/api/v1/sales")
+    .set(headers)
+    .send({ id: newId(), lines, payments, expectedTotalPaisa: priced.totals.totalPaisa });
+  expect(res.status).toBe(201);
+  return res.body.data;
+}
+
+describe("receipts (POS-08, VAT-02)", () => {
+  it("prints the Mushak-6.3 fields for a VAT-registered business, marks reprints and opens by link", async () => {
+    if ((await db.select().from(business).limit(1)).length === 0) await buildBusiness(db);
+    const [before] = await db.select().from(business).limit(1);
+    await db.update(business).set({ vatRegistered: true, bin: "123456789" });
+    try {
+      const branch = await buildBranch(db, { address: "Station Road, Sadar" });
+      const terminal = await buildTerminal(db, { branchId: branch.id });
+      const owner = await actor({ roles: ["owner"] }, branch.id);
+      const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+      await request(app)
+        .post("/api/v1/shifts")
+        .set(cashier.headers)
+        .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
+        .expect(201);
+      const biscuits = await buildProduct(db, { vatRateBp: 1500, variant: { pricePaisa: 11_500 } });
+      await openStock(app, owner.headers, [
+        { variantId: biscuits.variant.id, qtyMilli: 5000, unitCostPaisa: 8000 },
+      ]);
+      const sale = await sellOne(cashier.headers, biscuits.variant.id, 11_500);
+
+      const receipt = await request(app)
+        .get(`/api/v1/sales/${sale.id}/receipt`)
+        .set(cashier.headers);
+      expect(receipt.status).toBe(200);
+      expect(receipt.body.data).toMatchObject({
+        kind: "tax_invoice",
+        mushak: { form: "Mushak-6.3", bin: "123456789" },
+        invoiceNo: sale.invoiceNo,
+        barcode: sale.invoiceNo,
+        terminalCode: terminal.code,
+        cashierName: expect.any(String),
+        lines: [
+          {
+            lineNo: 1,
+            qtyMilli: 1000,
+            unitPricePaisa: 11_500,
+            netPaisa: 11_500,
+            vatRateBp: 1500,
+            vatPaisa: 1500,
+          },
+        ],
+        vatBreakdown: [{ vatRateBp: 1500, netPaisa: 11_500, vatPaisa: 1500 }],
+        payments: [{ method: "card", amountPaisa: 11_500, reference: "…3456" }],
+        duplicate: false,
+        printCount: 0,
+        status: "completed",
+      });
+
+      const reprint = await request(app)
+        .post(`/api/v1/sales/${sale.id}/reprint`)
+        .set(cashier.headers);
+      expect(reprint.body.data).toMatchObject({ duplicate: true, printCount: 1 });
+      const audits = await db.select().from(auditLog).where(eq(auditLog.entityId, sale.id));
+      expect(audits.map((row) => row.action)).toContain("sale.reprinted");
+
+      const link = await request(app)
+        .post(`/api/v1/sales/${sale.id}/receipt-link`)
+        .set(cashier.headers)
+        .send({});
+      expect(link.status).toBe(201);
+      expect(link.body.data.path).toBe(`/r/${link.body.data.token}`);
+      const opened = await request(app).get(`/api/v1/public/receipts/${link.body.data.token}`);
+      expect(opened.status).toBe(200);
+      expect(opened.body.data).toMatchObject({
+        invoiceNo: sale.invoiceNo,
+        cashierName: null,
+        duplicate: false,
+      });
+      expect((await request(app).get(`/api/v1/public/receipts/${"x".repeat(43)}`)).status).toBe(
+        404,
+      );
+      expect((await request(app).get("/api/v1/public/receipts/short")).status).toBe(404);
+    } finally {
+      await db
+        .update(business)
+        .set({ vatRegistered: before?.vatRegistered ?? false, bin: before?.bin ?? null });
+    }
+  });
+});

@@ -1,11 +1,15 @@
 import {
+  createReceiptLinkBodySchema,
   createSaleBodySchema,
   createSaleReturnBodySchema,
   idParamSchema,
+  receiptTokenParamSchema,
   saleListQuerySchema,
   voidSaleBodySchema,
 } from "@supershop/shared";
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
+import { notFound } from "../../lib/errors";
+import { shareLinkLimiter } from "../../middleware/rate-limit";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import {
@@ -16,6 +20,7 @@ import {
 } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import * as receiptsService from "./receipts.service";
 import * as returnsService from "./returns.service";
 import * as salesService from "./sales.service";
 
@@ -106,3 +111,57 @@ saleReturnsRouter.get(
     res.json({ data: await returnsService.getReturn(authedCtx(req), params.id) });
   },
 );
+
+salesRouter.get(
+  "/:id/receipt",
+  requireAuth(),
+  requireAnyPermission("sale.view", "pos.access"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await receiptsService.receipt(authedCtx(req), params.id) });
+  },
+);
+
+salesRouter.post(
+  "/:id/reprint",
+  requireAuth(),
+  requirePermission("sale.reprint"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await receiptsService.reprint(authedCtx(req), params.id) });
+  },
+);
+
+const linkSchemas = { params: idParamSchema, body: createReceiptLinkBodySchema };
+salesRouter.post(
+  "/:id/receipt-link",
+  requireAuth(),
+  requireAnyPermission("sale.reprint", "pos.access"),
+  validate(linkSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, linkSchemas);
+    res
+      .status(201)
+      .json({ data: await receiptsService.createLink(authedCtx(req), params.id, body.validDays) });
+  },
+);
+
+/**
+ * PUBLIC (docs/06-security.md §3): /api/v1/public/receipts/:token — the unguessable token is the
+ * credential; rate-limited per address; unknown, lapsed and revoked links all answer 404.
+ */
+export const publicReceiptsRouter: Router = Router();
+
+const receiptToken: RequestHandler = (req, _res, next) => {
+  const parsed = receiptTokenParamSchema.safeParse(req.params);
+  if (!parsed.success) throw notFound("Receipt");
+  req.parsed = { params: parsed.data };
+  next();
+};
+publicReceiptsRouter.get("/:token", shareLinkLimiter, receiptToken, async (req, res) => {
+  const { params } = input(req, { params: receiptTokenParamSchema });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await receiptsService.publicReceipt(params.token) });
+});

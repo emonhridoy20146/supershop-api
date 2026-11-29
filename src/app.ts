@@ -53,7 +53,7 @@ import { customerPaymentsRouter } from "./modules/credit/collections.routes";
 import { shiftsRouter } from "./modules/shifts/shifts.routes";
 import { posRouter } from "./modules/pos/pos.routes";
 import { overridesRouter } from "./modules/overrides/overrides.routes";
-import { saleReturnsRouter, salesRouter } from "./modules/sales/sales.routes";
+import { publicReceiptsRouter, saleReturnsRouter, salesRouter } from "./modules/sales/sales.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -136,6 +136,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/overrides", overridesRouter);
   app.use("/api/v1/sales", salesRouter);
   app.use("/api/v1/sale-returns", saleReturnsRouter);
+  app.use("/api/v1/public/receipts", publicReceiptsRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);

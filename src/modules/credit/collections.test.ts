@@ -20,13 +20,11 @@ async function scene() {
   const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
   const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
   const customerId = newId();
-  await db
-    .insert(customers)
-    .values({
-      id: customerId,
-      code: `C${customerId.slice(-7).toUpperCase()}`,
-      name: "Baki customer",
-    });
+  await db.insert(customers).values({
+    id: customerId,
+    code: `C${customerId.slice(-7).toUpperCase()}`,
+    name: "Baki customer",
+  });
   await request(app)
     .post("/api/v1/credit-accounts")
     .set(owner.headers)
@@ -111,16 +109,13 @@ describe("collections (CRD-06)", () => {
       shiftId: null,
       allocations: [{ itemId: chosen, amountPaisa: 20_000 }],
     });
-    const tooMuch = await request(app)
-      .post(URL)
-      .set(world.manager.headers)
-      .send({
-        id: newId(),
-        customerId: world.customerId,
-        method: "bank",
-        amountPaisa: 30_001,
-        reference: "NEFT1",
-      });
+    const tooMuch = await request(app).post(URL).set(world.manager.headers).send({
+      id: newId(),
+      customerId: world.customerId,
+      method: "bank",
+      amountPaisa: 30_001,
+      reference: "NEFT1",
+    });
     expect(tooMuch.body.error.details.rule).toBe("CREDIT_EXCEEDS_BALANCE");
     const listed = await request(app)
       .get(`${URL}?customerId=${world.customerId}`)
