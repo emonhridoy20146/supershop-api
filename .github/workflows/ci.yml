@@ -1,0 +1,74 @@
+# CI for the SuperShop API (OPS-03): lint, typecheck, unit and integration tests against a real
+# PostgreSQL 17, production build, and a dependency audit on every push.
+#
+# The API depends on `file:../shared`, so the shared repository is checked out next to it.
+# If `supershop-shared` is private, add a repository secret SHARED_REPO_TOKEN (a fine-grained
+# token with read access to it). Set the repository variable SHARED_REF to build against a
+# shared branch or tag other than `main`.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check, build and audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: supershop
+          POSTGRES_PASSWORD: supershop
+          POSTGRES_DB: supershop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U supershop"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      TEST_DATABASE_URL: postgres://supershop:supershop@localhost:5432/supershop_test
+
+    defaults:
+      run:
+        working-directory: api
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: api
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/supershop-shared
+          ref: ${{ vars.SHARED_REF || 'main' }}
+          token: ${{ secrets.SHARED_REPO_TOKEN || github.token }}
+          path: shared
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: api/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: api/.nvmrc
+          cache: pnpm
+          cache-dependency-path: api/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      - run: pnpm audit

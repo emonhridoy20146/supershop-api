@@ -3,3 +3,8 @@ onlyBuiltDependencies:
   - sharp
   - unrs-resolver
   - argon2
+# Patched esbuild for dev tooling flagged by `pnpm audit` (GHSA-67mh-4wv8-2f99 via
+# drizzle-kit's loader, GHSA-g7r4-m6w7-qqqr via tsup). Remove once upstream ships the fix.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": "^0.25.0"
+  "tsup>esbuild": "^0.28.1"
