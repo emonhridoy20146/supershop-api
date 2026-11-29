@@ -31,7 +31,6 @@ let otherBranch: Awaited<ReturnType<typeof buildBranch>>;
 let toothpaste: Built;
 let toothpasteLarge: Awaited<ReturnType<typeof buildVariant>>;
 let rice: Built;
-let blocked: Built;
 let pos: { headers: Record<string, string>; token: string };
 let stockViewer: { headers: Record<string, string>; token: string };
 
@@ -79,7 +78,7 @@ beforeAll(async () => {
     saleType: "weight",
     variant: { name: "Miniket Rice loose", sku: "RICE-LOOSE", pricePaisa: 7_200 },
   });
-  blocked = await buildProduct(db, {
+  await buildProduct(db, {
     name: "Recalled Noodles",
     status: "blocked",
     variant: { name: "Recalled Noodles 60 g", sku: "NOODLE-60", barcode: "RECALLED-60" },

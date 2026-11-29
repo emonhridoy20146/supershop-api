@@ -40,6 +40,7 @@ import {
   publicPurchaseOrdersRouter,
   purchaseOrdersRouter,
 } from "./modules/purchasing/purchase-orders.routes";
+import { priceChangesRouter } from "./modules/pricing/price-changes.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -106,6 +107,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/products", productsRouter);
   app.use("/api/v1/variants", variantsRouter);
   app.use("/api/v1/catalog", catalogSearchRouter);
+  app.use("/api/v1/price-changes", priceChangesRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);
