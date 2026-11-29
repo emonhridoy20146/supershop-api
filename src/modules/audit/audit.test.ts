@@ -1,7 +1,7 @@
 import { businessDateOf } from "@supershop/shared";
 import { asc, eq, sql } from "drizzle-orm";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../../app";
 import { db, type Tx } from "../../db/client";
 import { auditLog } from "../../db/schema";
@@ -11,6 +11,7 @@ import { buildBranch, buildRole, buildSession, buildUser } from "../../test/buil
 import { withRollback } from "../../test/db";
 import { cookieHeaders } from "../../test/http";
 import { auditHash } from "./audit-hash";
+import * as auditRepository from "./audit.repository";
 import { record, verifyChain } from "./audit.service";
 
 const app = createApp();
@@ -128,6 +129,27 @@ describe("verifyChain()", () => {
     const after = await verifyChain();
     expect(after.ok).toBe(true);
     expect(after.lastSeq).toBe(before.lastSeq + 25);
+  });
+});
+
+describe("verifyChain() while the system is in use", () => {
+  it("does not mistake a row written during the check for tampering", async () => {
+    await db.transaction((tx) => writeEntries(tx, 3));
+    const realBatch = auditRepository.chainBatch;
+    const spy = vi.spyOn(auditRepository, "chainBatch").mockImplementation(async (...args) => {
+      const rows = await realBatch(...args);
+      // Another request commits an audit row after this batch was read.
+      await db.transaction((tx) => writeEntries(tx, 1));
+      return rows;
+    });
+    try {
+      const result = await verifyChain();
+      expect(result.problem).toBeNull();
+      expect(result.ok).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await verifyChain()).ok).toBe(true);
   });
 });
 

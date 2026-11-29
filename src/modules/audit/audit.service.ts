@@ -153,8 +153,13 @@ export async function verifyChain(database: DbOrTx = db): Promise<ChainVerificat
     problem: { seq, kind },
   });
 
+  // The head is read first and only rows up to it are walked: a row and its head update commit
+  // together, so everything up to the head is visible, and rows written while the check runs
+  // are left for the next one instead of being reported as tampering.
+  const head = await auditRepository.readChainHead(database);
+
   for (;;) {
-    const rows = await auditRepository.chainBatch(database, expectedSeq - 1, BATCH);
+    const rows = await auditRepository.chainBatch(database, expectedSeq - 1, BATCH, head.lastSeq);
     for (const row of rows) {
       if (row.seq !== expectedSeq) return fail(expectedSeq, "missing_row");
       if (row.prevHash !== previousHash) return fail(row.seq, "broken_link");
@@ -184,7 +189,6 @@ export async function verifyChain(database: DbOrTx = db): Promise<ChainVerificat
     if (rows.length < BATCH) break;
   }
 
-  const head = await auditRepository.readChainHead(database);
   if (head.lastSeq !== expectedSeq - 1 || head.lastHash !== previousHash) {
     return fail(head.lastSeq, "head_mismatch");
   }

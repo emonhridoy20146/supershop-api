@@ -8,6 +8,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { verifySecret } from "../lib/password";
+import { buildBranch } from "../test/builders";
 import { withRollback } from "../test/db";
 import type { Tx } from "./client";
 import {
@@ -170,6 +171,25 @@ describe("seedDatabase", () => {
       expect(await permissionsOf(tx, "manager")).not.toContain("sale.void");
       const [branch] = await tx.select().from(branches);
       expect(branch?.name).toBe("Renamed by the owner");
+    }));
+
+  it("leaves branches added later alone when it runs again", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      const second = await buildBranch(tx);
+      // Rewriting the first branch moves it behind the new one in an unordered scan.
+      await tx.update(branches).set({ name: "Main, renamed" }).where(eq(branches.code, "MN"));
+      const result = await seedDatabase(tx, OPTIONS);
+      expect(result).toMatchObject({ branchCreated: false, terminalCreated: false });
+      expect(await tx.select().from(terminals).where(eq(terminals.branchId, second.id))).toEqual(
+        [],
+      );
+      expect(
+        await tx
+          .select()
+          .from(numberSeries)
+          .where(and(eq(numberSeries.branchId, second.id), eq(numberSeries.docType, "sale"))),
+      ).toEqual([]);
     }));
 
   it("adds permissions that are new in a release to the roles whose defaults include them", () =>

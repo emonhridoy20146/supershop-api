@@ -202,25 +202,18 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
   if (!existingBusiness)
     await tx.insert(business).values({ id: newId(), name: options.businessName });
 
-  const [anyBranch] = await tx.select().from(branches).limit(1);
-  let branch = anyBranch;
-  if (!branch) {
-    [branch] = await tx
+  // The first branch and its web terminal are created only on an empty database; branches and
+  // terminals the owner adds later are never touched (their series come from the org module).
+  const [anyBranch] = await tx.select({ id: branches.id }).from(branches).limit(1);
+  const [anyTerminal] = await tx.select({ id: terminals.id }).from(terminals).limit(1);
+  if (!anyBranch) {
+    const [branch] = await tx
       .insert(branches)
       .values({ id: newId(), code: options.branch.code, name: options.branch.name })
       .returning();
-  }
-  if (!branch) throw new Error("Could not create the first branch");
-  await createDefaultLocations(tx, branch.id, null);
-
-  const [anyTerminal] = await tx
-    .select()
-    .from(terminals)
-    .where(eq(terminals.branchId, branch.id))
-    .limit(1);
-  let terminal = anyTerminal;
-  if (!terminal) {
-    [terminal] = await tx
+    if (!branch) throw new Error("Could not create the first branch");
+    await createDefaultLocations(tx, branch.id, null);
+    const [terminal] = await tx
       .insert(terminals)
       .values({
         id: newId(),
@@ -230,9 +223,9 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
         type: "web",
       })
       .returning();
+    if (!terminal) throw new Error("Could not create the first terminal");
+    await seedNumberSeries(tx, branch.id, terminal.id);
   }
-  if (!terminal) throw new Error("Could not create the first terminal");
-  await seedNumberSeries(tx, branch.id, terminal.id);
 
   const unitsCreated = await tx
     .insert(units)
@@ -260,7 +253,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     rolesCreated,
     businessCreated: !existingBusiness,
     branchCreated: !anyBranch,
-    terminalCreated: !anyTerminal,
+    terminalCreated: !anyBranch && !anyTerminal,
     unitsCreated: unitsCreated.length,
     settingsCreated: settingsCreated.length,
     ownerCreated: owner.created,

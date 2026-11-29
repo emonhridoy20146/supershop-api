@@ -1,5 +1,5 @@
 import { businessDateEnd, businessDateStart } from "@supershop/shared";
-import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, lte, or, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { auditChainHead, auditLog, branches, users } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
@@ -134,11 +134,16 @@ export async function findEntry(database: DbOrTx, id: string) {
 }
 
 /** Rows in chain order, for verification. */
-export function chainBatch(database: DbOrTx, afterSeq: number, limit: number): Promise<AuditRow[]> {
+export function chainBatch(
+  database: DbOrTx,
+  afterSeq: number,
+  limit: number,
+  upToSeq: number,
+): Promise<AuditRow[]> {
   return database
     .select()
     .from(auditLog)
-    .where(gt(auditLog.seq, afterSeq))
+    .where(and(gt(auditLog.seq, afterSeq), lte(auditLog.seq, upToSeq)))
     .orderBy(asc(auditLog.seq))
     .limit(limit);
 }
