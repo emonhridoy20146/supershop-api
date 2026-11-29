@@ -99,6 +99,17 @@ export async function lockOpenShiftOf(
   return locked;
 }
 
+/** The cash the shift's drawer should hold now. */
+export function expectedCashOf(tx: Tx, shiftId: string): Promise<number> {
+  return shiftsRepository.expectedCash(tx, shiftId);
+}
+
+/** The shift, locked, when it is still open (a void puts cash back through the drawer it used). */
+export async function lockIfOpen(tx: Tx, shiftId: string): Promise<ShiftRow | null> {
+  const shift = await shiftsRepository.lockShift(tx, shiftId);
+  return shift && shift.status === "open" ? shift : null;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Views
 

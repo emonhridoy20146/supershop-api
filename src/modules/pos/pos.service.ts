@@ -15,6 +15,7 @@ import { db } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import { resolveBranchId } from "../inventory/scope";
+import * as storeCreditService from "../customers/store-credit.service";
 import * as snapshotRepository from "./snapshot.repository";
 import * as snapshot from "./snapshot.service";
 
@@ -72,7 +73,7 @@ export async function coupon(
 export async function customer(
   context: AuthedContext,
   customerId: string,
-): Promise<PricingCustomer> {
+): Promise<PricingCustomer & { readonly storeCreditPaisa: number }> {
   const branchId = resolveBranchId(context);
   const today = snapshot.todayOf(new Date());
   const limits = await snapshotRepository.branchPurchaseLimits(db, branchId);
@@ -82,5 +83,5 @@ export async function customer(
     limitPeriods: new Map(limits.map((row) => [row.variantId, row.period])),
   });
   if (!result) throw notFound("Customer");
-  return result;
+  return { ...result, storeCreditPaisa: await storeCreditService.balanceOf(db, customerId) };
 }

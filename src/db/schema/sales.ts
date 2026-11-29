@@ -1,5 +1,6 @@
 import {
   OVERRIDE_TYPES,
+  REFUND_CHANNELS,
   SALE_CHANNELS,
   SALE_CHARGE_TYPES,
   SALE_DISCOUNT_KINDS,
@@ -47,6 +48,7 @@ export const salePriceSource = pgEnum("sale_price_source", SALE_PRICE_SOURCES);
 export const saleDiscountKind = pgEnum("sale_discount_kind", SALE_DISCOUNT_KINDS);
 export const saleChargeType = pgEnum("sale_charge_type", SALE_CHARGE_TYPES);
 export const overrideType = pgEnum("override_type", OVERRIDE_TYPES);
+export const refundChannel = pgEnum("refund_channel", REFUND_CHANNELS);
 
 /**
  * Sales (POS-01…18), range-partitioned by month on `sold_at` (docs/03 §2a): the primary key and
@@ -436,13 +438,16 @@ export const saleReturnRefunds = pgTable(
     saleReturnId: uuid()
       .notNull()
       .references(() => saleReturns.id, restrict),
+    /** The original payment method this is given back against. */
     method: paymentMethod().notNull(),
+    /** Where the money went: cash from the drawer, or the customer's store credit. */
+    refundTo: refundChannel().notNull(),
     amountPaisa: paisaColumn().notNull(),
     reference: text(),
     createdAt: createdAt(),
   },
   (t) => [
-    unique("sale_return_refunds_method_uq").on(t.saleReturnId, t.method),
+    unique("sale_return_refunds_method_uq").on(t.saleReturnId, t.method, t.refundTo),
     check("sale_return_refunds_amount_ck", sql`${t.amountPaisa} > 0`),
   ],
 );

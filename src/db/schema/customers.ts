@@ -1,4 +1,4 @@
-import { POINTS_ENTRY_TYPES } from "@supershop/shared";
+import { POINTS_ENTRY_TYPES, STORE_CREDIT_ENTRY_TYPES } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { createdAt, id, restrict, syncVersion, updatedAt } from "./columns";
+import { createdAt, id, paisaColumn, restrict, syncVersion, updatedAt } from "./columns";
 import { branches } from "./org";
 import { users } from "./users";
 
@@ -156,4 +156,51 @@ export const customerPoints = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [check("customer_points_balance_ck", sql`${t.balance} >= 0`)],
+);
+
+export const storeCreditEntryType = pgEnum("store_credit_entry_type", STORE_CREDIT_ENTRY_TYPES);
+
+/** Store credit balance (POS-09), cached; changed only with a ledger row under a row lock. */
+export const customerStoreCredit = pgTable(
+  "customer_store_credit",
+  {
+    customerId: uuid()
+      .primaryKey()
+      .references(() => customers.id, restrict),
+    balancePaisa: paisaColumn().notNull().default(0),
+    syncVersion: syncVersion(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("customer_store_credit_balance_ck", sql`${t.balancePaisa} >= 0`)],
+);
+
+/** Store credit ledger, append-only: refunds kept, spent on sales, given back, adjusted. */
+export const storeCreditLedger = pgTable(
+  "store_credit_ledger",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid().references(() => branches.id, restrict),
+    type: storeCreditEntryType().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    balanceAfterPaisa: paisaColumn().notNull(),
+    businessDate: date({ mode: "string" }).notNull(),
+    refType: text(),
+    refId: uuid(),
+    note: text(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("store_credit_ledger_customer_idx").on(t.customerId, t.createdAt),
+    index("store_credit_ledger_ref_idx").on(t.refType, t.refId),
+    index("store_credit_ledger_branch_id_idx").on(t.branchId),
+    index("store_credit_ledger_created_by_idx").on(t.createdBy),
+    check(
+      "store_credit_ledger_amounts_ck",
+      sql`${t.amountPaisa} <> 0 and ${t.balanceAfterPaisa} >= 0`,
+    ),
+  ],
 );

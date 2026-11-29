@@ -1,4 +1,10 @@
-import { createSaleBodySchema, idParamSchema, saleListQuerySchema } from "@supershop/shared";
+import {
+  createSaleBodySchema,
+  createSaleReturnBodySchema,
+  idParamSchema,
+  saleListQuerySchema,
+  voidSaleBodySchema,
+} from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
@@ -10,6 +16,7 @@ import {
 } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import * as returnsService from "./returns.service";
 import * as salesService from "./sales.service";
 
 /** /api/v1/sales — POS sales, priced again on the server (task 3.9). */
@@ -52,5 +59,50 @@ salesRouter.get(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await salesService.get(authedCtx(req), params.id) });
+  },
+);
+
+const returnSchemas = { params: idParamSchema, body: createSaleReturnBodySchema };
+salesRouter.post(
+  "/:id/returns",
+  requireAuth(),
+  requirePermission("sale.return"),
+  requireBranch(),
+  validate(returnSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, returnSchemas);
+    const { saleReturn, created } = await returnsService.createReturn(
+      authedCtx(req),
+      params.id,
+      body,
+    );
+    res.status(created ? 201 : 200).json({ data: saleReturn });
+  },
+);
+
+const voidSchemas = { params: idParamSchema, body: voidSaleBodySchema };
+salesRouter.post(
+  "/:id/void",
+  requireAuth(),
+  requirePermission("sale.void"),
+  requireBranch(),
+  validate(voidSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, voidSchemas);
+    res.json({ data: await returnsService.voidSale(authedCtx(req), params.id, body) });
+  },
+);
+
+/** /api/v1/sale-returns — returns by id (POS-09). */
+export const saleReturnsRouter: Router = Router();
+
+saleReturnsRouter.get(
+  "/:id",
+  requireAuth(),
+  requireAnyPermission("sale.view", "sale.return"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await returnsService.getReturn(authedCtx(req), params.id) });
   },
 );

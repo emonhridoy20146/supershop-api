@@ -35,6 +35,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as pointsService from "../customers/points.service";
+import * as storeCreditService from "../customers/store-credit.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
@@ -630,6 +631,27 @@ async function createInTransaction(
       businessDate,
       amountPaisa: totals.creditPaisa,
       ledgerType: "sale",
+      refType: "sale",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+  const storeCredit = addPaisa(
+    ...result.payments.filter((p) => p.method === "store_credit").map((p) => paisa(p.amountPaisa)),
+  );
+  if (storeCredit > 0) {
+    if (!body.customerId) {
+      throw ruleError(
+        BUSINESS_RULES.STORE_CREDIT_INSUFFICIENT,
+        "Store credit belongs to a customer: attach the customer first",
+      );
+    }
+    await storeCreditService.post(tx, {
+      customerId: body.customerId,
+      branchId,
+      type: "spend",
+      amountPaisa: -storeCredit,
+      businessDate,
       refType: "sale",
       refId: body.id,
       createdBy: context.actor.id,

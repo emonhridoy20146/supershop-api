@@ -1,0 +1,351 @@
+import { priceCart, type PosCatalogDto, type PricingCustomer } from "@supershop/shared";
+import { and, eq } from "drizzle-orm";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createApp } from "../../app";
+import { db } from "../../db/client";
+import {
+  cashMovements,
+  coupons,
+  creditAccounts,
+  customerStoreCredit,
+  locations,
+  salePromotions,
+  stockLevels,
+} from "../../db/schema";
+import { newId } from "../../lib/ids";
+import { resetRateLimits } from "../../middleware/rate-limit";
+import { buildBranch, buildProduct, buildTerminal, TEST_PIN } from "../../test/builders";
+import { actor, onHand, openStock } from "../inventory/doc-test-helpers";
+
+const app = createApp();
+const HOUR = 3_600_000;
+type Headers = Record<string, string>;
+
+async function scene() {
+  resetRateLimits();
+  const branch = await buildBranch(db);
+  const till = await buildTerminal(db, { branchId: branch.id });
+  const desk = await buildTerminal(db, { branchId: branch.id });
+  const owner = await actor({ roles: ["owner"] }, branch.id);
+  const manager = await actor(
+    { roles: ["manager"], branchIds: [branch.id], pin: TEST_PIN },
+    branch.id,
+  );
+  const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+  for (const [who, terminal] of [
+    [cashier, till],
+    [manager, desk],
+  ] as const) {
+    await request(app)
+      .post("/api/v1/shifts")
+      .set(who.headers)
+      .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 200_000 })
+      .expect(201);
+  }
+  return { branch, owner, manager, cashier };
+}
+
+async function sell(
+  headers: Headers,
+  cart: {
+    customerId?: string | null;
+    lines: { variantId: string; qtyMilli: number }[];
+    payments: object[];
+    couponCodes?: string[];
+  },
+) {
+  const catalog: PosCatalogDto = (await request(app).get("/api/v1/pos/catalog").set(headers)).body
+    .data;
+  const customer: PricingCustomer | null = cart.customerId
+    ? (await request(app).get(`/api/v1/pos/customers/${cart.customerId}`).set(headers)).body.data
+    : null;
+  const lines = cart.lines.map((line) => ({ id: newId(), ...line }));
+  const coupons = [];
+  for (const code of cart.couponCodes ?? []) {
+    coupons.push((await request(app).get(`/api/v1/pos/coupons/${code}`).set(headers)).body.data);
+  }
+  const priced = priceCart(
+    {
+      branchId: catalog.branchId,
+      channel: "pos",
+      at: new Date().toISOString(),
+      customerId: cart.customerId ?? null,
+      lines,
+      payments: cart.payments as never,
+      couponCodes: cart.couponCodes ?? [],
+    },
+    { items: catalog.items, promotions: catalog.promotions, coupons, customer },
+    catalog.rules,
+  );
+  const res = await request(app)
+    .post("/api/v1/sales")
+    .set(headers)
+    .send({
+      id: newId(),
+      customerId: cart.customerId ?? null,
+      lines,
+      payments: cart.payments,
+      couponCodes: cart.couponCodes ?? [],
+      expectedTotalPaisa: priced.totals.totalPaisa,
+    });
+  expect(res.status).toBe(201);
+  return res.body.data;
+}
+
+function giveBack(headers: Headers, saleId: string, lines: object[], extra: object = {}) {
+  return request(app)
+    .post(`/api/v1/sales/${saleId}/returns`)
+    .set(headers)
+    .send({ id: newId(), lines, reason: "Customer changed their mind", ...extra });
+}
+
+async function approval(world: Awaited<ReturnType<typeof scene>>, type: string) {
+  const res = await request(app).post("/api/v1/overrides").set(world.cashier.headers).send({
+    id: newId(),
+    type,
+    approverId: world.manager.id,
+    pin: TEST_PIN,
+    reason: "Approved at the counter",
+  });
+  expect(res.status).toBe(201);
+  return res.body.data.id as string;
+}
+
+describe("returns (POS-09)", () => {
+  it("refunds each part of a line exactly, puts goods back and takes cash out of the drawer", async () => {
+    const world = await scene();
+    const juice = await buildProduct(db, { variant: { pricePaisa: 3333 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: juice.variant.id, qtyMilli: 10_000, unitCostPaisa: 2000 },
+    ]);
+    const sale = await sell(world.cashier.headers, {
+      lines: [{ variantId: juice.variant.id, qtyMilli: 3000 }],
+      payments: [{ method: "cash", amountPaisa: 10_000 }],
+    });
+    const line = sale.lines[0];
+    expect(line.netPaisa).toBe(9999);
+
+    expect(
+      (await giveBack(world.cashier.headers, sale.id, [{ saleItemId: line.id, qtyMilli: 1000 }]))
+        .status,
+    ).toBe(403);
+    const first = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: line.id, qtyMilli: 1000 },
+    ]);
+    expect(first.status).toBe(201);
+    expect(first.body.data).toMatchObject({
+      sale: { id: sale.id, invoiceNo: sale.invoiceNo },
+      amountPaisa: 3333,
+      creditReducedPaisa: 0,
+      // Cash is rounded to the ৳1 step.
+      refundPaisa: 3300,
+      cashRoundingPaisa: -33,
+      refunds: [{ againstMethod: "cash", to: "cash", amountPaisa: 3333 }],
+      lines: [{ saleItemId: line.id, qtyMilli: 1000, amountPaisa: 3333, restock: true }],
+    });
+    expect(first.body.data.number).toMatch(/SR/);
+    expect(await onHand(juice.variant.id, world.branch.id)).toBe(8000);
+    const refund = await db
+      .select()
+      .from(cashMovements)
+      .where(eq(cashMovements.refId, first.body.data.id));
+    expect(refund.map((m) => [m.type, m.amountPaisa])).toEqual([["refund", -3300]]);
+
+    // The rest, one damaged: the parts add up to the line's net exactly.
+    const rest = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: line.id, qtyMilli: 2000, restock: false },
+    ]);
+    expect(rest.body.data.amountPaisa).toBe(6666);
+    const [damaged] = await db
+      .select()
+      .from(locations)
+      .where(and(eq(locations.branchId, world.branch.id), eq(locations.type, "damaged")));
+    const [inDamaged] = await db
+      .select()
+      .from(stockLevels)
+      .where(
+        and(
+          eq(stockLevels.variantId, juice.variant.id),
+          eq(stockLevels.locationId, damaged?.id ?? ""),
+        ),
+      );
+    expect(inDamaged?.qtyMilli).toBe(2000);
+    const more = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: line.id, qtyMilli: 1000 },
+    ]);
+    expect(more.body.error.details.rule).toBe("RETURN_QTY_EXCEEDED");
+    const seen = await request(app).get(`/api/v1/sales/${sale.id}`).set(world.manager.headers);
+    expect(seen.body.data.lines[0].returnedMilli).toBe(3000);
+  });
+
+  it("takes a credit sale's return off the balance first, and can refund card payments as store credit", async () => {
+    const world = await scene();
+    const rice = await buildProduct(db, { variant: { pricePaisa: 10_000 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: rice.variant.id, qtyMilli: 10_000, unitCostPaisa: 8000 },
+    ]);
+    const customerId = (
+      await request(app)
+        .post("/api/v1/customers")
+        .set(world.cashier.headers)
+        .send({ id: newId(), name: "Credit buyer" })
+    ).body.data.id;
+    await request(app)
+      .post("/api/v1/credit-accounts")
+      .set(world.owner.headers)
+      .send({ customerId, limitPaisa: 100_000, reason: "Known" })
+      .expect(201);
+
+    const onCredit = await sell(world.cashier.headers, {
+      customerId,
+      lines: [{ variantId: rice.variant.id, qtyMilli: 2000 }],
+      payments: [{ method: "credit", amountPaisa: 20_000 }],
+    });
+    const back = await giveBack(world.manager.headers, onCredit.id, [
+      { saleItemId: onCredit.lines[0].id, qtyMilli: 1000 },
+    ]);
+    expect(back.body.data).toMatchObject({
+      amountPaisa: 10_000,
+      creditReducedPaisa: 10_000,
+      refundPaisa: 0,
+      refunds: [],
+    });
+    const [account] = await db
+      .select()
+      .from(creditAccounts)
+      .where(eq(creditAccounts.customerId, customerId));
+    expect(account?.balancePaisa).toBe(10_000);
+
+    const byCard = await sell(world.cashier.headers, {
+      customerId,
+      lines: [{ variantId: rice.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "card", amountPaisa: 10_000, reference: "AUTH77" }],
+    });
+    const kept = await giveBack(
+      world.manager.headers,
+      byCard.id,
+      [{ saleItemId: byCard.lines[0].id, qtyMilli: 1000 }],
+      { nonCashRefundTo: "store_credit" },
+    );
+    expect(kept.body.data).toMatchObject({
+      refundPaisa: 10_000,
+      refunds: [{ againstMethod: "card", to: "store_credit", amountPaisa: 10_000 }],
+    });
+    const [credit] = await db
+      .select()
+      .from(customerStoreCredit)
+      .where(eq(customerStoreCredit.customerId, customerId));
+    expect(credit?.balancePaisa).toBe(10_000);
+    const pos = await request(app)
+      .get(`/api/v1/pos/customers/${customerId}`)
+      .set(world.cashier.headers);
+    expect(pos.body.data.storeCreditPaisa).toBe(10_000);
+
+    // The store credit pays for the next purchase.
+    await sell(world.cashier.headers, {
+      customerId,
+      lines: [{ variantId: rice.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "store_credit", amountPaisa: 10_000 }],
+    });
+    const [after] = await db
+      .select()
+      .from(customerStoreCredit)
+      .where(eq(customerStoreCredit.customerId, customerId));
+    expect(after?.balancePaisa).toBe(0);
+  });
+});
+
+describe("voids (POS-10)", () => {
+  it("voids a paid sale on its day with a manager's approval and undoes everything", async () => {
+    const world = await scene();
+    const tea = await buildProduct(db, { variant: { pricePaisa: 25_000 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: tea.variant.id, qtyMilli: 5000, unitCostPaisa: 18_000 },
+    ]);
+    const promotionId = newId();
+    await request(app)
+      .post("/api/v1/promotions")
+      .set(world.owner.headers)
+      .send({
+        id: promotionId,
+        name: "Tea coupon",
+        couponOnly: true,
+        config: { type: "amount", amountPaisa: 1000 },
+        startsAt: new Date(Date.now() - HOUR).toISOString(),
+        targets: [{ type: "variant", id: tea.variant.id }],
+      })
+      .expect(201);
+    await request(app)
+      .post("/api/v1/coupons")
+      .set(world.owner.headers)
+      .send({ id: newId(), code: "TEA-10", promotionId })
+      .expect(201);
+    const sale = await sell(world.cashier.headers, {
+      lines: [{ variantId: tea.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "cash", amountPaisa: 24_000 }],
+      couponCodes: ["TEA-10"],
+    });
+    expect(sale.totals.totalPaisa).toBe(24_000);
+    const [coupon] = await db.select().from(coupons).where(eq(coupons.code, "TEA-10"));
+    expect(coupon?.usedCount).toBe(1);
+
+    const unapproved = await request(app)
+      .post(`/api/v1/sales/${sale.id}/void`)
+      .set(world.manager.headers)
+      .send({ reason: "Wrong item", approvalId: newId() });
+    expect(unapproved.body.error.details.rule).toBe("OVERRIDE_INVALID");
+    const approvalId = await approval(world, "void");
+    const voided = await request(app)
+      .post(`/api/v1/sales/${sale.id}/void`)
+      .set(world.manager.headers)
+      .send({ reason: "Wrong item", approvalId });
+    expect(voided.status).toBe(200);
+    expect(voided.body.data).toMatchObject({ status: "voided", voidReason: "Wrong item" });
+    expect(await onHand(tea.variant.id, world.branch.id)).toBe(5000);
+    const drawer = await db.select().from(cashMovements).where(eq(cashMovements.refId, sale.id));
+    expect(drawer.map((m) => [m.type, m.amountPaisa]).sort()).toEqual(
+      [
+        ["sale", 24_000],
+        ["void", -24_000],
+      ].sort(),
+    );
+    const [usage] = await db
+      .select()
+      .from(salePromotions)
+      .where(eq(salePromotions.saleId, sale.id));
+    expect(usage?.isCounted).toBe(false);
+    const [couponAfter] = await db.select().from(coupons).where(eq(coupons.code, "TEA-10"));
+    expect(couponAfter?.usedCount).toBe(0);
+
+    const again = await request(app)
+      .post(`/api/v1/sales/${sale.id}/void`)
+      .set(world.manager.headers)
+      .send({ reason: "Again", approvalId: await approval(world, "void") });
+    expect(again.body.error.details.rule).toBe("SALE_VOIDED");
+    const returned = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: sale.lines[0].id, qtyMilli: 1000 },
+    ]);
+    expect(returned.body.error.details.rule).toBe("SALE_VOIDED");
+  });
+
+  it("sends a sale with returns to the return flow", async () => {
+    const world = await scene();
+    const salt = await buildProduct(db, { variant: { pricePaisa: 4000 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: salt.variant.id, qtyMilli: 5000, unitCostPaisa: 2500 },
+    ]);
+    const sale = await sell(world.cashier.headers, {
+      lines: [{ variantId: salt.variant.id, qtyMilli: 2000 }],
+      payments: [{ method: "cash", amountPaisa: 8000 }],
+    });
+    await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: sale.lines[0].id, qtyMilli: 1000 },
+    ]).expect(201);
+    const voided = await request(app)
+      .post(`/api/v1/sales/${sale.id}/void`)
+      .set(world.manager.headers)
+      .send({ reason: "Late", approvalId: await approval(world, "void") });
+    expect(voided.body.error.details.rule).toBe("VOID_USE_RETURN");
+  });
+});
