@@ -8,7 +8,9 @@ import {
   SALE_PRICE_SOURCES,
   SALE_STATUSES,
 } from "@supershop/shared";
+import type { heldCartSchema } from "@supershop/shared";
 import { sql } from "drizzle-orm";
+import type { z } from "zod";
 import {
   boolean,
   check,
@@ -48,6 +50,8 @@ export const salePriceSource = pgEnum("sale_price_source", SALE_PRICE_SOURCES);
 export const saleDiscountKind = pgEnum("sale_discount_kind", SALE_DISCOUNT_KINDS);
 export const saleChargeType = pgEnum("sale_charge_type", SALE_CHARGE_TYPES);
 export const overrideType = pgEnum("override_type", OVERRIDE_TYPES);
+
+type HeldCart = z.output<typeof heldCartSchema>;
 export const refundChannel = pgEnum("refund_channel", REFUND_CHANNELS);
 
 /**
@@ -468,7 +472,7 @@ export const heldCarts = pgTable(
       .notNull()
       .references(() => users.id, restrict),
     label: text().notNull(),
-    cart: jsonb().notNull(),
+    cart: jsonb().$type<HeldCart>().notNull(),
     lineCount: integer().notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -208,7 +208,15 @@ describe("shifts (POS-11)", () => {
       shiftId: id,
       cashierId: world.cashier.id,
       label: "Blue shirt",
-      cart: { lines: [] },
+      cart: {
+        customerId: null,
+        lines: [],
+        charges: [],
+        couponCodes: [],
+        billDiscount: null,
+        declinedRewardPromotionIds: [],
+        payments: [],
+      },
       lineCount: 0,
     });
     const blocked = await request(app)
