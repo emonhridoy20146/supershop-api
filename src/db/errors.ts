@@ -12,6 +12,9 @@ export const PG_ERROR = {
   NOT_NULL_VIOLATION: "23502",
   SERIALIZATION_FAILURE: "40001",
   DEADLOCK_DETECTED: "40P01",
+  /** Text the database cannot store, e.g. a NUL character. */
+  INVALID_TEXT: "22021",
+  UNTRANSLATABLE_CHARACTER: "22P05",
   /** Raised by reject_ledger_mutation() (migrations/0001). */
   APPEND_ONLY: "SS001",
   /** Raised by reject_posted_delete() (migrations/0001). */

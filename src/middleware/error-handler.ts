@@ -22,6 +22,12 @@ function isBodyParserError(err: unknown): err is { type: string } {
   return typeof err === "object" && err !== null && "type" in err && typeof err.type === "string";
 }
 
+function clientErrorStatus(err: unknown): number | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const status = "status" in err ? err.status : "statusCode" in err ? err.statusCode : undefined;
+  return typeof status === "number" && status >= 400 && status < 500 ? status : undefined;
+}
+
 /** Maps anything thrown to an AppError the client may see; unknown errors become INTERNAL. */
 function toAppError(err: unknown): AppError | undefined {
   if (err instanceof AppError) return err;
@@ -40,12 +46,23 @@ function toAppError(err: unknown): AppError | undefined {
       return new AppError("VALIDATION_FAILED", "The request body is too large");
     }
   }
+  // Other client mistakes reported by Express and body-parser (unsupported charset or encoding,
+  // a malformed URL escape …) carry a 4xx status.
+  if (clientErrorStatus(err) !== undefined) {
+    return new AppError("VALIDATION_FAILED", "The request could not be read");
+  }
   // Safety nets: services map the constraints they expect to precise errors themselves.
   const database = pgError(err);
   if (database?.code === PG_ERROR.UNIQUE_VIOLATION) {
     return new AppError("CONFLICT", "This value is already in use", {
       reason: CONFLICT_REASONS.DUPLICATE,
     });
+  }
+  if (
+    database?.code === PG_ERROR.INVALID_TEXT ||
+    database?.code === PG_ERROR.UNTRANSLATABLE_CHARACTER
+  ) {
+    return new AppError("VALIDATION_FAILED", "The text contains characters that cannot be stored");
   }
   if (
     database?.code === PG_ERROR.SERIALIZATION_FAILURE ||
