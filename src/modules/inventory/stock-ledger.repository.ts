@@ -1,6 +1,7 @@
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
+  bundleComponents,
   business,
   locations,
   products,
@@ -56,6 +57,8 @@ export async function findVariantForStock(database: DbOrTx, variantId: string) {
       sku: variants.sku,
       saleType: products.saleType,
       trackExpiry: products.trackExpiry,
+      /** A bundle (CAT-09) holds no stock: its components move instead. */
+      isBundle: sql<boolean>`exists (select 1 from ${bundleComponents} where ${bundleComponents.bundleVariantId} = ${variants.id} and ${bundleComponents.isActive})`,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))

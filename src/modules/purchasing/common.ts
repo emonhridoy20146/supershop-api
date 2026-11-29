@@ -18,9 +18,9 @@ import {
   type SupplierRefDto,
   type UserRefDto,
 } from "@supershop/shared";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
-import { products, suppliers, users, variants } from "../../db/schema";
+import { bundleComponents, products, suppliers, users, variants } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 
@@ -88,6 +88,8 @@ export interface PurchaseVariant {
   readonly productStatus: "active" | "discontinued" | "blocked";
   readonly restrictedClass: RestrictedClass | null;
   readonly pricePaisa: number;
+  /** A bundle (CAT-09) is never bought: its components are. */
+  readonly isBundle: boolean;
 }
 
 export async function purchaseVariants(
@@ -105,6 +107,7 @@ export async function purchaseVariants(
       productStatus: products.status,
       restrictedClass: products.restrictedClass,
       pricePaisa: variants.pricePaisa,
+      isBundle: sql<boolean>`exists (select 1 from ${bundleComponents} where ${bundleComponents.bundleVariantId} = ${variants.id} and ${bundleComponents.isActive})`,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))
@@ -134,6 +137,13 @@ export async function checkLineVariants(
   lines.forEach((line, index) => {
     const variant = found.get(line.variantId);
     if (!variant) throw lineError(index, "variantId", "Product not found");
+    if (variant.isBundle) {
+      throw ruleError(
+        BUSINESS_RULES.BUNDLE_NOT_STOCKED,
+        `${variant.sku} is a bundle: buy its components instead`,
+        { variantId: variant.id, sku: variant.sku, line: index + 1 },
+      );
+    }
     if (variant.saleType === "piece" && line.quantities.some((qty) => qty % MILLI !== 0)) {
       throw ruleError(BUSINESS_RULES.QTY_NOT_WHOLE, `${variant.sku} is counted in whole pieces`, {
         variantId: variant.id,

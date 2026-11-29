@@ -2,6 +2,8 @@ import {
   addBarcodeBodySchema,
   idParamSchema,
   packInputSchema,
+  setBundleBodySchema,
+  setPriceTiersBodySchema,
   statusChangeBodySchema,
   updatePackBodySchema,
   updateVariantBodySchema,
@@ -12,14 +14,17 @@ import {
 } from "@supershop/shared";
 import { Router } from "express";
 import { authedCtx } from "../../lib/request-context";
-import { requireAuth, requirePermission } from "../../middleware/auth";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import * as tiersService from "../pricing/price-tiers.service";
+import * as bundlesService from "./bundles.service";
 import * as variantsService from "./variants.service";
 
 /**
  * /api/v1/variants — one SKU: details, status, barcodes (CAT-03), packs (CAT-05) and its
- * settings per branch (CAT-08). New SKUs are created under `/products/:id/variants`.
+ * settings per branch (CAT-08), quantity price tiers (PRC-08) and bundle components (CAT-09).
+ * New SKUs are created under `/products/:id/variants`.
  */
 export const variantsRouter: Router = Router();
 
@@ -175,5 +180,51 @@ variantsRouter.put(
         body,
       ),
     });
+  },
+);
+
+variantsRouter.get(
+  "/:id/price-tiers",
+  requireAuth(),
+  requireAnyPermission("product.view", "promotion.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await tiersService.list(authedCtx(req), params.id) });
+  },
+);
+
+const tiersSchemas = { params: idParamSchema, body: setPriceTiersBodySchema };
+variantsRouter.put(
+  "/:id/price-tiers",
+  requireAuth(),
+  requirePermission("promotion.manage"),
+  validate(tiersSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, tiersSchemas);
+    res.json({ data: await tiersService.set(authedCtx(req), params.id, body) });
+  },
+);
+
+variantsRouter.get(
+  "/:id/bundle",
+  requireAuth(),
+  requirePermission("product.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await bundlesService.get(authedCtx(req), params.id) });
+  },
+);
+
+const bundleSchemas = { params: idParamSchema, body: setBundleBodySchema };
+variantsRouter.put(
+  "/:id/bundle",
+  requireAuth(),
+  requirePermission("product.update"),
+  validate(bundleSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, bundleSchemas);
+    res.json({ data: await bundlesService.set(authedCtx(req), params.id, body) });
   },
 );

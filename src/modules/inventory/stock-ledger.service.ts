@@ -158,6 +158,13 @@ function assertQuantity(qtyMilli: number): void {
 async function loadVariant(tx: Tx, variantId: string, qtyMilli: number) {
   const variant = await ledgerRepository.findVariantForStock(tx, variantId);
   if (!variant) throw notFound("Product");
+  if (variant.isBundle) {
+    throw ruleError(
+      BUSINESS_RULES.BUNDLE_NOT_STOCKED,
+      `${variant.sku} is a bundle: its components are stocked, not the bundle`,
+      { variantId, sku: variant.sku },
+    );
+  }
   if (variant.saleType === "piece" && qtyMilli % MILLI !== 0) {
     throw ruleError(BUSINESS_RULES.QTY_NOT_WHOLE, `${variant.sku} is counted in whole pieces`, {
       variantId,
