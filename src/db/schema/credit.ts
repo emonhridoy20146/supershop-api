@@ -1,6 +1,7 @@
 import {
   CREDIT_ACCOUNT_STATUSES,
   CREDIT_INVOICE_STATUSES,
+  CREDIT_ITEM_SOURCES,
   CUSTOMER_LEDGER_TYPES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
@@ -35,6 +36,7 @@ import { users } from "./users";
 export const creditAccountStatus = pgEnum("credit_account_status", CREDIT_ACCOUNT_STATUSES);
 export const customerLedgerType = pgEnum("customer_ledger_type", CUSTOMER_LEDGER_TYPES);
 export const creditInvoiceStatus = pgEnum("credit_invoice_status", CREDIT_INVOICE_STATUSES);
+export const creditItemSource = pgEnum("credit_item_source", CREDIT_ITEM_SOURCES);
 
 /** CRD-01: one credit account per customer, one limit across all branches (CRD-10). */
 export const creditAccounts = pgTable(
@@ -131,14 +133,18 @@ export const customerLedger = pgTable(
 export const creditInvoices = pgTable(
   "credit_invoices",
   {
-    saleId: uuid().primaryKey(),
-    saleSoldAt: timestamptz().notNull(),
+    /** The sale's id for a credit sale; the request's id for an opening balance or adjustment. */
+    id: id(),
+    source: creditItemSource().notNull(),
+    saleId: uuid(),
+    saleSoldAt: timestamptz(),
     customerId: uuid()
       .notNull()
       .references(() => customers.id, restrict),
     branchId: uuid()
       .notNull()
       .references(() => branches.id, restrict),
+    /** The sale's invoice number, or the reference of an opening balance or adjustment. */
     invoiceNo: text().notNull(),
     businessDate: date({ mode: "string" }).notNull(),
     amountPaisa: paisaColumn().notNull(),
@@ -158,6 +164,13 @@ export const creditInvoices = pgTable(
     })
       .onDelete("restrict")
       .onUpdate("restrict"),
+    uniqueIndex("credit_invoices_sale_uq")
+      .on(t.saleId)
+      .where(sql`${t.saleId} is not null`),
+    check(
+      "credit_invoices_source_ck",
+      sql`(${t.source} = 'sale') = (${t.saleId} is not null and ${t.saleSoldAt} is not null)`,
+    ),
     index("credit_invoices_customer_idx").on(t.customerId, t.dueDate),
     index("credit_invoices_branch_id_idx").on(t.branchId),
     index("credit_invoices_open_idx")
@@ -214,15 +227,15 @@ export const customerPaymentAllocations = pgTable(
     customerPaymentId: uuid()
       .notNull()
       .references(() => customerPayments.id, restrict),
-    saleId: uuid()
+    creditInvoiceId: uuid()
       .notNull()
-      .references(() => creditInvoices.saleId, restrict),
+      .references(() => creditInvoices.id, restrict),
     amountPaisa: paisaColumn().notNull(),
     createdAt: createdAt(),
   },
   (t) => [
-    unique("customer_payment_allocations_uq").on(t.customerPaymentId, t.saleId),
-    index("customer_payment_allocations_sale_id_idx").on(t.saleId),
+    unique("customer_payment_allocations_uq").on(t.customerPaymentId, t.creditInvoiceId),
+    index("customer_payment_allocations_credit_invoice_id_idx").on(t.creditInvoiceId),
     check("customer_payment_allocations_amount_ck", sql`${t.amountPaisa} > 0`),
   ],
 );

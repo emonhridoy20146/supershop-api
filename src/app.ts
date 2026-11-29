@@ -48,6 +48,7 @@ import { priceChangesRouter } from "./modules/pricing/price-changes.routes";
 import { priceGroupsRouter } from "./modules/pricing/price-groups.routes";
 import { couponsRouter, promotionsRouter } from "./modules/promotions/promotions.routes";
 import { customerGroupsRouter, customersRouter } from "./modules/customers/customers.routes";
+import { creditAccountsRouter } from "./modules/credit/credit.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -123,6 +124,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);
   app.use("/api/v1/customers", customersRouter);
+  app.use("/api/v1/credit-accounts", creditAccountsRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);

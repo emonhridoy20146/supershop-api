@@ -4,6 +4,7 @@ import { closeDatabase } from "./db/client";
 import { auditVerificationJob } from "./jobs/audit-verification";
 import { stockIntegrityJob } from "./jobs/stock-integrity";
 import { partitionMaintenanceJob } from "./jobs/partitions";
+import { creditOverdueJob } from "./jobs/credit-overdue";
 import { pointsExpiryJob } from "./jobs/points-expiry";
 import { priceChangesJob } from "./jobs/price-changes";
 import { startScheduler } from "./jobs/scheduler";
@@ -20,6 +21,7 @@ const scheduler = startScheduler(
     stockIntegrityJob,
     priceChangesJob,
     pointsExpiryJob,
+    creditOverdueJob,
   ],
   logger,
 );

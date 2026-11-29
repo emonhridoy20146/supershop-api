@@ -413,6 +413,8 @@ describe("customers, points and credit", () => {
       const customer = await insertCustomer(tx);
       const sale = await insertSale(tx, world);
       await tx.insert(creditInvoices).values({
+        id: sale.id,
+        source: "sale",
         saleId: sale.id,
         saleSoldAt: sale.soldAt,
         customerId: customer.id,
@@ -438,9 +440,11 @@ describe("customers, points and credit", () => {
           .set({ amountPaisa: 30_000 })
           .where(eq(creditInvoices.saleId, sale.id)),
       );
-      // An invoice needs a real sale.
+      // A sale item needs a real sale; an opening balance needs none, but no sale either.
       await expectPgError(tx, PG_ERROR.FOREIGN_KEY_VIOLATION, (sp) =>
         sp.insert(creditInvoices).values({
+          id: newId(),
+          source: "sale",
           saleId: newId(),
           saleSoldAt: sale.soldAt,
           customerId: customer.id,
@@ -451,6 +455,20 @@ describe("customers, points and credit", () => {
           dueDate: "2026-12-31",
         }),
       );
+      const opening = {
+        id: newId(),
+        source: "opening" as const,
+        customerId: customer.id,
+        branchId: world.branch.id,
+        invoiceNo: "Khata p. 14",
+        businessDate: "2026-01-15",
+        amountPaisa: 50_000,
+        dueDate: "2026-02-14",
+      };
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.insert(creditInvoices).values({ ...opening, saleId: sale.id, saleSoldAt: sale.soldAt }),
+      );
+      await tx.insert(creditInvoices).values(opening);
     }));
 });
 
