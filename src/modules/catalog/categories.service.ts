@@ -246,6 +246,8 @@ export async function create(
     ));
   try {
     await db.transaction(async (tx) => {
+      // Checked again under a lock: the parent cannot be deactivated while this commits.
+      if (body.parentId) await useActiveCategory(tx, body.parentId, "parentId");
       const now = new Date();
       const row = await categoriesRepository.insertCategory(tx, {
         id: body.id,
@@ -320,7 +322,7 @@ export async function update(
         const map = await categoryMap(tx);
         const subtree = subtreeOf(map, id);
         const newParent = changes.parentId
-          ? await requireActiveCategory(changes.parentId, "parentId", tx)
+          ? await useActiveCategory(tx, changes.parentId, "parentId")
           : null;
         if (newParent && subtree.some((row) => row.id === newParent.id)) {
           throw ruleError(
@@ -378,7 +380,7 @@ export async function setActive(
   await db.transaction(async (tx) => {
     await categoriesRepository.lockCategories(tx, [id]);
     if (isActive) {
-      if (current.parentId) await requireActiveCategory(current.parentId, "parentId", tx);
+      if (current.parentId) await useActiveCategory(tx, current.parentId, "parentId");
     } else {
       const map = await categoryMap(tx);
       const activeChildren = childrenOf(map, id).filter((child) => child.isActive).length;

@@ -288,6 +288,37 @@ describe("products (CAT-02, 03, 04, 05, 16)", () => {
     expect(floatPrice.status).toBe(400);
   });
 
+  it("gives concurrent requests different generated SKUs and barcodes", async () => {
+    const owner = await actor({ roles: ["owner"] });
+    const refs = await references();
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        post(
+          owner.headers,
+          "/products",
+          productBody(refs, {
+            name: `Parallel product ${index}`,
+            variants: [
+              {
+                id: newId(),
+                name: `Parallel ${index}`,
+                pricePaisa: 1_000,
+                barcodes: [{ generate: true }],
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    expect(responses.map((res) => res.status)).toEqual(Array(6).fill(201));
+    const skus = responses.map((res) => res.body.data.variants[0].sku as string);
+    const codes = responses.map((res) => res.body.data.variants[0].barcodes[0].code as string);
+    expect(new Set(skus).size).toBe(6);
+    expect(new Set(codes).size).toBe(6);
+    expect(skus.every((sku) => /^P\d{6}$/.test(sku))).toBe(true);
+    expect(codes.every((code) => isInHouseBarcode(code))).toBe(true);
+  });
+
   it("checks sale type against the unit, whole pieces and active master data", async () => {
     const owner = await actor({ roles: ["owner"] });
     const refs = await references();

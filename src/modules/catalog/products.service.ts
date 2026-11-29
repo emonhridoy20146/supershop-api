@@ -156,9 +156,9 @@ export async function list(
     categoryMap(),
     productsRepository.listSummaries(db, ids),
     productsRepository.imagesOf(db, ids),
-    Promise.all(brandIds.map((id) => brandsRepository.findBrand(db, id))),
+    brandsRepository.findBrands(db, brandIds),
   ]);
-  const brandNames = new Map(brands.flatMap((brand) => (brand ? [[brand.id, brand.name]] : [])));
+  const brandNames = new Map(brands.map((brand) => [brand.id, brand.name]));
   const rows = result.rows.map((row): ProductListItemDto => {
     const defaultVariant = summaries.defaults.find((variant) => variant.productId === row.id);
     // Images arrive ordered, so the first one of the product is its cover.

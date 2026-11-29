@@ -10,6 +10,14 @@ export async function findBrand(database: DbOrTx, id: string): Promise<BrandRow 
   return row;
 }
 
+export function findBrands(database: DbOrTx, ids: readonly string[]): Promise<BrandRow[]> {
+  if (ids.length === 0) return Promise.resolve([]);
+  return database
+    .select()
+    .from(brands)
+    .where(inArray(brands.id, [...ids]));
+}
+
 export async function lockBrand(tx: Tx, id: string): Promise<BrandRow | undefined> {
   const [row] = await tx.select().from(brands).where(eq(brands.id, id)).for("update");
   return row;
