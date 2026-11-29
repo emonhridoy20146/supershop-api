@@ -12,7 +12,7 @@ import {
   type SQLWrapper,
 } from "drizzle-orm";
 import { union, type AnyPgColumn } from "drizzle-orm/pg-core";
-import type { DbOrTx } from "../../db/client";
+import type { DbOrTx, Tx } from "../../db/client";
 import { barcodes, products, units, variantBranch, variants } from "../../db/schema";
 import { likePattern } from "../../lib/pagination";
 
@@ -75,18 +75,41 @@ export async function findBySku(database: DbOrTx, branchId: string | null, sku: 
   return row;
 }
 
+/**
+ * How alike a typed word and a word of a name must be (pg_trgm word similarity, 0–1). The index
+ * operator `<%` reads its threshold from a setting, so name search runs in a transaction that
+ * sets it; one wrong, missing or extra letter in a word of five letters or more still matches.
+ */
+const INDEX_WORD_SIMILARITY = 0.45;
+/** For the words of a query after candidates are found: short words score lower per typo. */
+const LABEL_WORD_SIMILARITY = 0.4;
+
+export async function setTypoTolerance(tx: Tx): Promise<void> {
+  await tx.execute(
+    sql`select set_config('pg_trgm.word_similarity_threshold', ${String(INDEX_WORD_SIMILARITY)}, true)`,
+  );
+}
+
 /** `column` contains the token or has a word that looks like it (both use the trigram index). */
 function nameMatches(column: SQL | AnyPgColumn, token: string): SQL | undefined {
   return or(ilike(column, likePattern(token)), sql`${token} <% ${column}`);
 }
 
+/** The same for the full label of a candidate (no index involved). */
+function labelMatches(label: SQL, token: string): SQL | undefined {
+  return or(
+    ilike(label, likePattern(token)),
+    sql`word_similarity(${token}, ${label}) >= ${LABEL_WORD_SIMILARITY}`,
+  );
+}
+
 /**
  * SKUs whose product and variant name together match every word of the query, best first.
  * Candidates are found through the trigram indexes (any word, either name); only they are
- * scored against the full label.
+ * scored against the full label. Call `setTypoTolerance` in the same transaction first.
  */
 export function searchByName(
-  database: DbOrTx,
+  database: Tx,
   branchId: string | null,
   query: string,
   tokens: readonly string[],
@@ -110,7 +133,7 @@ export function searchByName(
     .where(
       and(
         inArray(variants.id, candidates),
-        ...tokens.map((token) => nameMatches(label, token)),
+        ...tokens.map((token) => labelMatches(label, token)),
         options.includeInactive
           ? undefined
           : and(

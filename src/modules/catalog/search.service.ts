@@ -107,7 +107,10 @@ export async function search(
   }
   const tokens = [...new Set(q.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, MAX_TOKENS);
   if (tokens.length === 0) return [];
-  const hits = await searchRepository.searchByName(db, context.branchId, q, tokens, query);
+  const hits = await db.transaction(async (tx) => {
+    await searchRepository.setTypoTolerance(tx);
+    return searchRepository.searchByName(tx, context.branchId, q, tokens, query);
+  });
   const ids = hits.map((hit) => hit.variantId);
   const [barcodes, stock] = await Promise.all([
     searchRepository.primaryBarcodes(db, ids),
