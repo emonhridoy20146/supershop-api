@@ -27,7 +27,6 @@ import { hashSessionToken, newSessionToken, SESSION_LIFETIMES } from "./session-
 import { isSessionLive } from "./session.service";
 
 const INVALID_CREDENTIALS = "The phone number, username or password is incorrect";
-const LOCKED = "Too many failed sign-in attempts for this account. Try again in 15 minutes.";
 
 function identifierHint(identifier: string): string {
   const phone = normalizeBdPhone(identifier);
@@ -128,7 +127,10 @@ export async function login(
         after: { lockedUntil: user.lockedUntil },
       }),
     );
-    throw new AppError("RATE_LIMITED", LOCKED);
+    // Same work and same answer as an unknown account (docs/06-security.md §1); the per-account
+    // limiter gives the "try again in 15 minutes" message to real and unknown identifiers alike.
+    await verifyAgainstDummy(input.password);
+    throw new AppError("UNAUTHENTICATED", INVALID_CREDENTIALS);
   }
 
   const passwordHash = user.passwordHash;

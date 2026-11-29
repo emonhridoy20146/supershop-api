@@ -141,9 +141,15 @@ describe("POST /auth/login", () => {
       expect((await login({ identifier, password: `wrong ${attempt} password` })).status).toBe(401);
     }
     resetRateLimits(); // isolate the database lockout from the per-account rate limit
+    // With the limiter window gone, a locked account must answer exactly like an unknown one,
+    // or the difference would reveal that the account exists (docs/06-security.md §1).
     const blocked = await login({ identifier, password: TEST_PASSWORD });
-    expect(blocked.status).toBe(429);
-    expect(blocked.body.error.message).toContain("Too many failed sign-in attempts");
+    const unknown = await login({ identifier: "nobody-here", password: TEST_PASSWORD });
+    expect(blocked.status).toBe(401);
+    expect(blocked.body.error).toMatchObject({
+      code: unknown.body.error.code,
+      message: unknown.body.error.message,
+    });
 
     const [locked] = await db.select().from(users).where(eq(users.id, user.id));
     expect(locked?.lockedUntil?.getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
