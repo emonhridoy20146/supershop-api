@@ -11,6 +11,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -162,7 +163,7 @@ export const branches = pgTable(
     ),
     check(
       "branches_closing_exemption_ck",
-      sql`not ${t.closingRuleExempt} or ${t.closingRuleExemptionRef} is not null`,
+      sql`not ${t.closingRuleExempt} or nullif(btrim(${t.closingRuleExemptionRef}), '') is not null`,
     ),
   ],
 );
@@ -191,6 +192,8 @@ export const terminals = pgTable(
   },
   (t) => [
     unique("terminals_branch_id_code_uq").on(t.branchId, t.code),
+    // Target of number_series' composite key: a series can only name a terminal of its own branch.
+    unique("terminals_branch_id_id_uq").on(t.branchId, t.id),
     index("terminals_created_by_idx").on(t.createdBy),
     index("terminals_updated_by_idx").on(t.updatedBy),
     check("terminals_code_ck", sql`${t.code} ~ '^[A-Z0-9]{1,4}$'`),
@@ -245,6 +248,18 @@ export const numberSeries = pgTable(
       .nullsNotDistinct(),
     index("number_series_terminal_id_idx").on(t.terminalId),
     index("number_series_updated_by_idx").on(t.updatedBy),
+    foreignKey({
+      name: "number_series_branch_terminal_fk",
+      columns: [t.branchId, t.terminalId],
+      foreignColumns: [terminals.branchId, terminals.id],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    // Invoices are numbered per terminal, every other document per branch (docs/07 §6).
+    check(
+      "number_series_terminal_ck",
+      sql`(${t.docType} = 'sale') = (${t.terminalId} is not null)`,
+    ),
     check("number_series_prefix_ck", sql`${t.prefix} ~ '^[A-Z0-9]{0,6}$'`),
     check("number_series_next_number_ck", sql`${t.nextNumber} >= 1`),
     check("number_series_padding_ck", sql`${t.padding} between 4 and 10`),

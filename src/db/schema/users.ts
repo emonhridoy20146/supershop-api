@@ -79,7 +79,7 @@ export const users = pgTable(
     check("users_failed_logins_ck", sql`${t.failedLogins} >= 0`),
     check(
       "users_staff_identifier_ck",
-      sql`${t.type} <> 'staff' or ${t.phone} is not null or ${t.username} is not null`,
+      sql`${t.type} <> 'staff' or nullif(btrim(${t.phone}), '') is not null or ${t.username} is not null`,
     ),
   ],
 );

@@ -51,6 +51,8 @@ export const auditLog = pgTable(
     index("audit_log_action_at_idx").on(t.action, t.at),
     index("audit_log_terminal_id_idx").on(t.terminalId),
     check("audit_log_hash_ck", sql`${t.hash} ~ '^[0-9a-f]{64}$'`),
+    check("audit_log_prev_hash_ck", sql`${t.prevHash} ~ '^[0-9a-f]{64}$'`),
+    check("audit_log_seq_ck", sql`${t.seq} >= 1`),
   ],
 );
 
@@ -67,5 +69,9 @@ export const auditChainHead = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [check("audit_chain_head_singleton_ck", sql`${t.id} = 1`)],
+  (t) => [
+    check("audit_chain_head_singleton_ck", sql`${t.id} = 1`),
+    check("audit_chain_head_last_seq_ck", sql`${t.lastSeq} >= 0`),
+    check("audit_chain_head_last_hash_ck", sql`${t.lastHash} ~ '^[0-9a-f]{64}$'`),
+  ],
 );

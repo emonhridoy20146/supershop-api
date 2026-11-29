@@ -6,7 +6,17 @@ import { expectPgError, withRollback } from "../test/db";
 import type { Tx } from "./client";
 import { PG_ERROR } from "./errors";
 import { ensurePartitions } from "./migrate";
-import { branches, business, rolePermissions, roles, settings, userRoles, users } from "./schema";
+import {
+  branches,
+  business,
+  numberSeries,
+  rolePermissions,
+  roles,
+  settings,
+  userRoles,
+  users,
+} from "./schema";
+import { buildBranch, buildTerminal } from "../test/builders";
 
 async function insertStaff(tx: Tx, phone = "01712345678") {
   const [user] = await tx
@@ -225,6 +235,74 @@ describe("constraints", () => {
       await tx.insert(userRoles).values({ userId: user.id, roleId: role.id });
       await expectPgError(tx, PG_ERROR.FOREIGN_KEY_VIOLATION, (sp) =>
         sp.delete(roles).where(eq(roles.id, role.id)),
+      );
+    }));
+});
+
+describe("ledger hardening (review 2026-11)", () => {
+  it("refuses TRUNCATE on the ledgers and on their partitions, present and future", () =>
+    withRollback(async (tx) => {
+      for (const table of ["audit_log", "stock_movements", "supplier_ledger", "audit_chain_head"]) {
+        await expectPgError(tx, PG_ERROR.APPEND_ONLY, (sp) =>
+          sp.execute(sql`truncate table ${sql.identifier(table)} cascade`),
+        );
+      }
+      await tx.execute(sql`select ensure_monthly_partitions('audit_log', 1, 5)`);
+      const partitions = await tx.execute<{ name: string }>(sql`
+        select inhrelid::regclass::text as name from pg_inherits
+        where inhparent in ('audit_log'::regclass, 'stock_movements'::regclass)`);
+      expect(partitions.rows.length).toBeGreaterThanOrEqual(12);
+      for (const { name } of partitions.rows) {
+        await expectPgError(tx, PG_ERROR.APPEND_ONLY, (sp) =>
+          sp.execute(sql`truncate table ${sql.identifier(name)}`),
+        );
+      }
+    }));
+
+  it("keeps the audit chain head in place and well-formed", () =>
+    withRollback(async (tx) => {
+      await expectPgError(tx, PG_ERROR.APPEND_ONLY, (sp) =>
+        sp.execute(sql`delete from audit_chain_head`),
+      );
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.execute(sql`update audit_chain_head set last_hash = 'junk'`),
+      );
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.execute(sql`update audit_chain_head set last_seq = -1`),
+      );
+    }));
+
+  it("ties an invoice series to a terminal of the same branch, and other series to none", () =>
+    withRollback(async (tx) => {
+      const [one, two] = await Promise.all([buildBranch(tx), buildBranch(tx)]);
+      const terminal = await buildTerminal(tx, { branchId: one.id });
+      const series = (values: Partial<typeof numberSeries.$inferInsert>) =>
+        ({ id: newId(), branchId: one.id, docType: "sale", ...values }) as const;
+      await tx.insert(numberSeries).values(series({ terminalId: terminal.id }));
+      await expectPgError(tx, PG_ERROR.FOREIGN_KEY_VIOLATION, (sp) =>
+        sp.insert(numberSeries).values(series({ branchId: two.id, terminalId: terminal.id })),
+      );
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.insert(numberSeries).values(series({ branchId: two.id, terminalId: null })),
+      );
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.insert(numberSeries).values(series({ docType: "transfer", terminalId: terminal.id })),
+      );
+    }));
+
+  it("does not take an empty string for a required value", () =>
+    withRollback(async (tx) => {
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.insert(users).values({ id: newId(), type: "staff", name: "No identifier", phone: " " }),
+      );
+      await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
+        sp.insert(branches).values({
+          id: newId(),
+          code: "EX1",
+          name: "Exempt",
+          closingRuleExempt: true,
+          closingRuleExemptionRef: "",
+        }),
       );
     }));
 });
