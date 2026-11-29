@@ -8,6 +8,7 @@ import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middleware/error-handler";
 import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
+import { authRouter } from "./modules/auth/auth.routes";
 import { healthRouter } from "./modules/health/health.routes";
 
 export interface AppOptions {
@@ -47,6 +48,7 @@ export function createApp(options: AppOptions = {}): Express {
 
   // Module routers are mounted here, one line per module. See docs/02-architecture.md §4.
   app.use("/api/v1/health", healthRouter);
+  app.use("/api/v1/auth", authRouter);
 
   options.mount?.(app);
   app.use(notFound);

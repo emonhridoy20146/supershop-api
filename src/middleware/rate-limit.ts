@@ -83,6 +83,15 @@ export const sessionLimiter = limiter({
   message: "Too many requests. Slow down and try again in a minute.",
 });
 
+/** 5 wrong current passwords per 15 minutes per user when changing a password or PIN. */
+export const credentialCheckLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `credential:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many attempts. Wait 15 minutes and try again.",
+});
+
 /** 5 PIN checks per 5 minutes per user; after that a full sign-in is needed (docs/06 §6). */
 export const pinLimiter = limiter({
   windowMs: 5 * MINUTE,

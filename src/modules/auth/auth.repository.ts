@@ -1,0 +1,105 @@
+import { and, asc, eq, sql } from "drizzle-orm";
+import type { DbOrTx } from "../../db/client";
+import { branches, userBranches, users } from "../../db/schema";
+
+export const LOCKOUT_THRESHOLD = 5;
+export const LOCKOUT_MINUTES = 15;
+
+export async function findStaffByPhone(database: DbOrTx, phone: string) {
+  const [row] = await database
+    .select()
+    .from(users)
+    .where(and(eq(users.type, "staff"), eq(users.phone, phone)));
+  return row;
+}
+
+export async function findStaffByUsername(database: DbOrTx, username: string) {
+  const [row] = await database
+    .select()
+    .from(users)
+    .where(and(eq(users.type, "staff"), eq(users.username, username)));
+  return row;
+}
+
+export async function findUser(database: DbOrTx, userId: string) {
+  const [row] = await database.select().from(users).where(eq(users.id, userId));
+  return row;
+}
+
+/**
+ * Counts a failed sign-in atomically (parallel attempts cannot lose a count). The fifth failure
+ * locks the account for 15 minutes and restarts the counter (docs/06-security.md §1).
+ */
+export async function recordFailedLogin(
+  database: DbOrTx,
+  userId: string,
+  now: Date,
+): Promise<{ locked: boolean; lockedUntil: Date | null }> {
+  const until = new Date(now.getTime() + LOCKOUT_MINUTES * 60_000);
+  const [row] = await database
+    .update(users)
+    .set({
+      failedLogins: sql`case when ${users.failedLogins} + 1 >= ${LOCKOUT_THRESHOLD} then 0 else ${users.failedLogins} + 1 end`,
+      lockedUntil: sql`case when ${users.failedLogins} + 1 >= ${LOCKOUT_THRESHOLD} then ${until} else ${users.lockedUntil} end`,
+    })
+    .where(eq(users.id, userId))
+    .returning({ lockedUntil: users.lockedUntil });
+  const lockedUntil = row?.lockedUntil ?? null;
+  return { locked: lockedUntil !== null && lockedUntil.getTime() > now.getTime(), lockedUntil };
+}
+
+export async function recordSuccessfulLogin(
+  database: DbOrTx,
+  userId: string,
+  now: Date,
+  rehashedPassword: string | null,
+): Promise<void> {
+  await database
+    .update(users)
+    .set({
+      failedLogins: 0,
+      lockedUntil: null,
+      lastLoginAt: now,
+      ...(rehashedPassword ? { passwordHash: rehashedPassword } : {}),
+    })
+    .where(eq(users.id, userId));
+}
+
+export async function updatePassword(
+  database: DbOrTx,
+  userId: string,
+  passwordHash: string,
+  at: Date,
+): Promise<void> {
+  await database
+    .update(users)
+    .set({
+      passwordHash,
+      passwordChangedAt: at,
+      mustChangePassword: false,
+      failedLogins: 0,
+      lockedUntil: null,
+      updatedAt: at,
+      updatedBy: userId,
+    })
+    .where(eq(users.id, userId));
+}
+
+const branchColumns = { id: branches.id, code: branches.code, name: branches.name };
+
+/** Active branches for the branch switcher: all of them for an owner, else the assigned ones. */
+export function activeBranchesOf(database: DbOrTx, userId: string, isOwner: boolean) {
+  if (isOwner) {
+    return database
+      .select(branchColumns)
+      .from(branches)
+      .where(eq(branches.isActive, true))
+      .orderBy(asc(branches.code));
+  }
+  return database
+    .select(branchColumns)
+    .from(userBranches)
+    .innerJoin(branches, eq(branches.id, userBranches.branchId))
+    .where(and(eq(userBranches.userId, userId), eq(branches.isActive, true)))
+    .orderBy(asc(branches.code));
+}

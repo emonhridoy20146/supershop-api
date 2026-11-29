@@ -1,0 +1,306 @@
+import {
+  BUSINESS_RULES,
+  isBdMobile,
+  maskPhone,
+  normalizeBdPhone,
+  type MeDto,
+  type SessionClient,
+  type SessionDto,
+} from "@supershop/shared";
+import { db, type DbOrTx } from "../../db/client";
+import { AppError, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import {
+  hashSecret,
+  secretNeedsRehash,
+  verifyAgainstDummy,
+  verifySecret,
+} from "../../lib/password";
+import type { AuthedContext, RequestContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import { loadAccess } from "../users/access.service";
+import * as authRepository from "./auth.repository";
+import { assertPasswordFitsAccount } from "./password-policy";
+import * as sessionRepository from "./session.repository";
+import { hashSessionToken, newSessionToken, SESSION_LIFETIMES } from "./session-tokens";
+import { isSessionLive } from "./session.service";
+
+const INVALID_CREDENTIALS = "The phone number, username or password is incorrect";
+const LOCKED = "Too many failed sign-in attempts for this account. Try again in 15 minutes.";
+
+function identifierHint(identifier: string): string {
+  const phone = normalizeBdPhone(identifier);
+  if (phone) return maskPhone(phone);
+  const value = identifier.trim();
+  if (value.length <= 2) return "*".repeat(value.length);
+  return `${value[0] ?? ""}${"*".repeat(Math.min(value.length - 2, 8))}${value.at(-1) ?? ""}`;
+}
+
+/** Phone numbers in any common form, otherwise a username (stored in lower case). */
+function findStaffAccount(identifier: string) {
+  const phone = normalizeBdPhone(identifier);
+  if (phone && isBdMobile(phone)) return authRepository.findStaffByPhone(db, phone);
+  return authRepository.findStaffByUsername(db, identifier.trim().toLowerCase());
+}
+
+export async function buildMe(
+  userId: string,
+  sessionId: string,
+  database: DbOrTx = db,
+): Promise<MeDto> {
+  const [user, session] = await Promise.all([
+    authRepository.findUser(database, userId),
+    sessionRepository.findSession(database, sessionId),
+  ]);
+  if (!user || !session)
+    throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
+  const access = await loadAccess(user, database);
+  const branches = await authRepository.activeBranchesOf(database, user.id, access.isOwner);
+  return {
+    user: {
+      id: user.id,
+      type: user.type,
+      name: user.name,
+      username: user.username,
+      phone: user.phone,
+      email: user.email,
+      mustChangePassword: user.mustChangePassword,
+      hasPin: user.pinHash !== null,
+      lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
+    },
+    roles: access.roles,
+    permissions: [...access.permissions].sort(),
+    isOwner: access.isOwner,
+    branches,
+    session: {
+      id: session.id,
+      client: session.client,
+      createdAt: session.createdAt.toISOString(),
+      expiresAt: session.expiresAt.toISOString(),
+    },
+  };
+}
+
+export interface LoginOutcome {
+  readonly me: MeDto;
+  readonly token: string;
+  readonly expiresAt: Date;
+}
+
+/**
+ * Staff sign-in (AUTH-01, AUTH-09). Every outcome is audited. Failures look the same whether or
+ * not the account exists, and take the same time (a dummy hash is verified).
+ */
+export async function login(
+  context: RequestContext,
+  input: { identifier: string; password: string; client: SessionClient },
+): Promise<LoginOutcome> {
+  const now = new Date();
+  const user = await findStaffAccount(input.identifier);
+
+  if (!user || !user.isActive || !user.passwordHash) {
+    await verifyAgainstDummy(input.password);
+    const reason = !user ? "unknown_account" : !user.isActive ? "inactive" : "no_password";
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "auth.login_failed",
+        entityType: "user",
+        entityId: user?.id ?? null,
+        actor: null,
+        after: { identifier: identifierHint(input.identifier), reason },
+      }),
+    );
+    throw new AppError("UNAUTHENTICATED", INVALID_CREDENTIALS);
+  }
+
+  if (user.lockedUntil && user.lockedUntil.getTime() > now.getTime()) {
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "auth.login_blocked",
+        entityType: "user",
+        entityId: user.id,
+        actor: null,
+        after: { lockedUntil: user.lockedUntil },
+      }),
+    );
+    throw new AppError("RATE_LIMITED", LOCKED);
+  }
+
+  const passwordHash = user.passwordHash;
+  if (!(await verifySecret(passwordHash, input.password))) {
+    await db.transaction(async (tx) => {
+      const result = await authRepository.recordFailedLogin(tx, user.id, now);
+      await audit.record(tx, context, {
+        action: "auth.login_failed",
+        entityType: "user",
+        entityId: user.id,
+        actor: null,
+        after: { identifier: identifierHint(input.identifier), reason: "wrong_password" },
+      });
+      if (result.locked) {
+        await audit.record(tx, context, {
+          action: "auth.locked",
+          entityType: "user",
+          entityId: user.id,
+          actor: null,
+          after: { lockedUntil: result.lockedUntil },
+        });
+      }
+    });
+    throw new AppError("UNAUTHENTICATED", INVALID_CREDENTIALS);
+  }
+
+  const token = newSessionToken();
+  const lifetime = SESSION_LIFETIMES[user.type];
+  const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
+  const session = await db.transaction(async (tx) => {
+    await authRepository.recordSuccessfulLogin(tx, user.id, now, rehashed);
+    const created = await sessionRepository.insertSession(tx, {
+      id: newId(),
+      userId: user.id,
+      tokenHash: hashSessionToken(token),
+      client: input.client,
+      ip: context.ip,
+      userAgent: context.userAgent,
+      lastSeenAt: now,
+      idleTimeoutMinutes: lifetime.idleMinutes,
+      expiresAt: new Date(now.getTime() + lifetime.absoluteMinutes * 60_000),
+    });
+    const access = await loadAccess(user, tx);
+    await audit.record(tx, context, {
+      action: "auth.login",
+      entityType: "session",
+      entityId: created.id,
+      actor: { id: user.id, roleKeys: access.roles.map((role) => role.key) },
+      after: { client: input.client },
+    });
+    return created;
+  });
+
+  return { me: await buildMe(user.id, session.id), token, expiresAt: session.expiresAt };
+}
+
+export function me(context: AuthedContext): Promise<MeDto> {
+  return buildMe(context.actor.id, context.actor.sessionId);
+}
+
+export async function logout(context: AuthedContext): Promise<void> {
+  await db.transaction(async (tx) => {
+    const revoked = await sessionRepository.revokeSession(
+      tx,
+      context.actor.sessionId,
+      "logout",
+      new Date(),
+    );
+    if (revoked) {
+      await audit.record(tx, context, {
+        action: "auth.logout",
+        entityType: "session",
+        entityId: context.actor.sessionId,
+      });
+    }
+  });
+}
+
+export async function listSessions(context: AuthedContext): Promise<SessionDto[]> {
+  const rows = await sessionRepository.listLiveSessions(db, context.actor.id, new Date());
+  return rows.map((row) => ({
+    id: row.id,
+    client: row.client,
+    ip: row.ip,
+    userAgent: row.userAgent,
+    createdAt: row.createdAt.toISOString(),
+    lastSeenAt: row.lastSeenAt.toISOString(),
+    expiresAt: row.expiresAt.toISOString(),
+    current: row.id === context.actor.sessionId,
+  }));
+}
+
+/** Ends one of the caller's own sessions (AUTH-06). Another user's session is "not found". */
+export async function revokeOwnSession(
+  context: AuthedContext,
+  sessionId: string,
+): Promise<{ endedCurrent: boolean }> {
+  const session = await sessionRepository.findSession(db, sessionId);
+  if (!session || session.userId !== context.actor.id) throw notFound("Session");
+  const now = new Date();
+  if (!isSessionLive(session, now)) return { endedCurrent: false };
+  await db.transaction(async (tx) => {
+    if (await sessionRepository.revokeSession(tx, sessionId, "revoked_by_user", now)) {
+      await audit.record(tx, context, {
+        action: "auth.session_revoked",
+        entityType: "session",
+        entityId: sessionId,
+        after: { client: session.client, ip: session.ip },
+      });
+    }
+  });
+  return { endedCurrent: sessionId === context.actor.sessionId };
+}
+
+/** "Sign out everywhere" (AUTH-06), keeping the current session unless asked not to. */
+export async function revokeAllSessions(
+  context: AuthedContext,
+  keepCurrent: boolean,
+): Promise<{ ended: number; endedCurrent: boolean }> {
+  const ended = await db.transaction(async (tx) => {
+    const revoked = await sessionRepository.revokeUserSessions(
+      tx,
+      context.actor.id,
+      "signed_out_everywhere",
+      new Date(),
+      keepCurrent ? context.actor.sessionId : undefined,
+    );
+    await audit.record(tx, context, {
+      action: "auth.sessions_revoked",
+      entityType: "user",
+      entityId: context.actor.id,
+      after: { ended: revoked.length, keptCurrent: keepCurrent },
+    });
+    return revoked.length;
+  });
+  return { ended, endedCurrent: !keepCurrent };
+}
+
+/**
+ * Changes the caller's own password. Every other session of the user is ended (AUTH-06); the
+ * session making the change stays signed in.
+ */
+export async function changePassword(
+  context: AuthedContext,
+  input: { currentPassword: string; newPassword: string },
+): Promise<{ endedSessions: number }> {
+  const user = await authRepository.findUser(db, context.actor.id);
+  if (!user?.passwordHash) throw notFound("User");
+  if (!(await verifySecret(user.passwordHash, input.currentPassword))) {
+    throw ruleError(BUSINESS_RULES.CURRENT_PASSWORD_INVALID, "The current password is incorrect", {
+      field: "currentPassword",
+    });
+  }
+  if (input.newPassword === input.currentPassword) {
+    throw ruleError(BUSINESS_RULES.PASSWORD_POLICY, "Choose a password you have not been using", {
+      field: "newPassword",
+    });
+  }
+  assertPasswordFitsAccount(input.newPassword, user);
+
+  const passwordHash = await hashSecret(input.newPassword);
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    await authRepository.updatePassword(tx, user.id, passwordHash, now);
+    const ended = await sessionRepository.revokeUserSessions(
+      tx,
+      user.id,
+      "password_changed",
+      now,
+      context.actor.sessionId,
+    );
+    await audit.record(tx, context, {
+      action: "auth.password_changed",
+      entityType: "user",
+      entityId: user.id,
+      after: { otherSessionsEnded: ended.length, wasRequired: user.mustChangePassword },
+    });
+    return { endedSessions: ended.length };
+  });
+}
