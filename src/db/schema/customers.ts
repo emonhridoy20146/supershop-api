@@ -8,6 +8,7 @@ import {
   integer,
   numeric,
   pgEnum,
+  pgSequence,
   pgTable,
   text,
   uniqueIndex,
@@ -18,6 +19,9 @@ import { branches } from "./org";
 import { users } from "./users";
 
 export const pointsEntryType = pgEnum("points_entry_type", POINTS_ENTRY_TYPES);
+
+/** Customer codes `C000001` … (CUS-01): company-wide, never reused; gaps are harmless. */
+export const customerCodeSeq = pgSequence("customer_code_seq", { startWith: 1, increment: 1 });
 
 /** CUS-04: groups (regular, wholesale, staff …) with an optional member discount. */
 export const customerGroups = pgTable(

@@ -374,3 +374,21 @@ describe("units (CAT-01)", () => {
     expect(write.body.error.details.missing).toEqual(["unit.manage"]);
   });
 });
+
+describe("category loyalty flag", () => {
+  it("marks a category as earning no loyalty points (CUS-03)", async () => {
+    const owner = await actor({ roles: ["owner"] });
+    const tobacco = await createCategory(owner.headers, {
+      name: `Tobacco ${newId().slice(-6)}`,
+      pointsExcluded: true,
+    });
+    expect(tobacco.body.data.pointsExcluded).toBe(true);
+    const plain = await createCategory(owner.headers, { name: `Snacks ${newId().slice(-6)}` });
+    expect(plain.body.data.pointsExcluded).toBe(false);
+    const flipped = await request(app)
+      .patch(`/api/v1/categories/${plain.body.data.id}`)
+      .set(owner.headers)
+      .send({ pointsExcluded: true });
+    expect(flipped.body.data.pointsExcluded).toBe(true);
+  });
+});

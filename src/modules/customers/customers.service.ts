@@ -1,0 +1,764 @@
+/**
+ * Customers (CUS-01…04): the company-wide customer master with groups, addresses, loyalty points
+ * and purchase history. A phone number belongs to one customer. Customers and groups are synced
+ * to terminals, so they are deactivated, never deleted. Points change only through the points
+ * ledger service.
+ */
+import {
+  BUSINESS_RULES,
+  businessDateOf,
+  CONFLICT_REASONS,
+  MAX_CUSTOMER_ADDRESSES,
+  type CustomerAddressBody,
+  type CustomerAddressDto,
+  type CustomerDto,
+  type CustomerGroupDto,
+  type CustomerSaleDto,
+  type CustomerSalesSummaryDto,
+  type PointsEntryDto,
+  type PointsSummaryDto,
+} from "@supershop/shared";
+import { db, type DbOrTx, type Tx } from "../../db/client";
+import { isPgError, PG_ERROR } from "../../db/errors";
+import { AppError, conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
+import type { AuthedContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import * as customersRepository from "./customers.repository";
+import type { CustomerAddressRow, CustomerGroupRow, CustomerRow } from "./customers.repository";
+import * as pointsRepository from "./points.repository";
+import * as pointsService from "./points.service";
+
+function fieldError(path: string, message: string): AppError {
+  return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
+}
+
+function staleError(what: string): AppError {
+  return conflictError(
+    CONFLICT_REASONS.STALE,
+    `Someone else changed this ${what}. Reload and try again.`,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Groups (CUS-04)
+
+async function groupDtos(rows: readonly CustomerGroupRow[]): Promise<CustomerGroupDto[]> {
+  const counts = await customersRepository.customerCounts(
+    db,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    discountBp: row.discountBp,
+    isActive: row.isActive,
+    customerCount: counts.get(row.id) ?? 0,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }));
+}
+
+async function groupDto(id: string): Promise<CustomerGroupDto> {
+  const row = await customersRepository.findGroup(db, id);
+  if (!row) throw notFound("Customer group");
+  const [dto] = await groupDtos([row]);
+  if (!dto) throw notFound("Customer group");
+  return dto;
+}
+
+export async function listGroups(
+  _context: AuthedContext,
+  query: Parameters<typeof customersRepository.listGroups>[1] &
+    Parameters<typeof customersRepository.listGroups>[2],
+): Promise<{ rows: CustomerGroupDto[]; total: number }> {
+  const result = await customersRepository.listGroups(db, query, query);
+  return { rows: await groupDtos(result.rows), total: result.total };
+}
+
+export function getGroup(_context: AuthedContext, id: string): Promise<CustomerGroupDto> {
+  return groupDto(id);
+}
+
+function mapGroupNameViolation(error: unknown): never {
+  if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "customer_groups_name_lower_uq")) {
+    throw duplicateError("name", "Another customer group has this name");
+  }
+  throw error;
+}
+
+export async function createGroup(
+  context: AuthedContext,
+  body: { readonly id: string; readonly name: string; readonly discountBp: number | null },
+): Promise<{ group: CustomerGroupDto; created: boolean }> {
+  const existing = await customersRepository.findGroup(db, body.id);
+  if (existing) {
+    if (existing.name !== body.name) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different customer group has this id");
+    }
+    return { group: await groupDto(body.id), created: false };
+  }
+  if (await customersRepository.groupNameTaken(db, body.name)) {
+    throw duplicateError("name", "Another customer group has this name");
+  }
+  try {
+    await db.transaction(async (tx) => {
+      const now = new Date();
+      const row = await customersRepository.insertGroup(tx, {
+        ...body,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: context.actor.id,
+        updatedBy: context.actor.id,
+      });
+      await audit.record(tx, context, {
+        action: "customer_group.created",
+        entityType: "customer_group",
+        entityId: row.id,
+        branchId: null,
+        after: { name: row.name, discountBp: row.discountBp },
+      });
+    });
+  } catch (error) {
+    mapGroupNameViolation(error);
+  }
+  return { group: await groupDto(body.id), created: true };
+}
+
+export async function updateGroup(
+  context: AuthedContext,
+  id: string,
+  body: {
+    readonly name?: string | undefined;
+    readonly discountBp?: number | null | undefined;
+    readonly ifUnmodifiedSince?: string | undefined;
+  },
+): Promise<CustomerGroupDto> {
+  if (body.name !== undefined && (await customersRepository.groupNameTaken(db, body.name, id))) {
+    throw duplicateError("name", "Another customer group has this name");
+  }
+  try {
+    await db.transaction(async (tx) => {
+      const current = await customersRepository.lockGroup(tx, id);
+      if (!current) throw notFound("Customer group");
+      if (
+        body.ifUnmodifiedSince &&
+        current.updatedAt.getTime() > Date.parse(body.ifUnmodifiedSince)
+      ) {
+        throw staleError("customer group");
+      }
+      const next = {
+        name: body.name ?? current.name,
+        discountBp: body.discountBp === undefined ? current.discountBp : body.discountBp,
+      };
+      if (next.name === current.name && next.discountBp === current.discountBp) return;
+      await customersRepository.updateGroup(tx, id, {
+        ...next,
+        updatedAt: new Date(),
+        updatedBy: context.actor.id,
+      });
+      await audit.record(tx, context, {
+        action: "customer_group.updated",
+        entityType: "customer_group",
+        entityId: id,
+        branchId: null,
+        before: { name: current.name, discountBp: current.discountBp },
+        after: next,
+      });
+    });
+  } catch (error) {
+    mapGroupNameViolation(error);
+  }
+  return groupDto(id);
+}
+
+/** A deactivated group gives no member discount and takes no new customers. */
+export async function setGroupActive(
+  context: AuthedContext,
+  id: string,
+  isActive: boolean,
+): Promise<CustomerGroupDto> {
+  await db.transaction(async (tx) => {
+    const current = await customersRepository.lockGroup(tx, id);
+    if (!current) throw notFound("Customer group");
+    if (current.isActive === isActive) return;
+    await customersRepository.updateGroup(tx, id, {
+      isActive,
+      updatedAt: new Date(),
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "customer_group.status_changed",
+      entityType: "customer_group",
+      entityId: id,
+      branchId: null,
+      before: { isActive: current.isActive },
+      after: { isActive },
+    });
+  });
+  return groupDto(id);
+}
+
+/** The group must exist and be active, and stays so until the transaction commits. */
+async function useActiveGroup(tx: Tx, groupId: string): Promise<void> {
+  const group = await customersRepository.shareGroup(tx, groupId);
+  if (!group) throw fieldError("groupId", "This customer group does not exist");
+  if (!group.isActive) throw fieldError("groupId", "This customer group is deactivated");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Customers (CUS-01)
+
+function addressDto(row: CustomerAddressRow): CustomerAddressDto {
+  return {
+    id: row.id,
+    label: row.label,
+    line: row.line,
+    area: row.area,
+    lat: row.lat === null ? null : Number(row.lat),
+    lng: row.lng === null ? null : Number(row.lng),
+    isDefault: row.isDefault,
+  };
+}
+
+async function customerDtos(
+  context: AuthedContext,
+  rows: readonly CustomerRow[],
+  database: DbOrTx = db,
+): Promise<CustomerDto[]> {
+  const ids = rows.map((row) => row.id);
+  const [facts, addresses] = await Promise.all([
+    customersRepository.customerFacts(database, ids),
+    customersRepository.addressesOf(database, ids),
+  ]);
+  const showCredit = context.actor.permissions.has("credit.view");
+  return rows.map((row) => {
+    const fact = facts.find((candidate) => candidate.id === row.id);
+    const dto: CustomerDto = {
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      phone: row.phone,
+      email: row.email,
+      group:
+        row.groupId === null || !fact?.groupName
+          ? null
+          : { id: row.groupId, name: fact.groupName, discountBp: fact.groupDiscountBp ?? null },
+      marketingConsent: row.marketingConsent,
+      notes: row.notes,
+      homeBranch:
+        row.homeBranchId === null || !fact?.branchCode
+          ? null
+          : { id: row.homeBranchId, code: fact.branchCode, name: fact.branchName ?? "" },
+      isActive: row.isActive,
+      pointsBalance: fact?.pointsBalance ?? 0,
+      addresses: addresses.filter((address) => address.customerId === row.id).map(addressDto),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+    if (!showCredit) return dto;
+    return {
+      ...dto,
+      credit:
+        fact?.creditStatus == null
+          ? null
+          : {
+              status: fact.creditStatus,
+              limitPaisa: fact.creditLimitPaisa ?? 0,
+              balancePaisa: fact.creditBalancePaisa ?? 0,
+              overdueSince: fact.creditOverdueSince ?? null,
+            },
+    };
+  });
+}
+
+async function customerDto(context: AuthedContext, id: string): Promise<CustomerDto> {
+  const row = await customersRepository.findCustomer(db, id);
+  if (!row) throw notFound("Customer");
+  const [dto] = await customerDtos(context, [row]);
+  if (!dto) throw notFound("Customer");
+  return dto;
+}
+
+export async function list(
+  context: AuthedContext,
+  query: Parameters<typeof customersRepository.listCustomers>[1] &
+    Parameters<typeof customersRepository.listCustomers>[2],
+): Promise<{ rows: CustomerDto[]; total: number }> {
+  const result = await customersRepository.listCustomers(db, query, query);
+  return { rows: await customerDtos(context, result.rows), total: result.total };
+}
+
+export function get(context: AuthedContext, id: string): Promise<CustomerDto> {
+  return customerDto(context, id);
+}
+
+/** POS lookup by phone or code: active customers only. */
+export async function lookup(
+  context: AuthedContext,
+  query: { readonly phone?: string | undefined; readonly code?: string | undefined },
+): Promise<CustomerDto> {
+  const row = query.phone
+    ? await customersRepository.findByPhone(db, query.phone)
+    : query.code
+      ? await customersRepository.findByCode(db, query.code)
+      : undefined;
+  if (!row || !row.isActive) throw notFound("Customer");
+  return customerDto(context, row.id);
+}
+
+function phoneTaken(existing: CustomerRow): AppError {
+  return conflictError(
+    CONFLICT_REASONS.DUPLICATE,
+    `This phone number belongs to ${existing.code}`,
+    {
+      field: "phone",
+      customerId: existing.id,
+    },
+  );
+}
+
+function mapCustomerViolation(error: unknown): never {
+  if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "customers_phone_uq")) {
+    throw conflictError(
+      CONFLICT_REASONS.DUPLICATE,
+      "This phone number belongs to another customer",
+      {
+        field: "phone",
+      },
+    );
+  }
+  throw error;
+}
+
+async function insertAddressRow(
+  tx: Tx,
+  customerId: string,
+  address: CustomerAddressBody & { readonly isDefault: boolean },
+  now: Date,
+): Promise<CustomerAddressRow> {
+  if (address.isDefault) await customersRepository.clearDefaultAddress(tx, customerId);
+  return customersRepository.insertAddress(tx, {
+    id: address.id,
+    customerId,
+    label: address.label,
+    line: address.line,
+    area: address.area ?? null,
+    lat: address.lat == null ? null : address.lat.toFixed(6),
+    lng: address.lng == null ? null : address.lng.toFixed(6),
+    isDefault: address.isDefault,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+export async function create(
+  context: AuthedContext,
+  body: {
+    readonly id: string;
+    readonly name: string;
+    readonly phone: string | null;
+    readonly email: string | null;
+    readonly groupId: string | null;
+    readonly marketingConsent: boolean;
+    readonly notes: string | null;
+    readonly addresses: readonly (CustomerAddressBody & { readonly isDefault: boolean })[];
+  },
+): Promise<{ customer: CustomerDto; created: boolean }> {
+  const existing = await customersRepository.findCustomer(db, body.id);
+  if (existing) {
+    if (existing.name !== body.name || existing.phone !== body.phone) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different customer has this id");
+    }
+    return { customer: await customerDto(context, body.id), created: false };
+  }
+  if (body.phone !== null) {
+    const owner = await customersRepository.findByPhone(db, body.phone);
+    if (owner) throw phoneTaken(owner);
+  }
+  try {
+    await db.transaction(async (tx) => {
+      if (body.groupId !== null) await useActiveGroup(tx, body.groupId);
+      const now = new Date();
+      const code = await customersRepository.nextCode(tx);
+      const row = await customersRepository.insertCustomer(tx, {
+        id: body.id,
+        code,
+        name: body.name,
+        phone: body.phone,
+        email: body.email,
+        groupId: body.groupId,
+        marketingConsent: body.marketingConsent,
+        notes: body.notes,
+        homeBranchId: context.branchId,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: context.actor.id,
+        updatedBy: context.actor.id,
+      });
+      for (const address of body.addresses) await insertAddressRow(tx, row.id, address, now);
+      await audit.record(tx, context, {
+        action: "customer.created",
+        entityType: "customer",
+        entityId: row.id,
+        branchId: context.branchId,
+        after: {
+          code,
+          name: row.name,
+          phone: row.phone,
+          groupId: row.groupId,
+          marketingConsent: row.marketingConsent,
+          addresses: body.addresses.length,
+        },
+      });
+    });
+  } catch (error) {
+    mapCustomerViolation(error);
+  }
+  return { customer: await customerDto(context, body.id), created: true };
+}
+
+async function lockForChange(tx: Tx, id: string, ifUnmodifiedSince?: string) {
+  const row = await customersRepository.lockCustomer(tx, id);
+  if (!row) throw notFound("Customer");
+  if (ifUnmodifiedSince && row.updatedAt.getTime() > Date.parse(ifUnmodifiedSince)) {
+    throw staleError("customer");
+  }
+  return row;
+}
+
+export async function update(
+  context: AuthedContext,
+  id: string,
+  body: {
+    readonly name?: string | undefined;
+    readonly phone?: string | null | undefined;
+    readonly email?: string | null | undefined;
+    readonly groupId?: string | null | undefined;
+    readonly marketingConsent?: boolean | undefined;
+    readonly notes?: string | null | undefined;
+    readonly ifUnmodifiedSince?: string | undefined;
+  },
+): Promise<CustomerDto> {
+  if (body.phone) {
+    const owner = await customersRepository.findByPhone(db, body.phone, id);
+    if (owner) throw phoneTaken(owner);
+  }
+  try {
+    await db.transaction(async (tx) => {
+      const current = await lockForChange(tx, id, body.ifUnmodifiedSince);
+      const fields = ["name", "phone", "email", "groupId", "marketingConsent", "notes"] as const;
+      const changed = fields.filter((key) => body[key] !== undefined && body[key] !== current[key]);
+      if (changed.length === 0) return;
+      if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
+      const values = Object.fromEntries(changed.map((key) => [key, body[key]]));
+      await customersRepository.updateCustomer(tx, id, {
+        ...values,
+        updatedAt: new Date(),
+        updatedBy: context.actor.id,
+      });
+      await audit.record(tx, context, {
+        action: "customer.updated",
+        entityType: "customer",
+        entityId: id,
+        branchId: context.branchId,
+        before: Object.fromEntries(changed.map((key) => [key, current[key]])),
+        after: values,
+      });
+    });
+  } catch (error) {
+    mapCustomerViolation(error);
+  }
+  return customerDto(context, id);
+}
+
+export async function setActive(
+  context: AuthedContext,
+  id: string,
+  isActive: boolean,
+): Promise<CustomerDto> {
+  await db.transaction(async (tx) => {
+    const current = await lockForChange(tx, id);
+    if (current.isActive === isActive) return;
+    if (isActive && current.phone) {
+      const owner = await customersRepository.findByPhone(tx, current.phone, id);
+      if (owner) throw phoneTaken(owner);
+    }
+    await customersRepository.updateCustomer(tx, id, {
+      isActive,
+      updatedAt: new Date(),
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "customer.status_changed",
+      entityType: "customer",
+      entityId: id,
+      branchId: context.branchId,
+      before: { isActive: current.isActive },
+      after: { isActive },
+    });
+  });
+  return customerDto(context, id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Addresses
+
+export async function addAddress(
+  context: AuthedContext,
+  customerId: string,
+  body: CustomerAddressBody & { readonly isDefault: boolean },
+): Promise<CustomerDto> {
+  await db.transaction(async (tx) => {
+    await lockForChange(tx, customerId);
+    const existing = await customersRepository.findAddress(tx, customerId, body.id);
+    if (existing) return;
+    if ((await customersRepository.addressCount(tx, customerId)) >= MAX_CUSTOMER_ADDRESSES) {
+      throw fieldError("id", `A customer has at most ${MAX_CUSTOMER_ADDRESSES} addresses`);
+    }
+    const now = new Date();
+    const row = await insertAddressRow(tx, customerId, body, now);
+    await customersRepository.updateCustomer(tx, customerId, {
+      updatedAt: now,
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "customer.address_added",
+      entityType: "customer",
+      entityId: customerId,
+      branchId: context.branchId,
+      after: addressDto(row),
+    });
+  });
+  return customerDto(context, customerId);
+}
+
+export async function updateAddress(
+  context: AuthedContext,
+  customerId: string,
+  addressId: string,
+  body: {
+    readonly label?: string | undefined;
+    readonly line?: string | undefined;
+    readonly area?: string | null | undefined;
+    readonly lat?: number | null | undefined;
+    readonly lng?: number | null | undefined;
+    readonly isDefault?: boolean | undefined;
+  },
+): Promise<CustomerDto> {
+  await db.transaction(async (tx) => {
+    await lockForChange(tx, customerId);
+    const current = await customersRepository.findAddress(tx, customerId, addressId);
+    if (!current) throw notFound("Address");
+    const lat =
+      body.lat === undefined ? current.lat : body.lat === null ? null : body.lat.toFixed(6);
+    const lng =
+      body.lng === undefined ? current.lng : body.lng === null ? null : body.lng.toFixed(6);
+    if ((lat === null) !== (lng === null)) {
+      throw fieldError("lng", "Give both latitude and longitude, or neither");
+    }
+    const now = new Date();
+    if (body.isDefault) await customersRepository.clearDefaultAddress(tx, customerId, addressId);
+    const updated = await customersRepository.updateAddress(tx, addressId, {
+      label: body.label ?? current.label,
+      line: body.line ?? current.line,
+      area: body.area === undefined ? current.area : body.area,
+      lat,
+      lng,
+      isDefault: body.isDefault ?? current.isDefault,
+      updatedAt: now,
+    });
+    await customersRepository.updateCustomer(tx, customerId, {
+      updatedAt: now,
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "customer.address_updated",
+      entityType: "customer",
+      entityId: customerId,
+      branchId: context.branchId,
+      before: addressDto(current),
+      after: addressDto(updated),
+    });
+  });
+  return customerDto(context, customerId);
+}
+
+export async function removeAddress(
+  context: AuthedContext,
+  customerId: string,
+  addressId: string,
+): Promise<CustomerDto> {
+  await db.transaction(async (tx) => {
+    await lockForChange(tx, customerId);
+    const current = await customersRepository.findAddress(tx, customerId, addressId);
+    if (!current) throw notFound("Address");
+    try {
+      await customersRepository.deleteAddress(tx, addressId);
+    } catch (error) {
+      if (isPgError(error, PG_ERROR.FOREIGN_KEY_VIOLATION)) {
+        throw conflictError(
+          CONFLICT_REASONS.INVALID_STATE,
+          "This address is used by an order and is kept",
+        );
+      }
+      throw error;
+    }
+    await customersRepository.updateCustomer(tx, customerId, {
+      updatedAt: new Date(),
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "customer.address_removed",
+      entityType: "customer",
+      entityId: customerId,
+      branchId: context.branchId,
+      before: addressDto(current),
+    });
+  });
+  return customerDto(context, customerId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Points (CUS-03)
+
+export async function pointsSummary(
+  _context: AuthedContext,
+  customerId: string,
+): Promise<PointsSummaryDto> {
+  if (!(await customersRepository.findCustomer(db, customerId))) throw notFound("Customer");
+  const [balance, soon] = await Promise.all([
+    pointsRepository.balanceOf(db, customerId),
+    pointsService.expiringSoon(customerId),
+  ]);
+  return { balance, expiringSoon: Math.min(balance, soon.points), nextExpiryOn: soon.nextExpiryOn };
+}
+
+type EntryRow = Awaited<ReturnType<typeof pointsRepository.listEntries>>["rows"][number];
+
+function entryDto(row: EntryRow): PointsEntryDto {
+  const { entry } = row;
+  return {
+    id: entry.id,
+    type: entry.type,
+    points: entry.points,
+    balanceAfter: entry.balanceAfter,
+    businessDate: entry.businessDate,
+    expiresOn: entry.expiresOn,
+    ref:
+      entry.refType !== null && entry.refId !== null
+        ? { type: entry.refType, id: entry.refId }
+        : null,
+    branch:
+      entry.branchId === null || row.branchCode === null
+        ? null
+        : { id: entry.branchId, code: row.branchCode, name: row.branchName ?? "" },
+    note: entry.note,
+    createdBy: entry.createdBy === null ? null : { id: entry.createdBy, name: row.userName ?? "" },
+    createdAt: entry.createdAt.toISOString(),
+  };
+}
+
+export async function pointsLedger(
+  _context: AuthedContext,
+  customerId: string,
+  query: Parameters<typeof pointsRepository.listEntries>[2] &
+    Parameters<typeof pointsRepository.listEntries>[3],
+): Promise<{ rows: PointsEntryDto[]; total: number }> {
+  if (!(await customersRepository.findCustomer(db, customerId))) throw notFound("Customer");
+  const result = await pointsRepository.listEntries(db, customerId, query, query);
+  return { rows: result.rows.map(entryDto), total: result.total };
+}
+
+/** A hand adjustment with a reason (`points.adjust`), idempotent on the entry id. */
+export async function adjustPoints(
+  context: AuthedContext,
+  customerId: string,
+  body: { readonly id: string; readonly points: number; readonly reason: string },
+): Promise<{ summary: PointsSummaryDto; created: boolean }> {
+  const existing = await pointsRepository.findEntry(db, body.id);
+  if (existing) {
+    if (existing.customerId !== customerId || existing.points !== body.points) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different points entry has this id");
+    }
+    return { summary: await pointsSummary(context, customerId), created: false };
+  }
+  await db.transaction(async (tx) => {
+    const customer = await lockForChange(tx, customerId);
+    if (!customer.isActive && body.points > 0) {
+      throw ruleError(
+        BUSINESS_RULES.CUSTOMER_INACTIVE,
+        "A deactivated customer cannot be given points",
+      );
+    }
+    const posted = await pointsService.post(tx, {
+      id: body.id,
+      customerId,
+      branchId: context.branchId,
+      type: "adjust",
+      points: body.points,
+      businessDate: businessDateOf(new Date()),
+      refType: "points_adjustment",
+      refId: body.id,
+      note: body.reason,
+      createdBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "points.adjusted",
+      entityType: "customer",
+      entityId: customerId,
+      branchId: context.branchId,
+      after: { points: posted.points, balanceAfter: posted.balanceAfter },
+      reason: body.reason,
+    });
+  });
+  return { summary: await pointsSummary(context, customerId), created: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Purchase history (CUS-02)
+
+export async function purchaseHistory(
+  context: AuthedContext,
+  customerId: string,
+  query: {
+    readonly from?: string | undefined;
+    readonly to?: string | undefined;
+    readonly branchId?: string | undefined;
+    readonly page: number;
+    readonly pageSize: number;
+    readonly sort: { readonly direction: "asc" | "desc" };
+  },
+): Promise<{ rows: CustomerSaleDto[]; total: number; summary: CustomerSalesSummaryDto }> {
+  if (!(await customersRepository.findCustomer(db, customerId))) throw notFound("Customer");
+  const scope = context.actor.branchIds;
+  const result = await customersRepository.salesOf(
+    db,
+    customerId,
+    { ...query, branchIds: scope === "all" ? "all" : [...scope] },
+    query,
+  );
+  const instant = (value: Date | string | null | undefined) =>
+    value === null || value === undefined ? null : new Date(value).toISOString();
+  return {
+    rows: result.rows.map(({ sale, branchCode, branchName, itemCount }) => ({
+      id: sale.id,
+      invoiceNo: sale.invoiceNo,
+      soldAt: sale.soldAt.toISOString(),
+      businessDate: sale.businessDate,
+      branch: { id: sale.branchId, code: branchCode, name: branchName },
+      status: sale.status,
+      totalPaisa: sale.totalPaisa,
+      creditPaisa: sale.creditPaisa,
+      pointsEarned: sale.pointsEarned,
+      pointsRedeemed: sale.pointsRedeemed,
+      itemCount,
+    })),
+    total: result.summary?.total ?? 0,
+    summary: {
+      saleCount: result.summary?.completed ?? 0,
+      totalPaisa: Number(result.summary?.totalPaisa ?? 0),
+      firstSaleAt: instant(result.summary?.first),
+      lastSaleAt: instant(result.summary?.last),
+    },
+  };
+}

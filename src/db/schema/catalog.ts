@@ -77,6 +77,8 @@ export const categories = pgTable(
     depth: smallint().notNull(),
     sortOrder: integer().notNull().default(0),
     imageFileId: uuid().references(() => files.id, restrict),
+    /** CUS-03: earns no loyalty points (applies to every category below it too). */
+    pointsExcluded: boolean().notNull().default(false),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
