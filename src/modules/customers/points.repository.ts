@@ -43,29 +43,29 @@ export async function setBalance(tx: Tx, customerId: string, balance: number): P
 
 /** Lots (earned and hand-added points) and the points used so far, for FIFO expiry. */
 export async function expiryFacts(database: DbOrTx, customerId: string) {
-  const [lots, [used]] = await Promise.all([
-    database
-      .select({
-        id: pointsLedger.id,
-        points: pointsLedger.points,
-        earnedOn: pointsLedger.businessDate,
-        expiresOn: pointsLedger.expiresOn,
-      })
-      .from(pointsLedger)
-      .where(
-        and(
-          eq(pointsLedger.customerId, customerId),
-          sql`${pointsLedger.points} > 0`,
-          sql`${pointsLedger.type} in ('earn', 'adjust')`,
-        ),
+  // Sequential: called inside the expiry transaction.
+  const lots = await database
+    .select({
+      id: pointsLedger.id,
+      points: pointsLedger.points,
+      earnedOn: pointsLedger.businessDate,
+      expiresOn: pointsLedger.expiresOn,
+    })
+    .from(pointsLedger)
+    .where(
+      and(
+        eq(pointsLedger.customerId, customerId),
+        sql`${pointsLedger.points} > 0`,
+        sql`${pointsLedger.type} in ('earn', 'adjust')`,
       ),
-    database
-      .select({
-        used: sql<number>`coalesce(sum(case when ${pointsLedger.points} < 0 then -${pointsLedger.points} when ${pointsLedger.type} = 'restore' then -${pointsLedger.points} else 0 end), 0)::int`,
-      })
-      .from(pointsLedger)
-      .where(eq(pointsLedger.customerId, customerId)),
-  ]);
+    );
+  const [used] = await database
+    .select({
+      used: sql<number>`coalesce(sum(case when ${pointsLedger.points} < 0 then -${pointsLedger.points} when ${pointsLedger.type} = 'restore' then -${pointsLedger.points} else 0 end), 0)::int`,
+    })
+    .from(pointsLedger)
+    .where(eq(pointsLedger.customerId, customerId));
+
   return { lots, usedPoints: Math.max(0, used?.used ?? 0) };
 }
 

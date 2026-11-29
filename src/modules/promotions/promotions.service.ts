@@ -129,10 +129,9 @@ function columnsOf(definition: PromotionDefinition) {
 
 async function load(database: DbOrTx, rows: readonly PromotionRow[]): Promise<Loaded[]> {
   const ids = rows.map((row) => row.id);
-  const [branchRows, targetRows] = await Promise.all([
-    promotionsRepository.branchesOf(database, ids),
-    promotionsRepository.targetsOf(database, ids),
-  ]);
+  // Sequential: `database` may be a transaction, which runs one query at a time.
+  const branchRows = await promotionsRepository.branchesOf(database, ids);
+  const targetRows = await promotionsRepository.targetsOf(database, ids);
   return rows.map((row) => {
     const own = targetRows.filter((target) => target.promotionId === row.id);
     const pick = (exclusion: boolean) =>
@@ -279,14 +278,15 @@ async function checkReferences(database: DbOrTx, definition: PromotionDefinition
     target,
   }));
   const all = [...items, ...exclusions];
-  const [existing, branchIds, groupIds] = await Promise.all([
-    promotionsRepository.existingTargets(
-      database,
-      all.map((item) => item.target),
-    ),
-    promotionsRepository.activeBranchIds(database, definition.branchIds),
-    promotionsRepository.activeCustomerGroupIds(database, definition.eligibility.customerGroupIds),
-  ]);
+  const existing = await promotionsRepository.existingTargets(
+    database,
+    all.map((item) => item.target),
+  );
+  const branchIds = await promotionsRepository.activeBranchIds(database, definition.branchIds);
+  const groupIds = await promotionsRepository.activeCustomerGroupIds(
+    database,
+    definition.eligibility.customerGroupIds,
+  );
   const issues: Issue[] = [];
   for (const item of all) {
     if (!existing.has(`${item.target.type}:${item.target.id}`)) {

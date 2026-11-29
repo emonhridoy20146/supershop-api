@@ -1,4 +1,9 @@
-import { CASH_MOVEMENT_TYPES, PAYMENT_METHODS, SHIFT_STATUSES } from "@supershop/shared";
+import {
+  CASH_MOVEMENT_TYPES,
+  PAYMENT_METHODS,
+  SHIFT_STATUSES,
+  type ShiftReportDto,
+} from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -49,7 +54,7 @@ export const shifts = pgTable(
     denominations: jsonb().$type<Record<string, number>>(),
     closeNote: text(),
     /** The Z report as printed at close (POS-12), kept unchanged. */
-    zReport: jsonb(),
+    zReport: jsonb().$type<ShiftReportDto>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

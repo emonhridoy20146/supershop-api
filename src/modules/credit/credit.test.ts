@@ -30,13 +30,11 @@ async function scene() {
   const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
   const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
   const customerId = newId();
-  await db
-    .insert(customers)
-    .values({
-      id: customerId,
-      code: `C${customerId.slice(-7).toUpperCase()}`,
-      name: "Karim Traders",
-    });
+  await db.insert(customers).values({
+    id: customerId,
+    code: `C${customerId.slice(-7).toUpperCase()}`,
+    name: "Karim Traders",
+  });
   return { branch, terminal, owner, manager, cashier, customerId };
 }
 
@@ -162,16 +160,13 @@ describe("credit accounts (CRD-01, CRD-02)", () => {
       .set(world.manager.headers)
       .send({ customerId: world.customerId, limitPaisa: 500_000, reason: "Regular" });
     expect(refused.status).toBe(403);
-    const opened = await request(app)
-      .post(URL)
-      .set(world.manager.headers)
-      .send({
-        customerId: world.customerId,
-        limitPaisa: 0,
-        termsDays: 15,
-        graceDays: 3,
-        reason: "New",
-      });
+    const opened = await request(app).post(URL).set(world.manager.headers).send({
+      customerId: world.customerId,
+      limitPaisa: 0,
+      termsDays: 15,
+      graceDays: 3,
+      reason: "New",
+    });
     expect(opened.status).toBe(201);
     expect(opened.body.data).toMatchObject({
       customer: { id: world.customerId, name: "Karim Traders" },

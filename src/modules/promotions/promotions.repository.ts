@@ -137,35 +137,39 @@ export async function targetNames(
   const productIds = ids("product");
   const categoryIds = ids("category");
   const brandIds = ids("brand");
-  const [variantRows, productRows, categoryRows, brandRows] = await Promise.all([
+  // Sequential: `database` may be a transaction, which runs one query at a time.
+  const variantRows =
     variantIds.length === 0
       ? []
-      : database
+      : await database
           .select({
             id: variants.id,
             name: sql<string>`${variants.sku} || ' · ' || ${variants.name}`,
           })
           .from(variants)
-          .where(inArray(variants.id, variantIds)),
+          .where(inArray(variants.id, variantIds));
+  const productRows =
     productIds.length === 0
       ? []
-      : database
+      : await database
           .select({ id: products.id, name: products.name })
           .from(products)
-          .where(inArray(products.id, productIds)),
+          .where(inArray(products.id, productIds));
+  const categoryRows =
     categoryIds.length === 0
       ? []
-      : database
+      : await database
           .select({ id: categories.id, name: categories.name })
           .from(categories)
-          .where(inArray(categories.id, categoryIds)),
+          .where(inArray(categories.id, categoryIds));
+  const brandRows =
     brandIds.length === 0
       ? []
-      : database
+      : await database
           .select({ id: brands.id, name: brands.name })
           .from(brands)
-          .where(inArray(brands.id, brandIds)),
-  ]);
+          .where(inArray(brands.id, brandIds));
+
   for (const row of variantRows) names.set(`variant:${row.id}`, row.name);
   for (const row of productRows) names.set(`product:${row.id}`, row.name);
   for (const row of categoryRows) names.set(`category:${row.id}`, row.name);
