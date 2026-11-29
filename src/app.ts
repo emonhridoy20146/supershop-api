@@ -4,6 +4,7 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import { env } from "./config/env";
+import { loggedUrl } from "./lib/log-redact";
 import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middleware/error-handler";
 import { originCheck } from "./middleware/origin-check";
@@ -31,6 +32,10 @@ import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
 import { supplierProductsRouter, suppliersRouter } from "./modules/suppliers/suppliers.routes";
 import { savedViewsRouter } from "./modules/saved-views/saved-views.routes";
+import {
+  publicPurchaseOrdersRouter,
+  purchaseOrdersRouter,
+} from "./modules/purchasing/purchase-orders.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -57,7 +62,7 @@ export function createApp(options: AppOptions = {}): Express {
         req: (req: { id: unknown; method: string; url: string }) => ({
           id: req.id,
           method: req.method,
-          url: req.url,
+          url: loggedUrl(req.url),
         }),
         res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
       },
@@ -95,6 +100,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/catalog", catalogSearchRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
+  app.use("/api/v1/purchase-orders", purchaseOrdersRouter);
+  app.use("/api/v1/public/purchase-orders", publicPurchaseOrdersRouter);
 
   options.mount?.(app);
   app.use(notFound);

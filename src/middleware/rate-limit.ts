@@ -100,6 +100,14 @@ export const pinLimiter = limiter({
   message: "Too many PIN attempts. Sign in again with your password.",
 });
 
+/** 60 requests per minute per network address on the public purchase-order share links. */
+export const shareLinkLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 60,
+  keyGenerator: (req) => `share-link:${clientIp(req)}`,
+  message: "Too many requests. Try again in a minute.",
+});
+
 /** Runs a limiter inside another middleware (used by `requireAuth()` once the session is known). */
 export function applyLimiter(handler: RequestHandler, req: Request, res: Response): Promise<void> {
   return new Promise((resolve, reject) => {
