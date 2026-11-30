@@ -36,6 +36,8 @@ import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { saleLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as pointsService from "../customers/points.service";
@@ -655,6 +657,7 @@ async function createInTransaction(
   const ref = { refType: "sale", refId: body.id, businessDate };
   const lineRows = [];
   let anyNegative = false;
+  let costPaisa = paisa(0);
   for (const [index, line] of result.lines.entries()) {
     const item = itemsById.get(line.variantId);
     if (!item)
@@ -678,6 +681,7 @@ async function createInTransaction(
         wentNegative ||= issued.wentNegative;
       }
       unitCostPaisa = unitCostOf(value, milliQty(line.qtyMilli));
+      costPaisa = addPaisa(costPaisa, value);
     } else {
       const issued = await stockLedger.issue(tx, context, {
         branchId,
@@ -691,6 +695,7 @@ async function createInTransaction(
       });
       unitCostPaisa = issued.unitCostPaisa;
       wentNegative = issued.wentNegative;
+      costPaisa = addPaisa(costPaisa, paisa(issued.valuePaisa));
     }
     anyNegative ||= wentNegative;
     lineRows.push({
@@ -815,6 +820,23 @@ async function createInTransaction(
   await salesRepository.countCouponUse(tx, [...couponIds.values()]);
 
   // The drawer keeps the cash handed over less the change given back.
+  // ACC-02: the sale's journal entry (docs/07 §12), in the same transaction.
+  await posting.post(tx, context, {
+    sourceType: "sale",
+    sourceId: body.id,
+    businessDate,
+    branchId,
+    memo: `Sale ${invoiceNo}`,
+    lines: saleLines({
+      payments: result.payments,
+      changePaisa: totals.changePaisa,
+      netPaisa: totals.netPaisa,
+      vatPaisa: totals.vatPaisa,
+      roundingPaisa: totals.roundingPaisa,
+      costPaisa,
+    }),
+  });
+
   const cashIn = addPaisa(
     ...result.payments.filter((p) => p.method === "cash").map((p) => paisa(p.amountPaisa)),
   );
