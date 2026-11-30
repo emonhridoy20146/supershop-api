@@ -1,4 +1,4 @@
-import { businessDateOf, DOCUMENT_TYPES, yymmOf } from "@supershop/shared";
+import { businessDateOf, DOCUMENT_TYPES, fiscalYearOf } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -188,7 +188,7 @@ describe("terminals (ORG-03)", () => {
       .select()
       .from(numberSeries)
       .where(and(eq(numberSeries.terminalId, body.id), eq(numberSeries.docType, "sale")));
-    expect(invoices).toMatchObject({ prefix: "", nextNumber: 1 });
+    expect(invoices).toMatchObject({ prefix: "" });
     const duplicate = await request(app)
       .post("/api/v1/terminals")
       .set(owner.headers)
@@ -309,7 +309,8 @@ describe("number series (ORG-08)", () => {
     );
     const expected = Array.from(
       { length: 20 },
-      (_, index) => `QA-C1-${yymmOf(businessDate)}-${String(index + 1).padStart(6, "0")}`,
+      (_, index) =>
+        `QA-C1-${fiscalYearOf(businessDate).code}-${String(index + 1).padStart(6, "0")}`,
     );
     expect([...numbers].sort()).toEqual(expected);
 
@@ -323,7 +324,24 @@ describe("number series (ORG-08)", () => {
     const po = await db.transaction((tx) =>
       issueNumber(tx, { branchId: branch.id, docType: "purchase_order", businessDate }),
     );
-    expect(po).toBe(`PO-QA-${yymmOf(businessDate)}-000001`);
+    expect(po).toBe(`PO-QA-${fiscalYearOf(businessDate).code}-000001`);
+  });
+
+  it("restarts every series each fiscal year and keeps earlier years going (ORG-16)", async () => {
+    const branch = await buildBranch(db, { code: "FY" });
+    const terminal = await buildTerminal(db, { branchId: branch.id, code: "C1" });
+    const issue = (businessDate: string, docType: "sale" | "goods_receipt" = "sale") =>
+      db.transaction((tx) =>
+        issueNumber(tx, { branchId: branch.id, terminalId: terminal.id, docType, businessDate }),
+      );
+    expect(await issue("2026-06-29")).toBe("FY-C1-2526-000001");
+    expect(await issue("2026-06-30")).toBe("FY-C1-2526-000002");
+    expect(await issue("2026-07-01")).toBe("FY-C1-2627-000001");
+    expect(await issue("2027-01-15")).toBe("FY-C1-2627-000002");
+    // A document dated in the earlier year (a late goods receipt) continues that year's count.
+    expect(await issue("2026-06-30")).toBe("FY-C1-2526-000003");
+    expect(await issue("2026-07-02", "goods_receipt")).toBe("GRN-FY-2627-000001");
+    expect(await issue("2027-07-01")).toBe("FY-C1-2728-000001");
   });
 
   it("edits prefixes and only moves the next number forward", async () => {
@@ -345,7 +363,13 @@ describe("number series (ORG-08)", () => {
       .patch(`/api/v1/number-series/${po.id}`)
       .set(owner.headers)
       .send({ prefix: "pur", nextNumber: 500 });
-    expect(res.body.data).toMatchObject({ prefix: "PUR", nextNumber: 500 });
+    const fiscalYear = fiscalYearOf(businessDateOf(new Date()));
+    expect(res.body.data).toMatchObject({
+      prefix: "PUR",
+      nextNumber: 500,
+      fiscalYear: { code: fiscalYear.code, startsOn: fiscalYear.startsOn },
+    });
+    expect(res.body.data.preview).toMatch(new RegExp(`^PUR-.+-${fiscalYear.code}-000500$`));
     const back = await request(app)
       .patch(`/api/v1/number-series/${po.id}`)
       .set(owner.headers)

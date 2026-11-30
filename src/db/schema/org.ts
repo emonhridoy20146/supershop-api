@@ -236,7 +236,6 @@ export const numberSeries = pgTable(
     terminalId: uuid().references(() => terminals.id, restrict),
     docType: documentType().notNull(),
     prefix: text().notNull().default(""),
-    nextNumber: bigint({ mode: "number" }).notNull().default(1),
     padding: smallint().notNull().default(6),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -261,7 +260,30 @@ export const numberSeries = pgTable(
       sql`(${t.docType} = 'sale') = (${t.terminalId} is not null)`,
     ),
     check("number_series_prefix_ck", sql`${t.prefix} ~ '^[A-Z0-9]{0,6}$'`),
-    check("number_series_next_number_ck", sql`${t.nextNumber} >= 1`),
     check("number_series_padding_ck", sql`${t.padding} between 4 and 10`),
+  ],
+);
+
+/**
+ * The counter of a series in one fiscal year (ORG-16): numbers start again at 1 each fiscal year.
+ * `fiscal_year` is the calendar year the fiscal year starts in. Changed only while its series
+ * row is locked (`issueNumber`), so numbers stay gapless and are never reused.
+ */
+export const numberSeriesCounters = pgTable(
+  "number_series_counters",
+  {
+    id: id(),
+    seriesId: uuid()
+      .notNull()
+      .references(() => numberSeries.id, restrict),
+    fiscalYear: smallint().notNull(),
+    nextNumber: bigint({ mode: "number" }).notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("number_series_counters_series_fiscal_year_uq").on(t.seriesId, t.fiscalYear),
+    check("number_series_counters_next_number_ck", sql`${t.nextNumber} >= 1`),
+    check("number_series_counters_fiscal_year_ck", sql`${t.fiscalYear} between 2000 and 2999`),
   ],
 );

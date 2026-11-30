@@ -11,6 +11,7 @@ import {
   creditAccounts,
   customerLedger,
   numberSeries,
+  numberSeriesCounters,
   overrides,
   pointsLedger,
   saleInvoices,
@@ -233,11 +234,13 @@ describe("sale creation (task 3.9)", () => {
     expect(
       await db.select().from(saleInvoices).where(eq(saleInvoices.terminalId, world.terminal.id)),
     ).toEqual([]);
-    const [series] = await db
-      .select()
-      .from(numberSeries)
+    // The refused sale used no number: no counter of the terminal's series moved (ORG-16).
+    const counters = await db
+      .select({ nextNumber: numberSeriesCounters.nextNumber })
+      .from(numberSeriesCounters)
+      .innerJoin(numberSeries, eq(numberSeries.id, numberSeriesCounters.seriesId))
       .where(eq(numberSeries.terminalId, world.terminal.id));
-    expect(series?.nextNumber ?? 1).toBe(1);
+    expect(counters.every((row) => row.nextNumber === 1)).toBe(true);
     expect(await onHand(soap.variant.id, world.branch.id)).toBe(5000);
     const ok = await ring(world.cashier.headers, {
       lines: [{ variantId: soap.variant.id, qtyMilli: 1000 }],

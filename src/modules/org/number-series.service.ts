@@ -5,8 +5,10 @@ import {
   DEFAULT_DOCUMENT_PREFIXES,
   DEFAULT_NUMBER_PADDING,
   DOCUMENT_TYPES,
+  fiscalYearOf,
   formatDocumentNumber,
   isTerminalDocumentType,
+  type FiscalYear,
   type DocumentType,
   type NumberSeriesDto,
 } from "@supershop/shared";
@@ -73,8 +75,11 @@ export function setBranchInvoicePrefix(tx: Tx, branchId: string, prefix: string)
 
 /**
  * Takes the next number of a series inside the caller's transaction: the series row stays
- * locked until that transaction commits, so numbers are gapless and never reused (§6). A series
- * missing for a document type added in a later release is created with its defaults.
+ * locked until that transaction commits, so numbers are gapless and never reused (§6). Each
+ * fiscal year of the business date has its own counter, starting at 1 (ORG-16), and the number
+ * carries the fiscal-year code; a document dated in an earlier fiscal year still takes the next
+ * number of that year. A series missing for a document type added in a later release is created
+ * with its defaults.
  */
 export async function issueNumber(
   tx: Tx,
@@ -101,22 +106,37 @@ export async function issueNumber(
     locked = await seriesRepository.lockSeries(tx, lookup);
   }
   if (!locked) throw new Error("number series could not be created");
+  const fiscalYear = fiscalYearOf(
+    key.businessDate,
+    await seriesRepository.fiscalYearStartMonth(tx),
+  );
+  const counter = await seriesRepository.lockCounter(tx, locked.series.id, fiscalYear.startYear);
+  if (!counter) throw new Error("number series counter could not be created");
   const number = formatDocumentNumber({
     prefix: locked.series.prefix,
     branchCode: locked.branchCode,
     terminalCode: locked.terminalCode,
     businessDate: key.businessDate,
-    number: locked.series.nextNumber,
+    fiscalYear: fiscalYear.code,
+    number: counter.nextNumber,
     padding: locked.series.padding,
   });
-  await seriesRepository.updateSeries(tx, locked.series.id, {
-    nextNumber: locked.series.nextNumber + 1,
-  });
+  await seriesRepository.setCounter(tx, counter.id, counter.nextNumber + 1);
   return number;
 }
 
-function toDto(view: SeriesView, today: string): NumberSeriesDto {
+/** Today's fiscal year (ORG-16), the one the series screens show and edit. */
+async function currentFiscalYear(): Promise<{ today: string; fiscalYear: FiscalYear }> {
+  const today = businessDateOf(new Date());
+  return {
+    today,
+    fiscalYear: fiscalYearOf(today, await seriesRepository.fiscalYearStartMonth(db)),
+  };
+}
+
+function toDto(view: SeriesView, today: string, fiscalYear: FiscalYear): NumberSeriesDto {
   const { series } = view;
+  const nextNumber = Number(view.nextNumber);
   return {
     id: series.id,
     branch: { id: series.branchId, code: view.branchCode, name: view.branchName },
@@ -126,16 +146,23 @@ function toDto(view: SeriesView, today: string): NumberSeriesDto {
         : null,
     docType: series.docType,
     prefix: series.prefix,
-    nextNumber: series.nextNumber,
+    nextNumber,
     padding: series.padding,
     preview: formatDocumentNumber({
       prefix: series.prefix,
       branchCode: view.branchCode,
       terminalCode: view.terminalCode,
       businessDate: today,
-      number: series.nextNumber,
+      fiscalYear: fiscalYear.code,
+      number: nextNumber,
       padding: series.padding,
     }),
+    fiscalYear: {
+      code: fiscalYear.code,
+      label: fiscalYear.label,
+      startsOn: fiscalYear.startsOn,
+      endsOn: fiscalYear.endsOn,
+    },
     updatedAt: series.updatedAt.toISOString(),
   };
 }
@@ -152,11 +179,16 @@ export async function list(context: AuthedContext, branchId?: string): Promise<N
     : context.actor.branchIds === "all"
       ? "all"
       : [...context.actor.branchIds];
-  const today = businessDateOf(new Date());
-  return (await seriesRepository.listSeries(db, scope)).map((view) => toDto(view, today));
+  const { today, fiscalYear } = await currentFiscalYear();
+  return (await seriesRepository.listSeries(db, scope, fiscalYear.startYear)).map((view) =>
+    toDto(view, today, fiscalYear),
+  );
 }
 
-/** Edits a series (ORG-08): prefix and padding, and the next number only forwards. */
+/**
+ * Edits a series (ORG-08): prefix and padding, and the next number of the current fiscal year,
+ * only forwards (ORG-16).
+ */
 export async function update(
   context: AuthedContext,
   id: string,
@@ -167,7 +199,8 @@ export async function update(
     ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<NumberSeriesDto> {
-  const view = await seriesRepository.findSeries(db, id);
+  const { today, fiscalYear } = await currentFiscalYear();
+  const view = await seriesRepository.findSeries(db, id, fiscalYear.startYear);
   if (!view || !inScope(context, view.series.branchId)) throw notFound("Number series");
 
   await db.transaction(async (tx) => {
@@ -179,21 +212,25 @@ export async function update(
         "Someone else changed this series. Reload and try again.",
       );
     }
-    if (body.nextNumber !== undefined && body.nextNumber < series.nextNumber) {
+    const counter =
+      body.nextNumber !== undefined
+        ? await seriesRepository.lockCounter(tx, id, fiscalYear.startYear)
+        : undefined;
+    const current = counter?.nextNumber ?? Number(view.nextNumber);
+    if (body.nextNumber !== undefined && body.nextNumber < current) {
       throw ruleError(
         BUSINESS_RULES.NUMBER_SERIES_BACKWARDS,
         "The next number can only move forward",
-        {
-          field: "nextNumber",
-          current: series.nextNumber,
-        },
+        { field: "nextNumber", current, fiscalYear: fiscalYear.code },
       );
     }
     const changes = {
       ...(body.prefix !== undefined ? { prefix: body.prefix } : {}),
-      ...(body.nextNumber !== undefined ? { nextNumber: body.nextNumber } : {}),
       ...(body.padding !== undefined ? { padding: body.padding } : {}),
     };
+    if (counter && body.nextNumber !== undefined) {
+      await seriesRepository.setCounter(tx, counter.id, body.nextNumber);
+    }
     await seriesRepository.updateSeries(tx, id, {
       ...changes,
       updatedAt: new Date(),
@@ -204,11 +241,21 @@ export async function update(
       entityType: "number_series",
       entityId: id,
       branchId: series.branchId,
-      before: { prefix: series.prefix, nextNumber: series.nextNumber, padding: series.padding },
-      after: changes,
+      before: {
+        prefix: series.prefix,
+        padding: series.padding,
+        fiscalYear: fiscalYear.code,
+        nextNumber: current,
+      },
+      after: {
+        ...changes,
+        ...(body.nextNumber !== undefined
+          ? { fiscalYear: fiscalYear.code, nextNumber: body.nextNumber }
+          : {}),
+      },
     });
   });
-  const updated = await seriesRepository.findSeries(db, id);
+  const updated = await seriesRepository.findSeries(db, id, fiscalYear.startYear);
   if (!updated) throw notFound("Number series");
-  return toDto(updated, businessDateOf(new Date()));
+  return toDto(updated, today, fiscalYear);
 }

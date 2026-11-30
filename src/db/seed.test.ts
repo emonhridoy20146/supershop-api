@@ -16,6 +16,7 @@ import {
   branches,
   business,
   numberSeries,
+  numberSeriesCounters,
   permissions,
   rolePermissions,
   roles,
@@ -71,8 +72,9 @@ describe("seedDatabase", () => {
       expect(series.find((row) => row.docType === "purchase_order")).toMatchObject({
         prefix: "PO",
         terminalId: null,
-        nextNumber: 1,
       });
+      // Counters start per fiscal year with the first number issued (ORG-16).
+      expect(await tx.select().from(numberSeriesCounters)).toEqual([]);
 
       expect((await tx.select().from(units)).map((u) => u.code).sort()).toEqual(
         SEED_UNITS.map((u) => u.code).sort(),

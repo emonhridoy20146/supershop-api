@@ -1,6 +1,8 @@
-import { and, asc, eq, inArray, isNotNull, isNull, type SQL } from "drizzle-orm";
+import { DEFAULT_FISCAL_YEAR_START_MONTH } from "@supershop/shared";
+import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, numberSeries, terminals } from "../../db/schema";
+import { branches, business, numberSeries, numberSeriesCounters, terminals } from "../../db/schema";
+import { newId } from "../../lib/ids";
 
 export type NumberSeriesRow = typeof numberSeries.$inferSelect;
 
@@ -19,26 +21,83 @@ const columns = {
   terminalName: terminals.name,
 };
 
-export function listSeries(database: DbOrTx, branchIds: readonly string[] | "all") {
+/** Series with the next number of one fiscal year (1 when that year has issued nothing yet). */
+const withCounter = {
+  ...columns,
+  nextNumber: sql<string>`coalesce(${numberSeriesCounters.nextNumber}, 1)::text`,
+};
+
+function counterJoin(fiscalYear: number) {
+  return and(
+    eq(numberSeriesCounters.seriesId, numberSeries.id),
+    eq(numberSeriesCounters.fiscalYear, fiscalYear),
+  );
+}
+
+export function listSeries(
+  database: DbOrTx,
+  branchIds: readonly string[] | "all",
+  fiscalYear: number,
+) {
   const where: SQL | undefined =
     branchIds === "all" ? undefined : inArray(numberSeries.branchId, [...branchIds]);
   return database
-    .select(columns)
+    .select(withCounter)
     .from(numberSeries)
     .innerJoin(branches, eq(branches.id, numberSeries.branchId))
     .leftJoin(terminals, eq(terminals.id, numberSeries.terminalId))
+    .leftJoin(numberSeriesCounters, counterJoin(fiscalYear))
     .where(where)
     .orderBy(asc(branches.code), asc(terminals.code), asc(numberSeries.docType));
 }
 
-export async function findSeries(database: DbOrTx, id: string) {
+export async function findSeries(database: DbOrTx, id: string, fiscalYear: number) {
   const [row] = await database
-    .select(columns)
+    .select(withCounter)
     .from(numberSeries)
     .innerJoin(branches, eq(branches.id, numberSeries.branchId))
     .leftJoin(terminals, eq(terminals.id, numberSeries.terminalId))
+    .leftJoin(numberSeriesCounters, counterJoin(fiscalYear))
     .where(eq(numberSeries.id, id));
   return row;
+}
+
+/** The month the business's fiscal year starts in (ORG-16). */
+export async function fiscalYearStartMonth(database: DbOrTx): Promise<number> {
+  const [row] = await database
+    .select({ month: business.fiscalYearStartMonth })
+    .from(business)
+    .limit(1);
+  return row?.month ?? DEFAULT_FISCAL_YEAR_START_MONTH;
+}
+
+/**
+ * The counter of a series in a fiscal year, created at 1 when missing and locked until the
+ * transaction ends. Call it with the series row already locked.
+ */
+export async function lockCounter(tx: Tx, seriesId: string, fiscalYear: number) {
+  await tx
+    .insert(numberSeriesCounters)
+    .values({ id: newId(), seriesId, fiscalYear })
+    .onConflictDoNothing();
+  const [row] = await tx
+    .select()
+    .from(numberSeriesCounters)
+    .where(
+      and(
+        eq(numberSeriesCounters.seriesId, seriesId),
+        eq(numberSeriesCounters.fiscalYear, fiscalYear),
+      ),
+    )
+    .for("update");
+  return row;
+}
+
+export async function setCounter(tx: Tx, id: string, nextNumber: number): Promise<void> {
+  await tx
+    .update(numberSeriesCounters)
+    .set({ nextNumber, updatedAt: new Date() })
+    .where(eq(numberSeriesCounters.id, id));
 }
 
 /** Locks one series row (not the joined branch or terminal) until the transaction ends. */
