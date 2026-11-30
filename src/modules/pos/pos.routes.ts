@@ -1,9 +1,16 @@
-import { idParamSchema, idSchema } from "@supershop/shared";
+import {
+  idParamSchema,
+  idSchema,
+  posEventListQuerySchema,
+  recordPosEventsBodySchema,
+} from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requireBranch, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import { listMeta } from "../../lib/pagination";
+import * as eventsService from "./pos-events.service";
 import * as posService from "./pos.service";
 
 /** /api/v1/pos — what the web POS loads and looks up while ringing up bills (task 3.8). */
@@ -25,6 +32,16 @@ posRouter.get(
       return;
     }
     res.json({ data: await posService.catalog(context) });
+  },
+);
+
+posRouter.get(
+  "/terminals",
+  requireAuth(),
+  requirePermission("pos.access"),
+  requireBranch(),
+  async (req, res) => {
+    res.json({ data: await posService.terminals(authedCtx(req)) });
   },
 );
 
@@ -55,5 +72,32 @@ posRouter.get(
   async (req, res) => {
     const { params } = input(req, customerSchemas);
     res.json({ data: await posService.customer(authedCtx(req), params.id) });
+  },
+);
+
+const recordSchemas = { body: recordPosEventsBodySchema };
+/** POS-02/POS-21: bills cancelled before payment and removed lines, reported by the counter. */
+posRouter.post(
+  "/events",
+  requireAuth(),
+  requirePermission("pos.access"),
+  requireBranch(),
+  validate(recordSchemas),
+  async (req, res) => {
+    const { body } = input(req, recordSchemas);
+    res.status(201).json({ data: await eventsService.record(authedCtx(req), body) });
+  },
+);
+
+const eventListSchemas = { query: posEventListQuerySchema };
+posRouter.get(
+  "/events",
+  requireAuth(),
+  requirePermission("sale.activity.view"),
+  validate(eventListSchemas),
+  async (req, res) => {
+    const { query } = input(req, eventListSchemas);
+    const result = await eventsService.list(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
   },
 );

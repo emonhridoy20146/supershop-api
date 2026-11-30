@@ -8,13 +8,21 @@ import {
   bundleComponents,
   categories,
   governmentPrices,
+  posEvents,
   priceTiers,
   purchaseLimits,
+  terminals,
   variantBranch,
   variants,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
-import { buildBranch, buildCategory, buildProduct, buildRole } from "../../test/builders";
+import {
+  buildBranch,
+  buildCategory,
+  buildProduct,
+  buildRole,
+  buildTerminal,
+} from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 
 const app = createApp();
@@ -267,5 +275,122 @@ describe("POS catalog (3.8)", () => {
       creditAvailablePaisa: null,
       purchasedMilli: {},
     });
+  });
+});
+
+describe("counter set-up for the POS (CAT-06, task 3.13)", () => {
+  it("lists the branch's active counters to cashiers, and sends scale codes and formats", async () => {
+    const { branch, other, owner, cashier } = await scene();
+    const till = await buildTerminal(db, { branchId: branch.id });
+    const closed = await buildTerminal(db, { branchId: branch.id });
+    await db.update(terminals).set({ isActive: false }).where(eq(terminals.id, closed.id));
+    await buildTerminal(db, { branchId: other.id });
+    const listed = await request(app).get("/api/v1/pos/terminals").set(cashier.headers);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data).toEqual([
+      { id: till.id, code: till.code, name: till.name, type: till.type },
+    ]);
+    expect(Object.keys(listed.body.data[0]).sort()).toEqual(["code", "id", "name", "type"]);
+
+    const cheese = await buildProduct(db, { saleType: "weight", variant: { pricePaisa: 90_000 } });
+    const code = String(10_000 + (Date.now() % 89_999));
+    const set = await request(app)
+      .patch(`/api/v1/variants/${cheese.variant.id}`)
+      .set(owner.headers)
+      .send({ scaleCode: code });
+    expect(set.status).toBe(200);
+    expect(set.body.data.scaleCode).toBe(code);
+    const other2 = await buildProduct(db, { saleType: "weight" });
+    const twice = await request(app)
+      .patch(`/api/v1/variants/${other2.variant.id}`)
+      .set(owner.headers)
+      .send({ scaleCode: code });
+    expect(twice.status).toBe(409);
+    expect(twice.body.error.details).toMatchObject({ field: "scaleCode" });
+
+    const catalog: PosCatalogDto = (
+      await request(app).get("/api/v1/pos/catalog").set(cashier.headers)
+    ).body.data;
+    expect(catalog.items.find((item) => item.variantId === cheese.variant.id)?.scaleCode).toBe(
+      code,
+    );
+    expect(catalog.scaleFormats).toEqual([{ prefix: "2", valueKind: "weight" }]);
+  });
+});
+
+describe("counter activity (POS-02, POS-21)", () => {
+  it("keeps cancelled bills and removed lines with who, where and why, for managers", async () => {
+    const { branch, other, cashier } = await scene();
+    const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
+    const stranger = await actor({ roles: ["manager"], branchIds: [other.id] }, other.id);
+    const soap = await buildProduct(db, { variant: { pricePaisa: 3333 } });
+    const cartId = newId();
+    const removed = {
+      id: newId(),
+      type: "line_removed",
+      occurredAt: new Date(Date.now() - 60_000).toISOString(),
+      cartId,
+      lines: [{ variantId: soap.variant.id, qtyMilli: 1500, unitPricePaisa: 3333 }],
+      reason: "Customer changed their mind",
+    };
+    const cancelled = {
+      ...removed,
+      id: newId(),
+      type: "bill_cancelled",
+      occurredAt: new Date().toISOString(),
+      lines: [{ variantId: soap.variant.id, qtyMilli: 3000, unitPricePaisa: 3333 }],
+      reason: "Card declined, customer left",
+    };
+    const sent = await request(app)
+      .post("/api/v1/pos/events")
+      .set(cashier.headers)
+      .send({ events: [removed, cancelled] });
+    expect(sent.status).toBe(201);
+    expect(sent.body.data).toMatchObject([
+      {
+        id: removed.id,
+        type: "line_removed",
+        cartId,
+        cashier: { id: cashier.id },
+        branch: { id: branch.id },
+        // 1.5 × ৳33.33 = ৳49.995 → ৳50.00 (half-up), worked out by the server.
+        lines: [{ variant: { id: soap.variant.id, sku: soap.variant.sku }, amountPaisa: 5000 }],
+        amountPaisa: 5000,
+      },
+      { id: cancelled.id, type: "bill_cancelled", amountPaisa: 9999 },
+    ]);
+    // Sending the batch again (an offline counter retrying) records nothing twice.
+    const again = await request(app)
+      .post("/api/v1/pos/events")
+      .set(cashier.headers)
+      .send({ events: [removed] });
+    expect(again.status).toBe(201);
+    expect(await db.select().from(posEvents).where(eq(posEvents.cartId, cartId))).toHaveLength(2);
+    // The record cannot be changed afterwards.
+    await expect(
+      db.update(posEvents).set({ reason: "x" }).where(eq(posEvents.id, removed.id)),
+    ).rejects.toThrow();
+
+    expect((await request(app).get("/api/v1/pos/events").set(cashier.headers)).status).toBe(403);
+    const listed = await request(app)
+      .get(`/api/v1/pos/events?cashierId=${cashier.id}&type=line_removed`)
+      .set(manager.headers);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.map((event: { id: string }) => event.id)).toEqual([removed.id]);
+    expect(listed.body.meta).toMatchObject({ total: 1 });
+    const theirs = await request(app)
+      .get(`/api/v1/pos/events?cashierId=${cashier.id}`)
+      .set(stranger.headers);
+    expect(theirs.body.data).toEqual([]);
+
+    const future = await request(app)
+      .post("/api/v1/pos/events")
+      .set(cashier.headers)
+      .send({
+        events: [
+          { ...removed, id: newId(), occurredAt: new Date(Date.now() + 3_600_000).toISOString() },
+        ],
+      });
+    expect(future.status).toBe(400);
   });
 });

@@ -1,5 +1,6 @@
 import {
   OVERRIDE_TYPES,
+  POS_EVENT_TYPES,
   REFUND_CHANNELS,
   SALE_CHANNELS,
   SALE_CHARGE_TYPES,
@@ -549,5 +550,55 @@ export const receiptLinks = pgTable(
       .onUpdate("restrict"),
     index("receipt_links_sale_idx").on(t.saleId),
     index("receipt_links_created_by_idx").on(t.createdBy),
+  ],
+);
+
+export const posEventType = pgEnum("pos_event_type", POS_EVENT_TYPES);
+
+/** What a counter line looked like when it was removed or its bill cancelled (POS-02, POS-21). */
+export interface PosEventLine {
+  readonly variantId: string;
+  readonly sku: string;
+  readonly name: string;
+  readonly qtyMilli: number;
+  readonly unitPricePaisa: number;
+  readonly amountPaisa: number;
+}
+
+/**
+ * Counter activity that leaves no sale behind: bills cancelled before payment and lines removed
+ * from a bill (POS-02), the raw material of the suspicious-activity signals (POS-21, task 4.10).
+ * Append-only (SS001).
+ */
+export const posEvents = pgTable(
+  "pos_events",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid().references(() => terminals.id, restrict),
+    shiftId: uuid().references(() => shifts.id, restrict),
+    cashierId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    type: posEventType().notNull(),
+    occurredAt: timestamptz().notNull(),
+    recordedAt: timestamptz().notNull().defaultNow(),
+    businessDate: date({ mode: "string" }).notNull(),
+    cartId: uuid().notNull(),
+    lines: jsonb().$type<PosEventLine[]>().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+    reason: text().notNull(),
+    approvalId: uuid().references(() => overrides.id, restrict),
+  },
+  (t) => [
+    index("pos_events_branch_idx").on(t.branchId, t.occurredAt),
+    index("pos_events_cashier_idx").on(t.cashierId, t.occurredAt),
+    index("pos_events_shift_id_idx").on(t.shiftId),
+    index("pos_events_terminal_id_idx").on(t.terminalId),
+    index("pos_events_approval_id_idx").on(t.approvalId),
+    index("pos_events_cart_idx").on(t.cartId),
+    check("pos_events_amount_ck", sql`${t.amountPaisa} >= 0`),
   ],
 );

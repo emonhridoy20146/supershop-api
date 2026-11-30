@@ -60,6 +60,7 @@ export function items(database: DbOrTx, branchId: string, variantIds: readonly s
       mrpPaisa: variants.mrpPaisa,
       branchPricePaisa: variantBranch.pricePaisa,
       unitCode: units.code,
+      scaleCode: variants.scaleCode,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))

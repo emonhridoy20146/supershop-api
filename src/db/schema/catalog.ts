@@ -197,6 +197,8 @@ export const variants = pgTable(
     isDefault: boolean().notNull().default(false),
     status: productStatus().notNull().default("active"),
     sortOrder: integer().notNull().default(0),
+    /** CAT-06: five-digit code printed on scale labels (weight or price embedded). */
+    scaleCode: text(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -204,6 +206,8 @@ export const variants = pgTable(
     updatedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
+    uniqueIndex("variants_scale_code_uq").on(t.scaleCode),
+    check("variants_scale_code_ck", sql`${t.scaleCode} ~ '^[0-9]{5}$'`),
     uniqueIndex("variants_product_default_uq")
       .on(t.productId)
       .where(sql`${t.isDefault}`),

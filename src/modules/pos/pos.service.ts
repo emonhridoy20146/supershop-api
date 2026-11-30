@@ -8,6 +8,8 @@ import {
   normalizeCouponCode,
   sha256Hex,
   type PosCatalogDto,
+  type PosTerminalDto,
+  type ScaleBarcodeFormat,
   type PricingCoupon,
   type PricingCustomer,
 } from "@supershop/shared";
@@ -16,7 +18,13 @@ import { notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import { resolveBranchId } from "../inventory/scope";
 import * as storeCreditService from "../customers/store-credit.service";
-import { paymentSettings, receiptSettings } from "../org/settings.service";
+import {
+  displaySettings,
+  getSetting,
+  paymentSettings,
+  receiptSettings,
+} from "../org/settings.service";
+import * as terminalsRepository from "../org/terminals.repository";
 import * as snapshotRepository from "./snapshot.repository";
 import * as snapshot from "./snapshot.service";
 
@@ -30,6 +38,7 @@ export async function catalogVersion(context: AuthedContext): Promise<string> {
   const max = await snapshotRepository.catalogVersion(db);
   const payments = await paymentSettings(branchId);
   const receipt = await receiptSettings(branchId);
+  const display = await displaySettings(branchId);
   return sha256Hex(
     canonicalJson({
       max,
@@ -38,6 +47,7 @@ export async function catalogVersion(context: AuthedContext): Promise<string> {
       rules,
       payments,
       receipt,
+      display,
       withStock: context.actor.permissions.has("stock.view"),
     }),
   ).slice(0, 32);
@@ -69,7 +79,35 @@ export async function catalog(context: AuthedContext): Promise<PosCatalogDto> {
     promotions,
     payments: await paymentSettings(branchId),
     receipt: await receiptSettings(branchId),
+    display: await displaySettings(branchId),
+    scaleFormats: await scaleFormats(branchId),
   };
+}
+
+/** CAT-06: how the branch's scale labels are read (prefix and embedded value). */
+async function scaleFormats(branchId: string): Promise<ScaleBarcodeFormat[]> {
+  return [
+    {
+      prefix: await getSetting("pos.scaleBarcodePrefix", branchId),
+      valueKind: await getSetting("pos.scaleBarcodeValue", branchId),
+    },
+  ];
+}
+
+/** Active counters of the acting branch, for a cashier choosing where to open a shift. */
+export async function terminals(context: AuthedContext): Promise<PosTerminalDto[]> {
+  const branchId = resolveBranchId(context);
+  const result = await terminalsRepository.listTerminals(
+    db,
+    { status: "active", branchId, scope: new Set([branchId]) },
+    { page: 1, pageSize: 200, sort: { field: "code", direction: "asc" } },
+  );
+  return result.rows.map(({ terminal }) => ({
+    id: terminal.id,
+    code: terminal.code,
+    name: terminal.name,
+    type: terminal.type,
+  }));
 }
 
 /** A coupon typed at the counter, as the engine sees it (for this customer, when given). */

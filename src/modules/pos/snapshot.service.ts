@@ -126,6 +126,7 @@ export async function pricingItems(
         packQtyMilli: code.packQtyMilli,
       })),
       unitCode: row.unitCode,
+      scaleCode: row.scaleCode,
       bundle: bundlesBy.has(row.variantId)
         ? { components: bundlesBy.get(row.variantId) ?? [] }
         : null,

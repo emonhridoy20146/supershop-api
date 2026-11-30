@@ -12,7 +12,12 @@ export interface FilePurposeRule {
   readonly accepts: readonly DetectedType[];
   /** Any one of these permissions allows the upload. */
   readonly uploadAnyOf: readonly Permission[];
-  readonly image: { readonly maxWidth: number; readonly maxHeight: number };
+  readonly image: {
+    readonly maxWidth: number;
+    readonly maxHeight: number;
+    /** Re-encode without loss (QR codes must stay scannable). */
+    readonly lossless?: boolean;
+  };
 }
 
 export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> = {
@@ -45,6 +50,22 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     accepts: ["jpeg", "png", "webp"],
     uploadAnyOf: ["product.create", "product.update", "category.manage"],
     image: { maxWidth: 1600, maxHeight: 1600 },
+  },
+  // Customer-display logo and idle pictures (CFD-02), set up with the branch's settings.
+  display_image: {
+    maxBytes: FILE_PURPOSE_LIMITS.display_image.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.display_image.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["settings.update"],
+    image: { maxWidth: 1920, maxHeight: 1920 },
+  },
+  // Static merchant QR codes per payment method (CFD-04).
+  payment_qr: {
+    maxBytes: FILE_PURPOSE_LIMITS.payment_qr.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.payment_qr.visibility,
+    accepts: ["png", "webp", "jpeg"],
+    uploadAnyOf: ["settings.update"],
+    image: { maxWidth: 1200, maxHeight: 1200, lossless: true },
   },
 };
 

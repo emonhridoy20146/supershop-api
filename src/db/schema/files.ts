@@ -8,6 +8,8 @@ export const filePurpose = pgEnum("file_purpose", [
   "business_logo",
   "document_attachment",
   "catalog_image",
+  "display_image",
+  "payment_qr",
 ]);
 export const fileVisibility = pgEnum("file_visibility", ["public", "private"]);
 

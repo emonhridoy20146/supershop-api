@@ -10,6 +10,7 @@ import {
   type VariantDto,
 } from "@supershop/shared";
 import { db, type Tx } from "../../db/client";
+import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
@@ -108,46 +109,57 @@ export async function update(
     mrpPaisa?: number | null | undefined;
     isDefault?: true | undefined;
     sortOrder?: number | undefined;
+    scaleCode?: string | null | undefined;
     ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<VariantDto> {
   const changes = changesOf(body);
-  await db.transaction(async (tx) => {
-    const { variant: current } = await lockForChange(tx, id);
-    assertFresh(current, body.ifUnmodifiedSince, "variant");
-    if (
-      changes.mrpPaisa !== undefined &&
-      changes.mrpPaisa !== null &&
-      changes.mrpPaisa !== current.mrpPaisa
-    ) {
-      await assertMrpCoversPrices(tx, current, changes.mrpPaisa);
-    }
-    const now = new Date();
-    if (changes.isDefault && !current.isDefault) {
-      if (current.status === "blocked") {
-        throw ruleError(
-          BUSINESS_RULES.LAST_VARIANT,
-          "A blocked variant cannot be the default; unblock it first",
-          { field: "isDefault" },
-        );
+  await db
+    .transaction(async (tx) => {
+      const { variant: current } = await lockForChange(tx, id);
+      assertFresh(current, body.ifUnmodifiedSince, "variant");
+      if (
+        changes.mrpPaisa !== undefined &&
+        changes.mrpPaisa !== null &&
+        changes.mrpPaisa !== current.mrpPaisa
+      ) {
+        await assertMrpCoversPrices(tx, current, changes.mrpPaisa);
       }
-      await variantsRepository.clearDefault(tx, current.productId, now);
-    }
-    const updated = await variantsRepository.updateVariant(tx, id, {
-      ...changes,
-      updatedAt: now,
-      updatedBy: context.actor.id,
+      const now = new Date();
+      if (changes.isDefault && !current.isDefault) {
+        if (current.status === "blocked") {
+          throw ruleError(
+            BUSINESS_RULES.LAST_VARIANT,
+            "A blocked variant cannot be the default; unblock it first",
+            { field: "isDefault" },
+          );
+        }
+        await variantsRepository.clearDefault(tx, current.productId, now);
+      }
+      const updated = await variantsRepository.updateVariant(tx, id, {
+        ...changes,
+        updatedAt: now,
+        updatedBy: context.actor.id,
+      });
+      await touchProduct(tx, context, current.productId, now);
+      await audit.record(tx, context, {
+        action: "variant.updated",
+        entityType: "variant",
+        entityId: id,
+        branchId: null,
+        before: variantSnapshot(current),
+        after: variantSnapshot(updated),
+      });
+    })
+    .catch((error: unknown) => {
+      // CAT-06: one scale code stands for one SKU.
+      if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "variants_scale_code_uq")) {
+        throw conflictError(CONFLICT_REASONS.DUPLICATE, "Another SKU already has this scale code", {
+          field: "scaleCode",
+        });
+      }
+      throw error;
     });
-    await touchProduct(tx, context, current.productId, now);
-    await audit.record(tx, context, {
-      action: "variant.updated",
-      entityType: "variant",
-      entityId: id,
-      branchId: null,
-      before: variantSnapshot(current),
-      after: variantSnapshot(updated),
-    });
-  });
   return dtoOf(context, id);
 }
 

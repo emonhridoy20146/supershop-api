@@ -40,7 +40,7 @@ const MAX_INPUT_PIXELS = 40_000_000;
 export async function processFile(
   data: Buffer,
   type: DetectedType,
-  limits: { maxWidth: number; maxHeight: number },
+  limits: { maxWidth: number; maxHeight: number; lossless?: boolean | undefined },
 ): Promise<ProcessedFile> {
   if (type === "pdf") {
     return { bytes: data, mime: "application/pdf", extension: "pdf", width: null, height: null };
@@ -56,7 +56,7 @@ export async function processFile(
       fit: "inside",
       withoutEnlargement: true,
     })
-    .webp({ quality: 82 })
+    .webp(limits.lossless ? { lossless: true } : { quality: 82 })
     .toBuffer({ resolveWithObject: true });
   return { bytes, mime: "image/webp", extension: "webp", width: info.width, height: info.height };
 }

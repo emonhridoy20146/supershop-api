@@ -1,6 +1,8 @@
 import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
+  SETTING_DEFINITIONS,
+  type CustomerDisplaySettingsDto,
   type PaymentMethod,
   type PaymentSettingsDto,
   type ReceiptSettingsDto,
@@ -16,6 +18,7 @@ import { AppError, conflictError, forbidden, notFound, ruleError } from "../../l
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { fileRef, requireFileFor } from "../files/files.service";
 import { loadVisible as loadVisibleBranch } from "./branches.service";
 import * as settingsRepository from "./settings.repository";
 import type { SettingRow } from "./settings.repository";
@@ -84,6 +87,48 @@ export async function getSetting<K extends SettingKey>(
   return (parsed.success ? parsed.data : definition.defaultValue) as SettingValue<K>;
 }
 
+/** Settings that name uploaded pictures must name files of the right kind (CFD-02, CFD-04). */
+async function assertSettingFiles(key: SettingKey, value: unknown): Promise<void> {
+  const wanted: { id: string; purpose: "display_image" | "payment_qr"; path: string }[] = [];
+  if (key === "display.logoFileId" && typeof value === "string" && value !== "") {
+    wanted.push({ id: value, purpose: "display_image", path: "value" });
+  }
+  if (key === "display.idleImageFileIds" && Array.isArray(value)) {
+    value.forEach((id, index) => {
+      if (typeof id === "string") {
+        wanted.push({ id, purpose: "display_image", path: `value.${index}` });
+      }
+    });
+  }
+  if (key === "payments.qrImages") {
+    const rows = SETTING_DEFINITIONS["payments.qrImages"].schema.parse(value);
+    rows.forEach((row, index) =>
+      wanted.push({ id: row.fileId, purpose: "payment_qr", path: `value.${index}.fileId` }),
+    );
+  }
+  for (const file of wanted) await requireFileFor(file.id, file.purpose, file.path);
+}
+
+/** The branch's customer display (CFD-02) with the pictures' addresses. */
+export async function displaySettings(
+  branchId: string,
+  database: DbOrTx = db,
+): Promise<CustomerDisplaySettingsDto> {
+  const logoId = await getSetting("display.logoFileId", branchId, database);
+  const imageIds = await getSetting("display.idleImageFileIds", branchId, database);
+  const logo = await fileRef(logoId === "" ? null : logoId, database);
+  const idleImages = [];
+  for (const id of imageIds) {
+    const ref = await fileRef(id, database);
+    if (ref) idleImages.push({ fileId: ref.id, url: ref.url });
+  }
+  return {
+    logo: logo ? { fileId: logo.id, url: logo.url } : null,
+    idleImages,
+    idleImageSeconds: await getSetting("display.idleImageSeconds", branchId, database),
+  };
+}
+
 /** The branch's receipt layout (ORG-06): the `receipt.*` settings, read one after another. */
 export async function receiptSettings(
   branchId: string,
@@ -106,9 +151,15 @@ export async function paymentSettings(
   branchId: string,
   database: DbOrTx = db,
 ): Promise<PaymentSettingsDto> {
+  const qrImages = [];
+  for (const row of await getSetting("payments.qrImages", branchId, database)) {
+    const ref = await fileRef(row.fileId, database);
+    if (ref) qrImages.push({ method: row.method, fileId: ref.id, url: ref.url });
+  }
   return {
     enabledMethods: await getSetting("payments.enabledMethods", branchId, database),
     accounts: await getSetting("payments.accounts", branchId, database),
+    qrImages,
   };
 }
 
@@ -160,6 +211,7 @@ export async function update(
       })),
     );
   }
+  await assertSettingFiles(key, parsed.data);
   const current = await settingsRepository.findSetting(db, key, branchId);
   if (
     current &&

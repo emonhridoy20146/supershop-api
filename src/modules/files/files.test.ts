@@ -5,7 +5,14 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, files } from "../../db/schema";
-import { buildBusiness, buildRole, buildSession, buildUser } from "../../test/builders";
+import {
+  buildBranch,
+  buildBusiness,
+  buildRole,
+  buildSession,
+  buildUser,
+} from "../../test/builders";
+import { actor as branchActor } from "../inventory/doc-test-helpers";
 import { cookieHeaders } from "../../test/http";
 import { detectType } from "./inspect";
 
@@ -231,5 +238,51 @@ describe("business logo", () => {
     expect(row).toMatchObject({ ownerType: "business" });
     const me = await request(app).get("/api/v1/auth/me").set(owner.headers);
     expect(me.body.data.business.logoUrl).toBe(uploaded.body.data.url);
+  });
+});
+
+describe("customer display and payment QR pictures (CFD-02, CFD-04)", () => {
+  it("sets a branch's display pictures and merchant QR codes and sends them to the counter", async () => {
+    const branch = await buildBranch(db);
+    const owner = await branchActor({ roles: ["owner"] }, branch.id);
+    const cashier = await branchActor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+    const picture = await sharp({
+      create: { width: 40, height: 30, channels: 3, background: "#123456" },
+    })
+      .png()
+      .toBuffer();
+    const logo = await upload(owner.headers, "display_image", picture, "logo.png", "image/png");
+    expect(logo.status).toBe(201);
+    const qr = await upload(owner.headers, "payment_qr", picture, "bkash.png", "image/png");
+    expect(qr.status).toBe(201);
+    // A cashier cannot upload display pictures.
+    expect(
+      (await upload(cashier.headers, "payment_qr", picture, "x.png", "image/png")).status,
+    ).toBe(403);
+
+    const put = (key: string, value: unknown) =>
+      request(app)
+        .put(`/api/v1/settings/${key}`)
+        .set(owner.headers)
+        .send({ value, branchId: branch.id });
+    // A file of another kind (or none) is refused.
+    const wrong = await put("payments.qrImages", [{ method: "bkash", fileId: logo.body.data.id }]);
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error.details).toMatchObject([{ path: "value.0.fileId" }]);
+    expect((await put("display.logoFileId", logo.body.data.id)).status).toBe(200);
+    expect((await put("display.idleImageFileIds", [logo.body.data.id])).status).toBe(200);
+    expect(
+      (await put("payments.qrImages", [{ method: "bkash", fileId: qr.body.data.id }])).status,
+    ).toBe(200);
+
+    const catalog = (await request(app).get("/api/v1/pos/catalog").set(cashier.headers)).body.data;
+    expect(catalog.display).toEqual({
+      logo: { fileId: logo.body.data.id, url: logo.body.data.url },
+      idleImages: [{ fileId: logo.body.data.id, url: logo.body.data.url }],
+      idleImageSeconds: 8,
+    });
+    expect(catalog.payments.qrImages).toEqual([
+      { method: "bkash", fileId: qr.body.data.id, url: qr.body.data.url },
+    ]);
   });
 });
