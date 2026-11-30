@@ -12,6 +12,9 @@ import {
   BUSINESS_RULES,
   businessDateOf,
   CONFLICT_REASONS,
+  firstBrokenLink,
+  INVOICE_CHAIN_GENESIS,
+  invoiceChainHash,
   MILLI,
   paisa,
   priceCart,
@@ -106,6 +109,7 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       billDiscountPaisa: item.billDiscountPaisa,
       netPaisa: item.netPaisa,
       vatRateBp: item.vatRateBp,
+      vatExempt: item.vatExempt,
       vatPaisa: item.vatPaisa,
       returnedMilli: item.returnedMilli,
       ...(showCost ? { unitCostPaisa: item.unitCostPaisa } : {}),
@@ -732,13 +736,32 @@ async function createInTransaction(
     needsReview: flagged,
     reviewNotes: flagged ? reviewNotes : null,
   });
+  // VAT-20: the invoice joins its counter's hash chain (the series lock already serialises it).
+  const head = await salesRepository.lockChainHead(tx, shift.terminalId, INVOICE_CHAIN_GENESIS);
+  if (!head) throw new AppError("INTERNAL", "invoice chain head missing");
+  const chainSeq = head.lastSeq + 1;
+  const hash = invoiceChainHash(head.lastHash, {
+    seq: chainSeq,
+    invoiceNo,
+    saleId: body.id,
+    soldAt: soldAt.toISOString(),
+    branchId,
+    terminalId: shift.terminalId,
+    totalPaisa: totals.totalPaisa,
+    vatPaisa: totals.vatPaisa,
+    pricingHash: result.pricingHash,
+  });
   await salesRepository.insertAnchor(tx, {
     invoiceNo,
     saleId: body.id,
     soldAt,
     branchId,
     terminalId: shift.terminalId,
+    chainSeq,
+    prevHash: head.lastHash,
+    hash,
   });
+  await salesRepository.advanceChainHead(tx, shift.terminalId, chainSeq, hash);
   await salesRepository.insertItems(tx, lineRows);
   await salesRepository.insertPayments(
     tx,
@@ -914,4 +937,54 @@ export async function review(context: AuthedContext, id: string, note: string): 
     });
   });
   return toDto(context, id, anchor.soldAt);
+}
+
+/**
+ * VAT-20: checks a counter's invoice chain from its first chained invoice to its head. A break
+ * means an invoice was changed, removed or inserted outside the API.
+ */
+export async function verifyInvoiceChain(
+  context: AuthedContext,
+  terminalId: string,
+): Promise<{
+  readonly terminalId: string;
+  readonly checked: number;
+  readonly intact: boolean;
+  readonly brokenAt: { readonly seq: number | null; readonly invoiceNo: string } | null;
+}> {
+  const rows = await salesRepository.chainOf(db, terminalId);
+  const [first] = rows;
+  if (first) assertBranchInScope(context, first.branchId);
+  const records = rows.map((row) => ({
+    seq: row.seq ?? 0,
+    invoiceNo: row.invoiceNo,
+    saleId: row.saleId,
+    soldAt: row.soldAt.toISOString(),
+    branchId: row.branchId,
+    terminalId: row.terminalId,
+    totalPaisa: row.totalPaisa,
+    vatPaisa: row.vatPaisa,
+    pricingHash: row.pricingHash,
+    prevHash: row.prevHash ?? "",
+    hash: row.hash ?? "",
+  }));
+  let broken = firstBrokenLink(records);
+  // The head must point at the last record, so a removed newest invoice shows too.
+  const head = await salesRepository.findChainHead(db, terminalId);
+  const last = records.at(-1);
+  if (
+    broken < 0 &&
+    head &&
+    (head.lastSeq !== records.length || (last && head.lastHash !== last.hash))
+  ) {
+    broken = records.length;
+  }
+  const at = broken < 0 ? null : (records[broken] ?? null);
+  return {
+    terminalId,
+    checked: records.length,
+    intact: broken < 0,
+    brokenAt:
+      broken < 0 ? null : { seq: at?.seq ?? head?.lastSeq ?? null, invoiceNo: at?.invoiceNo ?? "" },
+  };
 }

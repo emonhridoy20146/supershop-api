@@ -104,6 +104,7 @@ export async function pricingItems(
       status: stricter(row.productStatus, row.variantStatus),
       saleBlockedReason: tobaccoSaleBlock(row, nearSite),
       vatRateBp: row.vatRateBp,
+      vatExempt: row.vatExempt,
       basePricePaisa: row.basePricePaisa,
       zonePricePaisa: groups.prices.get(row.variantId) ?? null,
       branchPricePaisa: row.branchPricePaisa,

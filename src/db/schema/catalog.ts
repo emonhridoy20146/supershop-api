@@ -163,6 +163,8 @@ export const products = pgTable(
     restrictedClass: restrictedClass(),
     /** PRC-17: promotions skip this product. */
     promotionExcluded: boolean().notNull().default(false),
+    /** VAT-17: exempt supply, distinct from a 0 % rate. */
+    vatExempt: boolean().notNull().default(false),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

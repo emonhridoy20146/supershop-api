@@ -225,6 +225,20 @@
       "when": 1796014481274,
       "tag": "0031_credit_account_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796014963197,
+      "tag": "0032_vat_exempt",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796015045658,
+      "tag": "0033_invoice_chain",
+      "breakpoints": true
     }
   ]
 }

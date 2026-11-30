@@ -13,6 +13,7 @@ import type { heldCartSchema } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import type { z } from "zod";
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -163,9 +164,18 @@ export const saleInvoices = pgTable(
     terminalId: uuid()
       .notNull()
       .references(() => terminals.id, restrict),
+    /** VAT-20: position in the counter's invoice chain and the hashes linking it (null before 0033). */
+    chainSeq: bigint({ mode: "number" }),
+    prevHash: text(),
+    hash: text(),
     createdAt: createdAt(),
   },
   (t) => [
+    unique("sale_invoices_chain_uq").on(t.terminalId, t.chainSeq),
+    check(
+      "sale_invoices_chain_ck",
+      sql`(${t.chainSeq} is null) = (${t.hash} is null) and (${t.hash} is null) = (${t.prevHash} is null)`,
+    ),
     foreignKey({
       name: "sale_invoices_sale_fk",
       columns: [t.saleId, t.soldAt],
@@ -611,3 +621,13 @@ export const posEvents = pgTable(
     check("pos_events_amount_ck", sql`${t.amountPaisa} >= 0`),
   ],
 );
+
+/** VAT-20: the last chained invoice of each counter; locked while the next one is chained. */
+export const invoiceChainHeads = pgTable("invoice_chain_heads", {
+  terminalId: uuid()
+    .primaryKey()
+    .references(() => terminals.id, restrict),
+  lastSeq: bigint({ mode: "number" }).notNull().default(0),
+  lastHash: text().notNull(),
+  updatedAt: updatedAt(),
+});

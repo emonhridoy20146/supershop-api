@@ -1,4 +1,5 @@
 import {
+  idSchema,
   createReceiptLinkBodySchema,
   createSaleBodySchema,
   createSaleReturnBodySchema,
@@ -10,6 +11,7 @@ import {
   voidSaleBodySchema,
 } from "@supershop/shared";
 import { Router, type RequestHandler } from "express";
+import { z } from "zod";
 import { notFound } from "../../lib/errors";
 import { shareLinkLimiter } from "../../middleware/rate-limit";
 import { listMeta } from "../../lib/pagination";
@@ -58,6 +60,19 @@ salesRouter.get(
 );
 
 const idSchemas = { params: idParamSchema };
+const chainSchemas = { query: z.strictObject({ terminalId: idSchema }) };
+/** VAT-20: checks a counter's hash-chained invoices. */
+salesRouter.get(
+  "/invoice-chain/verify",
+  requireAuth(),
+  requirePermission("audit.verify"),
+  validate(chainSchemas),
+  async (req, res) => {
+    const { query } = input(req, chainSchemas);
+    res.json({ data: await salesService.verifyInvoiceChain(authedCtx(req), query.terminalId) });
+  },
+);
+
 salesRouter.get(
   "/:id",
   requireAuth(),

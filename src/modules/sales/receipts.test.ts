@@ -4,7 +4,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { auditLog, business } from "../../db/schema";
+import { auditLog, business, invoiceChainHeads, saleInvoices } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { buildBranch, buildBusiness, buildProduct, buildTerminal } from "../../test/builders";
 import { actor, openStock } from "../inventory/doc-test-helpers";
@@ -185,6 +185,72 @@ describe("buyer details on large tax invoices (POS-32)", () => {
         .get(`/api/v1/sales/${sold.body.data.id}/receipt`)
         .set(cashier.headers);
       expect(receipt.body.data.buyer).toEqual(buyer);
+    } finally {
+      await db
+        .update(business)
+        .set({ vatRegistered: before?.vatRegistered ?? false, bin: before?.bin ?? null });
+    }
+  });
+});
+
+describe("VAT-exempt items and the invoice chain (VAT-17, VAT-20)", () => {
+  it("sells exempt items without VAT and chains every invoice of a counter", async () => {
+    if ((await db.select().from(business).limit(1)).length === 0) await buildBusiness(db);
+    const [before] = await db.select().from(business).limit(1);
+    await db.update(business).set({ vatRegistered: true, bin: "123456789" });
+    try {
+      const branch = await buildBranch(db);
+      const terminal = await buildTerminal(db, { branchId: branch.id });
+      const owner = await actor({ roles: ["owner"] }, branch.id);
+      const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+      await request(app)
+        .post("/api/v1/shifts")
+        .set(cashier.headers)
+        .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
+        .expect(201);
+      const rice = await buildProduct(db, { vatRateBp: 1500, variant: { pricePaisa: 11_500 } });
+      const exempt = await request(app)
+        .patch(`/api/v1/products/${rice.product.id}`)
+        .set(owner.headers)
+        .send({ vatExempt: true });
+      expect(exempt.body.data.vatExempt).toBe(true);
+      const sale = await sellOne(cashier.headers, rice.variant.id, 11_500);
+      expect(sale.lines[0]).toMatchObject({ vatExempt: true, vatPaisa: 0 });
+      const taxed = await buildProduct(db, { vatRateBp: 1500, variant: { pricePaisa: 11_500 } });
+      const second = await sellOne(cashier.headers, taxed.variant.id, 11_500);
+      expect(second.lines[0]).toMatchObject({ vatExempt: false, vatPaisa: 1500 });
+
+      const verify = () =>
+        request(app)
+          .get(`/api/v1/sales/invoice-chain/verify?terminalId=${terminal.id}`)
+          .set(owner.headers);
+      expect((await verify()).body.data).toEqual({
+        terminalId: terminal.id,
+        checked: 2,
+        intact: true,
+        brokenAt: null,
+      });
+      const chained = await db
+        .select()
+        .from(saleInvoices)
+        .where(eq(saleInvoices.terminalId, terminal.id))
+        .orderBy(saleInvoices.chainSeq);
+      expect(chained.map((row) => row.chainSeq)).toEqual([1, 2]);
+      expect(chained[1]?.prevHash).toBe(chained[0]?.hash);
+      expect(
+        (
+          await request(app)
+            .get(`/api/v1/sales/invoice-chain/verify?terminalId=${terminal.id}`)
+            .set(cashier.headers)
+        ).status,
+      ).toBe(403);
+
+      // Pointing the chain head elsewhere (as if the newest invoice were removed) is found.
+      await db
+        .update(invoiceChainHeads)
+        .set({ lastSeq: 1, lastHash: chained[0]?.hash ?? "" })
+        .where(eq(invoiceChainHeads.terminalId, terminal.id));
+      expect((await verify()).body.data).toMatchObject({ intact: false, checked: 2 });
     } finally {
       await db
         .update(business)

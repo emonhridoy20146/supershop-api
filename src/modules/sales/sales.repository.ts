@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   branches,
@@ -16,6 +16,7 @@ import {
   terminals,
   users,
   saleReturns,
+  invoiceChainHeads,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
 
@@ -233,5 +234,64 @@ export async function lockSaleRow(tx: Tx, id: string, soldAt: Date) {
     .from(sales)
     .where(and(eq(sales.id, id), eq(sales.soldAt, soldAt)))
     .for("update");
+  return row;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Invoice chain (VAT-20)
+
+/** The counter's chain head, created at the genesis hash, locked until the transaction ends. */
+export async function lockChainHead(tx: Tx, terminalId: string, genesis: string) {
+  await tx
+    .insert(invoiceChainHeads)
+    .values({ terminalId, lastSeq: 0, lastHash: genesis })
+    .onConflictDoNothing();
+  const [row] = await tx
+    .select()
+    .from(invoiceChainHeads)
+    .where(eq(invoiceChainHeads.terminalId, terminalId))
+    .for("update");
+  return row;
+}
+
+export async function advanceChainHead(
+  tx: Tx,
+  terminalId: string,
+  lastSeq: number,
+  lastHash: string,
+): Promise<void> {
+  await tx
+    .update(invoiceChainHeads)
+    .set({ lastSeq, lastHash, updatedAt: new Date() })
+    .where(eq(invoiceChainHeads.terminalId, terminalId));
+}
+
+/** A counter's chained invoices in order, with what each hash covers. */
+export function chainOf(database: DbOrTx, terminalId: string) {
+  return database
+    .select({
+      seq: saleInvoices.chainSeq,
+      invoiceNo: saleInvoices.invoiceNo,
+      saleId: saleInvoices.saleId,
+      soldAt: saleInvoices.soldAt,
+      branchId: saleInvoices.branchId,
+      terminalId: saleInvoices.terminalId,
+      prevHash: saleInvoices.prevHash,
+      hash: saleInvoices.hash,
+      totalPaisa: sales.totalPaisa,
+      vatPaisa: sales.vatPaisa,
+      pricingHash: sales.pricingHash,
+    })
+    .from(saleInvoices)
+    .innerJoin(sales, and(eq(sales.id, saleInvoices.saleId), eq(sales.soldAt, saleInvoices.soldAt)))
+    .where(and(eq(saleInvoices.terminalId, terminalId), isNotNull(saleInvoices.chainSeq)))
+    .orderBy(asc(saleInvoices.chainSeq));
+}
+
+export async function findChainHead(database: DbOrTx, terminalId: string) {
+  const [row] = await database
+    .select()
+    .from(invoiceChainHeads)
+    .where(eq(invoiceChainHeads.terminalId, terminalId));
   return row;
 }

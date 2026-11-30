@@ -104,6 +104,7 @@ async function toDto(
     bfsaValidUntil: row.bfsaValidUntil,
     restrictedClass: row.restrictedClass,
     promotionExcluded: row.promotionExcluded,
+    vatExempt: row.vatExempt,
     searchAliases: aliases.get(row.id) ?? [],
     variants: await variantDtos(context, variantRows, database),
     images: images.map(imageDto),
@@ -263,6 +264,7 @@ export interface CreateProductInput {
   bfsaValidUntil: string | null;
   restrictedClass: RestrictedClass | null;
   promotionExcluded: boolean;
+  vatExempt: boolean;
   searchAliases: string[];
   variants: VariantInput[];
 }
