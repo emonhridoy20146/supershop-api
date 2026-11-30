@@ -8,6 +8,7 @@ import { db } from "../db/client";
 import { ensurePartitions } from "../db/migrate";
 import { newId } from "../lib/ids";
 import { systemContext } from "../lib/request-context";
+import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
 import { expireAllDue } from "../modules/customers/points.service";
 import { generateDue } from "../modules/expenses/expenses.service";
@@ -139,6 +140,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       );
       return { created: result.created, skipped: result.skipped };
     },
+  },
+  {
+    name: "vat-input-credit",
+    label: "Input VAT bank-payment check",
+    description:
+      "Takes back the input VAT of large purchases not paid through a bank in time (VAT-15, VAT-16).",
+    schedule: "25 1 * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await takeBackUnpaid()) }),
   },
   {
     name: "stock-alerts",

@@ -39,6 +39,7 @@ import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
 import { listBranchScope } from "../purchasing/common";
 import { statutoryValue } from "../statutory/statutory.service";
+import { adjustmentTotals } from "./input-credit.repository";
 import * as vatRepository from "./vat.repository";
 import type { VatNoteView } from "./vat.repository";
 
@@ -256,11 +257,12 @@ export async function summary(
 ): Promise<VatSummaryDto> {
   const { from, to } = monthRange(query.month);
   const scope = { branchIds: scopeOf(context, query.branchId), from, to };
-  const [output, input, notes, registered] = await Promise.all([
+  const [output, input, notes, registered, adjustmentRows] = await Promise.all([
     vatRepository.outputByRate(db, scope),
     vatRepository.inputTotals(db, scope),
     vatRepository.countNotes(db, scope),
     vatRepository.vatRegistered(db),
+    adjustmentTotals(db, scope),
   ]);
   const byRate = (kind: "sale" | "return"): VatRateLineDto[] => {
     const rates = new Map<number, { taxable: number; vat: number }>();
@@ -305,6 +307,12 @@ export async function summary(
   // Purchase returns are negative in the register.
   const returnsVatPaisa = paisa(-pick("return", true, "vat"));
   const netInputVatPaisa = subtractPaisa(claimableVatPaisa, returnsVatPaisa);
+  const adjusted = (kind: "increasing" | "decreasing") =>
+    addPaisa(
+      ...adjustmentRows.filter((row) => row.kind === kind).map((row) => paisa(Number(row.vat))),
+    );
+  const increasingPaisa = adjusted("increasing");
+  const decreasingPaisa = adjusted("decreasing");
   const noteCount = (kind: "credit" | "debit") => notes.find((row) => row.kind === kind)?.n ?? 0;
   return {
     month: query.month,
@@ -320,7 +328,11 @@ export async function summary(
       returnsVatPaisa,
       netInputVatPaisa,
     },
-    netPayablePaisa: subtractPaisa(netOutputVatPaisa, netInputVatPaisa),
+    adjustments: { increasingPaisa, decreasingPaisa },
+    netPayablePaisa: subtractPaisa(
+      addPaisa(subtractPaisa(netOutputVatPaisa, netInputVatPaisa), increasingPaisa),
+      decreasingPaisa,
+    ),
     notes: { creditNotes: noteCount("credit"), debitNotes: noteCount("debit") },
   };
 }

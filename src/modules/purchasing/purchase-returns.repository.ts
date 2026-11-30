@@ -114,13 +114,23 @@ export async function receiptLineVat(database: DbOrTx, ids: readonly string[]) {
   return new Map(rows.map((row) => [row.id, row]));
 }
 
+/**
+ * Whether the receipt's input VAT stands claimed: claimed when posted, or claimed late (VAT-16)
+ * and not taken back since — a return then gives back its share of that VAT.
+ */
 export async function receiptVatClaimable(database: DbOrTx, receiptId: string | null) {
   if (!receiptId) return false;
   const [row] = await database
-    .select({ claimable: goodsReceipts.vatClaimable })
+    .select({
+      claimable: goodsReceipts.vatClaimable,
+      late: sql<boolean>`exists (select 1 from vat_adjustments a
+        where a.goods_receipt_id = ${goodsReceipts.id} and a.reason = 'late_claim')`,
+      takenBack: sql<boolean>`exists (select 1 from vat_adjustments a
+        where a.goods_receipt_id = ${goodsReceipts.id} and a.kind = 'increasing')`,
+    })
     .from(goodsReceipts)
     .where(eq(goodsReceipts.id, receiptId));
-  return row?.claimable === true;
+  return (row?.claimable === true || row?.late === true) && row.takenBack !== true;
 }
 
 export async function batchesById(database: DbOrTx, batchIds: readonly string[]) {

@@ -1,9 +1,12 @@
 import {
   createVatNoteBodySchema,
   idParamSchema,
+  inputCreditQuerySchema,
+  lateInputClaimBodySchema,
   purchaseRegisterQuerySchema,
   salesRegisterQuerySchema,
   vatNoteCandidatesQuerySchema,
+  vatAdjustmentListQuerySchema,
   vatNoteListQuerySchema,
   vatRegisterExportQuerySchema,
   vatSummaryQuerySchema,
@@ -13,6 +16,7 @@ import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import * as inputCreditService from "./input-credit.service";
 import * as vatService from "./vat.service";
 
 function sendFile(res: Response, file: { bytes: Buffer; contentType: string; fileName: string }) {
@@ -134,5 +138,62 @@ vatRouter.post(
     const { body } = input(req, noteCreateSchemas);
     const { note, created } = await vatService.createNote(authedCtx(req), body);
     res.status(created ? 201 : 200).json({ data: note });
+  },
+);
+
+// VAT-15/16: the input-credit tracker, late claims and VAT adjustments.
+
+const inputCreditSchemas = { query: inputCreditQuerySchema };
+vatRouter.get(
+  "/input-credit",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(inputCreditSchemas),
+  async (req, res) => {
+    const { query } = input(req, inputCreditSchemas);
+    const { rows, total, totals } = await inputCreditService.tracker(authedCtx(req), query);
+    res.json({ data: rows, meta: { ...listMeta(query, total), totals } });
+  },
+);
+
+const lateClaimSchemas = { params: idParamSchema, body: lateInputClaimBodySchema };
+vatRouter.post(
+  "/input-credit/:id/claim",
+  requireAuth(),
+  requirePermission("vat.adjust"),
+  validate(lateClaimSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, lateClaimSchemas);
+    const { adjustment, created } = await inputCreditService.claimLate(
+      authedCtx(req),
+      params.id,
+      body,
+    );
+    res.status(created ? 201 : 200).json({ data: adjustment });
+  },
+);
+
+const adjustmentListSchemas = { query: vatAdjustmentListQuerySchema };
+vatRouter.get(
+  "/adjustments",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(adjustmentListSchemas),
+  async (req, res) => {
+    const { query } = input(req, adjustmentListSchemas);
+    const { rows, total } = await inputCreditService.listAdjustments(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const adjustmentSchemas = { params: idParamSchema };
+vatRouter.get(
+  "/adjustments/:id",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(adjustmentSchemas),
+  async (req, res) => {
+    const { params } = input(req, adjustmentSchemas);
+    res.json({ data: await inputCreditService.getAdjustment(authedCtx(req), params.id) });
   },
 );
