@@ -1,4 +1,8 @@
-import { reportExportQuerySchema, reportQuerySchema } from "@supershop/shared";
+import {
+  dashboardQuerySchema,
+  reportExportQuerySchema,
+  reportQuerySchema,
+} from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
@@ -10,6 +14,7 @@ import { requireAnyPermission, requireAuth, requirePermission } from "../../midd
 import { input, validate } from "../../middleware/validate";
 import { CONTENT_TYPES } from "../imports/tabular";
 import { exportFileName, reportPdf, reportXlsx } from "./report-export";
+import * as dashboardService from "./dashboard.service";
 import * as reportsService from "./reports.service";
 
 const REPORT_PERMISSIONS = [
@@ -77,5 +82,20 @@ reportsRouter.get(
       `attachment; filename="${exportFileName(report, "xlsx")}"`,
     );
     res.end(bytes);
+  },
+);
+
+/** /api/v1/dashboard — the owner's day at a glance (RPT-01). */
+export const dashboardRouter: Router = Router();
+
+const dashboardSchemas = { query: dashboardQuerySchema };
+dashboardRouter.get(
+  "/",
+  requireAuth(),
+  requirePermission("dashboard.view"),
+  validate(dashboardSchemas),
+  async (req, res) => {
+    const { query } = input(req, dashboardSchemas);
+    res.json({ data: await dashboardService.dashboard(authedCtx(req), query) });
   },
 );
