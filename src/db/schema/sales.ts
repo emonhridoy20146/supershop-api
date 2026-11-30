@@ -112,10 +112,19 @@ export const sales = pgTable(
     fiscalRef: text(),
     fiscalSignedAt: timestamptz(),
     notes: text(),
+    /** POS-32: the buyer on a tax invoice above the threshold (Mushak-6.3 buyer block). */
+    buyerName: text(),
+    buyerAddress: text(),
+    buyerBin: text(),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.id, t.soldAt] }),
+    check("sales_buyer_bin_ck", sql`${t.buyerBin} ~ '^[0-9]{9}([0-9]{4})?$'`),
+    check(
+      "sales_buyer_ck",
+      sql`(${t.buyerName} is null) = (${t.buyerAddress} is null) and (${t.buyerBin} is null or ${t.buyerName} is not null)`,
+    ),
     index("sales_branch_idx").on(t.branchId, t.businessDate),
     index("sales_terminal_idx").on(t.terminalId, t.soldAt),
     index("sales_shift_idx").on(t.shiftId),

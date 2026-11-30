@@ -122,3 +122,73 @@ describe("receipts (POS-08, VAT-02)", () => {
     }
   });
 });
+
+describe("buyer details on large tax invoices (POS-32)", () => {
+  it("asks for the buyer above ৳25,000 and prints them in the Mushak-6.3 block", async () => {
+    if ((await db.select().from(business).limit(1)).length === 0) await buildBusiness(db);
+    const [before] = await db.select().from(business).limit(1);
+    await db.update(business).set({ vatRegistered: true, bin: "123456789" });
+    try {
+      const branch = await buildBranch(db);
+      const terminal = await buildTerminal(db, { branchId: branch.id });
+      const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
+      await request(app)
+        .post("/api/v1/shifts")
+        .set(cashier.headers)
+        .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
+        .expect(201);
+      const fridge = await buildProduct(db, { variant: { pricePaisa: 3_000_000 } });
+      const catalog: PosCatalogDto = (
+        await request(app).get("/api/v1/pos/catalog").set(cashier.headers)
+      ).body.data;
+      const lines = [{ id: newId(), variantId: fridge.variant.id, qtyMilli: 1000 }];
+      const payments = [{ method: "card", amountPaisa: 3_000_000, reference: "APPROVAL998877" }];
+      const priced = priceCart(
+        {
+          branchId: catalog.branchId,
+          channel: "pos",
+          at: new Date().toISOString(),
+          lines,
+          payments: payments as never,
+        },
+        { items: catalog.items, promotions: catalog.promotions },
+        catalog.rules,
+      );
+      const sell = (extra: object) =>
+        request(app)
+          .post("/api/v1/sales")
+          .set(cashier.headers)
+          .send({
+            id: newId(),
+            lines,
+            payments,
+            expectedTotalPaisa: priced.totals.totalPaisa,
+            ...extra,
+          });
+      const missing = await sell({});
+      expect(missing.status).toBe(422);
+      expect(missing.body.error.details).toMatchObject({
+        rule: "BUYER_DETAILS_REQUIRED",
+        thresholdPaisa: 2_500_000,
+      });
+      const badBin = await sell({
+        buyer: { name: "Rahman Traders", address: "Bazar Road", bin: "12AB" },
+      });
+      expect(badBin.status).toBe(400);
+      const sold = await sell({
+        buyer: { name: "Rahman Traders", address: "Bazar Road, Sadar", bin: "000123456-0101" },
+      });
+      expect(sold.status).toBe(201);
+      const buyer = { name: "Rahman Traders", address: "Bazar Road, Sadar", bin: "0001234560101" };
+      expect(sold.body.data.buyer).toEqual(buyer);
+      const receipt = await request(app)
+        .get(`/api/v1/sales/${sold.body.data.id}/receipt`)
+        .set(cashier.headers);
+      expect(receipt.body.data.buyer).toEqual(buyer);
+    } finally {
+      await db
+        .update(business)
+        .set({ vatRegistered: before?.vatRegistered ?? false, bin: before?.bin ?? null });
+    }
+  });
+});

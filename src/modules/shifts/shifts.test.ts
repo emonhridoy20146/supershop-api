@@ -215,6 +215,7 @@ describe("shifts (POS-11)", () => {
         couponCodes: [],
         billDiscount: null,
         declinedRewardPromotionIds: [],
+        buyer: null,
         payments: [],
       },
       lineCount: 0,

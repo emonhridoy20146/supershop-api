@@ -62,6 +62,10 @@ async function build(
   return {
     kind: sale.vatRegistered ? "tax_invoice" : "receipt",
     layout,
+    buyer:
+      sale.buyerName !== null && sale.buyerAddress !== null
+        ? { name: sale.buyerName, address: sale.buyerAddress, bin: sale.buyerBin }
+        : null,
     mushak: sale.vatRegistered
       ? {
           form: "Mushak-6.3",

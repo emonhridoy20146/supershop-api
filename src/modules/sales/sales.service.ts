@@ -158,6 +158,10 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
     voidedAt: sale.voidedAt?.toISOString() ?? null,
     voidReason: sale.voidReason,
     notes: sale.notes,
+    buyer:
+      sale.buyerName !== null && sale.buyerAddress !== null
+        ? { name: sale.buyerName, address: sale.buyerAddress, bin: sale.buyerBin }
+        : null,
     returns: returns.map((ret) => ({
       id: ret.id,
       number: ret.number,
@@ -432,6 +436,18 @@ async function createInTransaction(
     });
   }
 
+  // POS-32: a tax invoice above the threshold names its buyer (Mushak-6.3).
+  if (rules.vatRegistered && body.buyer === null) {
+    const threshold = await getSetting("sales.buyerDetailsThresholdPaisa", undefined, tx);
+    if (totals.totalPaisa > threshold) {
+      throw ruleError(
+        BUSINESS_RULES.BUYER_DETAILS_REQUIRED,
+        "Enter the buyer's name and address for a tax invoice of this size",
+        { field: "buyer", thresholdPaisa: threshold, totalPaisa: totals.totalPaisa },
+      );
+    }
+  }
+
   const invoiceNo = await issueNumber(tx, {
     branchId,
     terminalId: shift.terminalId,
@@ -472,6 +488,9 @@ async function createInTransaction(
     pricingHash: result.pricingHash,
     pricingEngineVersion: result.engineVersion,
     notes: body.notes,
+    buyerName: body.buyer?.name ?? null,
+    buyerAddress: body.buyer?.address ?? null,
+    buyerBin: body.buyer?.bin ?? null,
   };
 
   // Stock leaves the branch's selling floor at the average cost (a bundle: its components).
