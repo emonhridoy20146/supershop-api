@@ -1,0 +1,2 @@
+ALTER TABLE "variant_branch" ADD COLUMN "legal_max_qty_milli" bigint;--> statement-breakpoint
+ALTER TABLE "variant_branch" ADD CONSTRAINT "variant_branch_legal_max_ck" CHECK ("variant_branch"."legal_max_qty_milli" >= 0);

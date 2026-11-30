@@ -41,6 +41,7 @@ const RUNNERS: Readonly<Record<ReportKey, ReportRunner>> = {
   stock_expiry: stock.stockExpiry,
   dead_stock: stock.deadStock,
   shrinkage: stock.shrinkage,
+  stock_cover: stock.stockCover,
   purchases: purchase.purchases,
   cost_history: purchase.costHistory,
   shift_summary: cashier.shiftSummary,

@@ -288,6 +288,13 @@
       "when": 1796028740517,
       "tag": "0040_statutory_values",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796029166299,
+      "tag": "0041_legal_max_holding",
+      "breakpoints": true
     }
   ]
 }

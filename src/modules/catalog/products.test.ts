@@ -892,6 +892,7 @@ describe("variants, barcodes and packs (CAT-02, 03, 05, 13)", () => {
       minQtyMilli: null,
       maxQtyMilli: null,
       reorderQtyMilli: null,
+      legalMaxQtyMilli: null,
       onHandMilli: 0,
       updatedAt: null,
     });

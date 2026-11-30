@@ -152,3 +152,17 @@ export async function periodLockDate(database: DbOrTx): Promise<string | null> {
   const [row] = await database.select({ date: business.periodLockDate }).from(business).limit(1);
   return row?.date ?? null;
 }
+
+/** INV-11: the branch's legal maximum holding of a SKU, if one is set. */
+export async function legalMaxOf(
+  tx: Tx,
+  variantId: string,
+  branchId: string,
+): Promise<number | null> {
+  const rows = await tx.execute<{ max: string | null }>(
+    sql`select legal_max_qty_milli::text as max from variant_branch
+      where variant_id = ${variantId} and branch_id = ${branchId}`,
+  );
+  const value = rows.rows[0]?.max;
+  return value === null || value === undefined ? null : Number(value);
+}

@@ -329,6 +329,7 @@ export async function upsertVariantBranchSettings(
     minQtyMilli: number | null;
     maxQtyMilli: number | null;
     reorderQtyMilli: number | null;
+    legalMaxQtyMilli: number | null;
     updatedAt: Date;
     updatedBy: string | null;
   },

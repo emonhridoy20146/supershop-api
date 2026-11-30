@@ -596,6 +596,7 @@ export async function putBranchSettings(
     minQtyMilli: number | null;
     maxQtyMilli: number | null;
     reorderQtyMilli: number | null;
+    legalMaxQtyMilli?: number | null | undefined;
     ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<VariantBranchDto> {
@@ -610,6 +611,11 @@ export async function putBranchSettings(
       minQtyMilli: body.minQtyMilli,
       maxQtyMilli: body.maxQtyMilli,
       reorderQtyMilli: body.reorderQtyMilli,
+      // INV-11: left out keeps the stored legal maximum.
+      legalMaxQtyMilli:
+        body.legalMaxQtyMilli === undefined
+          ? (current?.legalMaxQtyMilli ?? null)
+          : body.legalMaxQtyMilli,
     };
     await variantsRepository.upsertVariantBranchSettings(tx, {
       id: newId(),
@@ -630,6 +636,7 @@ export async function putBranchSettings(
             minQtyMilli: current.minQtyMilli,
             maxQtyMilli: current.maxQtyMilli,
             reorderQtyMilli: current.reorderQtyMilli,
+            legalMaxQtyMilli: current.legalMaxQtyMilli,
           }
         : null,
       after: settings,

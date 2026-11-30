@@ -316,6 +316,8 @@ export const variantBranch = pgTable(
     minQtyMilli: milliColumn(),
     maxQtyMilli: milliColumn(),
     reorderQtyMilli: milliColumn(),
+    /** INV-11: the most the branch may hold by law (anti-hoarding); receipts above it are refused. */
+    legalMaxQtyMilli: milliColumn(),
     isListed: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
@@ -335,6 +337,7 @@ export const variantBranch = pgTable(
       "variant_branch_min_max_ck",
       sql`${t.minQtyMilli} is null or ${t.maxQtyMilli} is null or ${t.maxQtyMilli} >= ${t.minQtyMilli}`,
     ),
+    check("variant_branch_legal_max_ck", sql`${t.legalMaxQtyMilli} >= 0`),
   ],
 );
 

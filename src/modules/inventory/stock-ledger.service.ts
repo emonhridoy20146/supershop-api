@@ -8,6 +8,7 @@
  */
 import {
   allocateFefo,
+  formatQty,
   BUSINESS_RULES,
   isExpired,
   lineAmount,
@@ -251,6 +252,23 @@ export async function receive(
   const variant = await loadVariant(tx, input.variantId, input.qtyMilli);
   await loadLocation(tx, input.locationId, input.branchId);
   const cost = await ledgerRepository.lockVariantCost(tx, input.variantId, input.branchId);
+  // INV-11: buying or transferring in never takes the branch above its legal holding.
+  if (input.type === "purchase" || input.type === "transfer_in") {
+    const legalMax = await ledgerRepository.legalMaxOf(tx, input.variantId, input.branchId);
+    if (legalMax !== null && cost.onHandMilli + input.qtyMilli > legalMax) {
+      throw ruleError(
+        BUSINESS_RULES.HOLDING_LIMIT,
+        `${variant.sku}: this would hold ${formatQty(milliQty(cost.onHandMilli + input.qtyMilli))}, above the legal maximum of ${formatQty(milliQty(legalMax))}`,
+        {
+          variantId: input.variantId,
+          sku: variant.sku,
+          onHandMilli: cost.onHandMilli,
+          incomingMilli: input.qtyMilli,
+          legalMaxQtyMilli: legalMax,
+        },
+      );
+    }
+  }
 
   const atAverage = input.valuePaisa === "at_average";
   const valuePaisa =

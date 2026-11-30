@@ -52,6 +52,7 @@ export function variantBranchDto(
     minQtyMilli: row?.minQtyMilli ?? null,
     maxQtyMilli: row?.maxQtyMilli ?? null,
     reorderQtyMilli: row?.reorderQtyMilli ?? null,
+    legalMaxQtyMilli: row?.legalMaxQtyMilli ?? null,
     onHandMilli,
     updatedAt: row ? row.updatedAt.toISOString() : null,
   };

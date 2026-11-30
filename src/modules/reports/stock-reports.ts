@@ -1,5 +1,6 @@
 /** RPT-04 stock reports, INV-08 valuation as of a date, INV-09 dead/slow stock and ageing. */
 import {
+  divRoundHalfUp,
   STOCK_MOVEMENT_TYPE_LABELS,
   type ReportRowDto,
   type StockMovementType,
@@ -317,5 +318,89 @@ export const shrinkage: ReportRunner = async (database, scope) => {
       column("value", "Value at cost", "money", true),
     ],
     rows: result,
+  };
+};
+
+/**
+ * INV-11: days of cover — how long each product's stock lasts at its sales rate over the last
+ * `days` days — against the branch's legal maximum holding. Over the limit first, then those at
+ * 90 % or more of it, then the rest by fewest days of cover.
+ */
+export const stockCover: ReportRunner = async (database, scope) => {
+  const days = scope.days ?? 30;
+  const rows = await rowsOf(
+    database,
+    sql`
+    select v.id as variant_id, v.sku, ${VARIANT_LABEL} as name, b.code as branch,
+      vc.on_hand_milli::text as qty, vb.legal_max_qty_milli::text as legal_max,
+      coalesce(sold.qty, 0)::text as sold
+    from variant_costs vc
+    join variants v on v.id = vc.variant_id
+    join products p on p.id = v.product_id
+    join branches b on b.id = vc.branch_id
+    left join variant_branch vb on vb.variant_id = vc.variant_id and vb.branch_id = vc.branch_id
+    left join lateral (select -sum(m.qty_milli) as qty from stock_movements m
+      where m.variant_id = vc.variant_id and m.branch_id = vc.branch_id and m.type in ('sale', 'sale_return')
+        and m.business_date > ${scope.asOf}::date - ${days}::int and m.business_date <= ${scope.asOf}::date) sold on true
+    where (vc.on_hand_milli > 0 or vb.legal_max_qty_milli is not null)
+      and ${inBranches(sql`vc.branch_id`, scope.branchIds)} ${categoryFilter(scope.categoryId)}`,
+  );
+  const result = rows.map((row) => {
+    const qty = BigInt(num(row.qty));
+    const sold = BigInt(Math.max(num(row.sold), 0));
+    const daily = sold === 0n ? 0n : divRoundHalfUp(sold, BigInt(days));
+    const legalMax = row.legal_max === null ? null : BigInt(num(row.legal_max));
+    const coverDays = daily === 0n ? null : Number(qty / daily);
+    const usedBp =
+      legalMax === null || legalMax === 0n ? null : Number(divRoundHalfUp(qty * 10_000n, legalMax));
+    const status =
+      legalMax === null
+        ? "no limit"
+        : qty > legalMax
+          ? "over limit"
+          : (usedBp ?? 0) >= 9000
+            ? "near limit"
+            : "within limit";
+    return {
+      order: status === "over limit" ? 0 : status === "near limit" ? 1 : 2,
+      row: {
+        cells: {
+          sku: String(row.sku),
+          name: String(row.name),
+          branch: String(row.branch),
+          qty: Number(qty),
+          dailySales: Number(daily),
+          coverDays,
+          legalMax: legalMax === null ? null : Number(legalMax),
+          usedBp,
+          status,
+          overLimit: status === "over limit" ? 1 : 0,
+        },
+        link: { type: "variant", id: String(row.variant_id) },
+      },
+    };
+  });
+  result.sort(
+    (a, b) =>
+      a.order - b.order ||
+      (a.row.cells.coverDays ?? Number.MAX_SAFE_INTEGER) -
+        (b.row.cells.coverDays ?? Number.MAX_SAFE_INTEGER) ||
+      a.row.cells.name.localeCompare(b.row.cells.name),
+  );
+  return {
+    columns: [
+      column("sku", "SKU", "text"),
+      column("name", "Product", "text"),
+      column("branch", "Branch", "text"),
+      column("qty", "On hand", "qty", true),
+      column("dailySales", "Sold per day", "qty"),
+      column("coverDays", "Days of cover", "int"),
+      column("legalMax", "Legal maximum", "qty"),
+      column("usedBp", "Of the limit", "percent_bp"),
+      column("status", "Holding", "text"),
+      column("overLimit", "Over the limit", "int", true),
+    ],
+    rows: result.map((entry) => entry.row),
+    filters: { days, asOf: scope.asOf },
   };
 };
