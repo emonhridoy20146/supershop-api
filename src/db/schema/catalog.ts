@@ -199,6 +199,8 @@ export const variants = pgTable(
     sortOrder: integer().notNull().default(0),
     /** CAT-06: five-digit code printed on scale labels (weight or price embedded). */
     scaleCode: text(),
+    /** Units inside one sold unit, e.g. cigarettes per pack (CAT-21). */
+    contentCount: integer(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -208,6 +210,7 @@ export const variants = pgTable(
   (t) => [
     uniqueIndex("variants_scale_code_uq").on(t.scaleCode),
     check("variants_scale_code_ck", sql`${t.scaleCode} ~ '^[0-9]{5}$'`),
+    check("variants_content_count_ck", sql`${t.contentCount} between 1 and 10000`),
     uniqueIndex("variants_product_default_uq")
       .on(t.productId)
       .where(sql`${t.isDefault}`),

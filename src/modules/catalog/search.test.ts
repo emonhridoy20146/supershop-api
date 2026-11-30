@@ -327,3 +327,32 @@ describe("GET /catalog/barcodes/:code", () => {
     expect(name.status).toBe(404);
   });
 });
+
+describe("POST /catalog/scan (CAT-24)", () => {
+  it("reads GS1 DataMatrix and Digital Link codes for receiving, and plain barcodes", async () => {
+    const gtin = `0${TOOTHPASTE_CODE}`;
+    const scan = (code: string) =>
+      request(app).post("/api/v1/catalog/scan").set(pos.headers).send({ code });
+    const matrix = await scan(`01${gtin}17271231\u001d10LOT-77\u001d21SN0001`);
+    expect(matrix.status).toBe(200);
+    expect(matrix.body.data.match).toMatchObject({ variantId: toothpaste.variant.id });
+    expect(matrix.body.data.gs1).toMatchObject({
+      gtin,
+      batch: "LOT-77",
+      expiryDate: "2027-12-31",
+      serial: "SN0001",
+    });
+    const link = await scan(`https://id.example.com/01/${gtin}/10/B9?17=280630`);
+    expect(link.body.data.match).toMatchObject({ variantId: toothpaste.variant.id });
+    expect(link.body.data.gs1).toMatchObject({ batch: "B9", expiryDate: "2028-06-30" });
+
+    const plain = await scan(TOOTHPASTE_CODE);
+    expect(plain.body.data).toMatchObject({
+      match: { variantId: toothpaste.variant.id },
+      gs1: null,
+    });
+    const unknown = await scan(`01${ean13("0890199999999").padStart(14, "0")}10X`);
+    expect(unknown.body.data.match).toBeNull();
+    expect(unknown.body.data.gs1).toMatchObject({ batch: "X" });
+  });
+});

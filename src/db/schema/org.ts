@@ -1,6 +1,7 @@
 import {
   BRANCH_FORMATS,
   BRANCH_SIZE_CLASSES,
+  SENSITIVE_SITES,
   DOCUMENT_TYPES,
   VAT_REGISTRATION_TYPES,
 } from "@supershop/shared";
@@ -28,6 +29,7 @@ import { files } from "./files";
 import { users } from "./users";
 
 export const terminalType = pgEnum("terminal_type", ["web", "desktop"]);
+export const sensitiveSite = pgEnum("sensitive_site", SENSITIVE_SITES);
 export const branchFormat = pgEnum("branch_format", BRANCH_FORMATS);
 export const branchSizeClass = pgEnum("branch_size_class", BRANCH_SIZE_CLASSES);
 export const vatRegistrationType = pgEnum("vat_registration_type", VAT_REGISTRATION_TYPES);
@@ -142,6 +144,8 @@ export const branches = pgTable(
     closingRuleExempt: boolean().notNull().default(false),
     closingRuleExemptionRef: text(),
     closingRuleExemptUntil: date({ mode: "string" }),
+    // Tobacco rule (CAT-21): near a school, hospital or playground, no tobacco is sold.
+    nearSensitiveSite: sensitiveSite(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

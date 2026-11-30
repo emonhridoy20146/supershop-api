@@ -190,6 +190,13 @@
       "when": 1796010383543,
       "tag": "0026_display_files",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796010998612,
+      "tag": "0027_tobacco_rules",
+      "breakpoints": true
     }
   ]
 }

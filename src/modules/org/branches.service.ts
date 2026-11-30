@@ -89,6 +89,7 @@ function toDto(row: BranchRow, terminalCount: number, region: RegionRefDto | nul
       exemptUntil: row.closingRuleExemptUntil,
       status: closingRuleStatus(row, businessDateOf(new Date())),
     },
+    nearSensitiveSite: row.nearSensitiveSite,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -141,6 +142,7 @@ function snapshot(row: BranchRow) {
     closingRuleExempt: row.closingRuleExempt,
     closingRuleExemptionRef: row.closingRuleExemptionRef,
     closingRuleExemptUntil: row.closingRuleExemptUntil,
+    nearSensitiveSite: row.nearSensitiveSite,
   };
 }
 

@@ -394,3 +394,35 @@ describe("counter activity (POS-02, POS-21)", () => {
     expect(future.status).toBe(400);
   });
 });
+
+describe("tobacco at the counter (CAT-21)", () => {
+  it("blocks single sticks, and every tobacco SKU at a branch near a school", async () => {
+    const { branch, owner, cashier } = await scene();
+    const cigarettes = await buildProduct(db, {
+      restrictedClass: "tobacco",
+      variant: { pricePaisa: 36_000 },
+    });
+    const itemOf = async () => {
+      const catalog: PosCatalogDto = (
+        await request(app).get("/api/v1/pos/catalog").set(cashier.headers)
+      ).body.data;
+      return catalog.items.find((item) => item.variantId === cigarettes.variant.id);
+    };
+    // No pack size yet: treated as a single stick.
+    expect((await itemOf())?.saleBlockedReason).toMatch(/Single sticks/);
+    const packed = await request(app)
+      .patch(`/api/v1/variants/${cigarettes.variant.id}`)
+      .set(owner.headers)
+      .send({ contentCount: 20 });
+    expect(packed.body.data.contentCount).toBe(20);
+    expect((await itemOf())?.saleBlockedReason ?? null).toBeNull();
+
+    const flagged = await request(app)
+      .patch(`/api/v1/branches/${branch.id}`)
+      .set(owner.headers)
+      .send({ nearSensitiveSite: "school" });
+    expect(flagged.status).toBe(200);
+    expect(flagged.body.data.nearSensitiveSite).toBe("school");
+    expect((await itemOf())?.saleBlockedReason).toMatch(/near a school/);
+  });
+});

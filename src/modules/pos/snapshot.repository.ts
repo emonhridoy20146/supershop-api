@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "../../db/client";
 import {
   barcodes,
+  branches,
   bundleComponents,
   business,
   categories,
@@ -61,6 +62,7 @@ export function items(database: DbOrTx, branchId: string, variantIds: readonly s
       branchPricePaisa: variantBranch.pricePaisa,
       unitCode: units.code,
       scaleCode: variants.scaleCode,
+      contentCount: variants.contentCount,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))
@@ -371,6 +373,7 @@ export async function discountLimitsOf(database: DbOrTx, userId: string) {
 /** The highest change-feed version among everything the catalog snapshot is built from. */
 export async function catalogVersion(database: DbOrTx): Promise<string> {
   const tables = [
+    branches,
     variants,
     products,
     categories,
@@ -413,4 +416,13 @@ export async function branchPurchaseLimits(database: DbOrTx, branchId: string) {
     if (!seen || seen.branchId === null) byVariant.set(row.variantId, row);
   }
   return [...byVariant.values()];
+}
+
+/** CAT-21: whether the branch is near a school, hospital or playground. */
+export async function branchSensitiveSite(database: DbOrTx, branchId: string) {
+  const [row] = await database
+    .select({ site: branches.nearSensitiveSite })
+    .from(branches)
+    .where(eq(branches.id, branchId));
+  return row?.site ?? null;
 }

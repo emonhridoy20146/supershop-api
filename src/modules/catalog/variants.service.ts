@@ -110,6 +110,7 @@ export async function update(
     isDefault?: true | undefined;
     sortOrder?: number | undefined;
     scaleCode?: string | null | undefined;
+    contentCount?: number | null | undefined;
     ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<VariantDto> {

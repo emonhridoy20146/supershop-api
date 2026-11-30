@@ -1,4 +1,11 @@
-import { MILLI, type CatalogSearchResultDto, type ProductStatus } from "@supershop/shared";
+import {
+  gtinCandidates,
+  MILLI,
+  parseGs1,
+  type CatalogSearchResultDto,
+  type ProductStatus,
+  type ResolvedScanDto,
+} from "@supershop/shared";
 import { db } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
@@ -152,6 +159,35 @@ export async function search(
 }
 
 /** Exact barcode lookup (a scan): the SKU of an active barcode, or 404. */
+/**
+ * CAT-24: reads a scan on the server, for receiving and other back-office screens. A GS1 code
+ * (DataMatrix, QR, GS1-128 or a Digital Link URL) gives its batch, expiry and serial, and its
+ * GTIN is looked up in each of its shorter forms; anything else is looked up as a barcode.
+ */
+export async function resolveScan(context: AuthedContext, code: string): Promise<ResolvedScanDto> {
+  const gs1 = parseGs1(code);
+  if (!gs1) return { match: await barcodeMatch(context, code.trim()), gs1: null };
+  let match: CatalogSearchResultDto | null = null;
+  for (const candidate of gs1.gtin ? gtinCandidates(gs1.gtin) : []) {
+    match = await barcodeMatch(context, candidate);
+    if (match) break;
+  }
+  return {
+    match,
+    gs1: {
+      gtin: gs1.gtin,
+      batch: gs1.batch,
+      expiryDate: gs1.expiryDate,
+      bestBeforeDate: gs1.bestBeforeDate,
+      productionDate: gs1.productionDate,
+      serial: gs1.serial,
+      netWeightMilli: gs1.netWeightMilli,
+      pricePaisa: gs1.pricePaisa,
+      count: gs1.count,
+    },
+  };
+}
+
 export async function byBarcode(
   context: AuthedContext,
   code: string,

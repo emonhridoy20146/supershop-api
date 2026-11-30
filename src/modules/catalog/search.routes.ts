@@ -1,4 +1,8 @@
-import { barcodeParamSchema, catalogSearchQuerySchema } from "@supershop/shared";
+import {
+  barcodeParamSchema,
+  catalogSearchQuerySchema,
+  resolveScanBodySchema,
+} from "@supershop/shared";
 import { Router } from "express";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
@@ -35,5 +39,19 @@ catalogSearchRouter.get(
   async (req, res) => {
     const { params } = input(req, barcodeSchemas);
     res.json({ data: await searchService.byBarcode(authedCtx(req), params.code) });
+  },
+);
+
+const scanSchemas = { body: resolveScanBodySchema };
+/** CAT-24: a raw scan (GS1 DataMatrix / Digital Link included) → SKU, batch and expiry. */
+catalogSearchRouter.post(
+  "/scan",
+  requireAuth(),
+  requirePermission("product.view"),
+  optionalBranch(),
+  validate(scanSchemas),
+  async (req, res) => {
+    const { body } = input(req, scanSchemas);
+    res.json({ data: await searchService.resolveScan(authedCtx(req), body.code) });
   },
 );

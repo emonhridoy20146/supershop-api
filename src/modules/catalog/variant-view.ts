@@ -101,6 +101,7 @@ export async function variantDtos(
       status: row.status,
       sortOrder: row.sortOrder,
       scaleCode: row.scaleCode,
+      contentCount: row.contentCount,
       barcodes: (barcodesByVariant.get(row.id) ?? []).map(barcodeDto),
       packs: (packsByVariant.get(row.id) ?? []).map(packDto),
       ...(branchId
@@ -142,5 +143,6 @@ export function variantSnapshot(row: VariantRow) {
     status: row.status,
     sortOrder: row.sortOrder,
     scaleCode: row.scaleCode,
+    contentCount: row.contentCount,
   };
 }
