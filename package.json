@@ -16,7 +16,8 @@
     "db:up": "docker compose up -d postgres",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "format": "prettier --write .",
-    "sync:shared": "pnpm install --force"
+    "sync:shared": "pnpm install --force",
+    "worker": "tsx --env-file-if-exists=.env src/worker.ts"
   },
   "dependencies": {
     "@supershop/shared": "file:../shared",
@@ -31,6 +32,7 @@
     "multer": "^2.5.0",
     "pdfkit": "^0.17.2",
     "pg": "^8",
+    "pg-boss": "12.38.1",
     "pino": "^10",
     "pino-http": "^11",
     "sharp": "^0.34.5",

@@ -11,6 +11,12 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { journalEntriesRouter, ownerTransactionsRouter } from "./modules/accounting/ledger.routes";
+import {
+  jobsRouter,
+  markdownSuggestionsRouter,
+  posSignalsRouter,
+  reorderSuggestionsRouter,
+} from "./modules/jobs/jobs.routes";
 import { dashboardRouter, reportsRouter } from "./modules/reports/reports.routes";
 import { vatRouter } from "./modules/vat/vat.routes";
 import {
@@ -131,6 +137,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/vat", vatRouter);
   app.use("/api/v1/reports", reportsRouter);
   app.use("/api/v1/dashboard", dashboardRouter);
+  app.use("/api/v1/jobs", jobsRouter);
+  app.use("/api/v1/reorder-suggestions", reorderSuggestionsRouter);
+  app.use("/api/v1/markdown-suggestions", markdownSuggestionsRouter);
+  app.use("/api/v1/pos-signals", posSignalsRouter);
   app.use("/api/v1/owner-transactions", ownerTransactionsRouter);
   app.use("/api/v1/expense-categories", expenseCategoriesRouter);
   app.use("/api/v1/expenses", expensesRouter);

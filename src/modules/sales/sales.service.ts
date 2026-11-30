@@ -970,9 +970,14 @@ export async function verifyInvoiceChain(
   context: AuthedContext,
   terminalId: string,
 ): Promise<InvoiceChainCheckDto> {
-  const rows = await salesRepository.chainOf(db, terminalId);
-  const [first] = rows;
+  const [first] = await salesRepository.chainOf(db, terminalId);
   if (first) assertBranchInScope(context, first.branchId);
+  return checkInvoiceChain(terminalId);
+}
+
+/** The chain check itself, for every counter at once by the nightly integrity job. */
+export async function checkInvoiceChain(terminalId: string): Promise<InvoiceChainCheckDto> {
+  const rows = await salesRepository.chainOf(db, terminalId);
   const records = rows.map((row) => ({
     seq: row.seq ?? 0,
     invoiceNo: row.invoiceNo,

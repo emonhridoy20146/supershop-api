@@ -1,0 +1,198 @@
+/**
+ * Every background job (OPS-01, ADM-06): its schedule (cron, Asia/Dhaka), retries, and the work.
+ * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
+ */
+import { businessDateOf, type JobName } from "@supershop/shared";
+import { sql } from "drizzle-orm";
+import { db } from "../db/client";
+import { ensurePartitions } from "../db/migrate";
+import { newId } from "../lib/ids";
+import { systemContext } from "../lib/request-context";
+import { refreshAllOverdue } from "../modules/credit/credit-ledger.service";
+import { expireAllDue } from "../modules/customers/points.service";
+import { generateDue } from "../modules/expenses/expenses.service";
+import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
+import { markdownSuggestions } from "../modules/insights/markdown";
+import { reorderSuggestions } from "../modules/insights/reorder";
+import { runPosSignals } from "../modules/insights/signals";
+import { runStockAlerts } from "../modules/insights/stock-alerts";
+import { notify } from "../modules/notifications/notify";
+import { applyDue } from "../modules/pricing/price-changes.service";
+
+export interface JobData {
+  readonly branchId?: string;
+  readonly requestedBy?: string;
+}
+
+export interface JobDefinition {
+  readonly name: JobName;
+  readonly label: string;
+  readonly description: string;
+  readonly schedule: string;
+  readonly retryLimit: number;
+  readonly run: (data: JobData) => Promise<Record<string, unknown>>;
+}
+
+async function activeBranches(data: JobData): Promise<string[]> {
+  if (data.branchId) return [data.branchId];
+  const rows = await db.execute<{ id: string }>(
+    sql`select id from branches where is_active order by code`,
+  );
+  return rows.rows.map((row) => row.id);
+}
+
+/** One notification per branch and day when a list (reorders, markdowns) is not empty. */
+async function listAlert(
+  branchIds: readonly string[],
+  type: string,
+  load: (branchId: string) => Promise<readonly unknown[]>,
+  title: (count: number) => string,
+  link: string,
+  roles: readonly string[],
+) {
+  const today = businessDateOf(new Date());
+  let items = 0;
+  let sent = 0;
+  for (const branchId of branchIds) {
+    const count = (await load(branchId)).length;
+    items += count;
+    if (count === 0) continue;
+    for (const roleKey of roles) {
+      const written = await notify(db, {
+        audience: { roleKey },
+        branchId,
+        type,
+        title: title(count),
+        link: `${link}?branchId=${branchId}`,
+        data: { count, date: today },
+        key: `${type}:${today}`,
+      });
+      if (written) sent += 1;
+    }
+  }
+  return { branches: branchIds.length, items, notifications: sent };
+}
+
+export const JOB_DEFINITIONS: readonly JobDefinition[] = [
+  {
+    name: "price-changes",
+    label: "Scheduled price changes",
+    description: "Applies price changes when their time comes (PRC-02).",
+    schedule: "* * * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await applyDue(systemContext(`job-price-changes-${newId()}`))) }),
+  },
+  {
+    name: "partition-maintenance",
+    label: "Monthly partitions",
+    description: "Keeps the monthly partitions of the large tables three months ahead.",
+    schedule: "15 1 * * *",
+    retryLimit: 5,
+    run: async () => ({ created: await ensurePartitions(db) }),
+  },
+  {
+    name: "audit-verification",
+    label: "Audit log check",
+    description: "Verifies the audit log's hash chain; tells the owner if it is broken.",
+    schedule: "30 2 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await runAuditVerification()) }),
+  },
+  {
+    name: "integrity-check",
+    label: "Integrity check",
+    description:
+      "Stock, supplier and customer balances, the journal and invoice chains against their ledgers.",
+    schedule: "45 2 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await runIntegrityCheck()) }),
+  },
+  {
+    name: "credit-overdue",
+    label: "Credit overdue dates",
+    description: "Refreshes which credit accounts have bills past due.",
+    schedule: "5 * * * *",
+    retryLimit: 3,
+    run: async () => ({ changed: await refreshAllOverdue() }),
+  },
+  {
+    name: "points-expiry",
+    label: "Loyalty points expiry",
+    description: "Expires points whose lots have come due (CUS-03).",
+    schedule: "10 0 * * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await expireAllDue(systemContext(`job-points-expiry-${newId()}`))),
+    }),
+  },
+  {
+    name: "recurring-expenses",
+    label: "Recurring expenses",
+    description: "Records rent, utilities and other monthly expenses on their day (ACC-03).",
+    schedule: "20 6 * * *",
+    retryLimit: 3,
+    run: async (data) => {
+      const result = await generateDue(
+        systemContext(`job-recurring-expenses-${newId()}`),
+        data.branchId ? [data.branchId] : "all",
+      );
+      return { created: result.created, skipped: result.skipped };
+    },
+  },
+  {
+    name: "stock-alerts",
+    label: "Stock alerts",
+    description: "Out of stock, below minimum, negative, near expiry and expired stock (INV-07).",
+    schedule: "40 7,15 * * *",
+    retryLimit: 3,
+    run: async (data) => {
+      const result = await runStockAlerts(await activeBranches(data));
+      return { branches: result.branches, notifications: result.notifications };
+    },
+  },
+  {
+    name: "reorder-alerts",
+    label: "Reorder suggestions",
+    description: "Tells purchasing staff how many products need reordering (PUR-04).",
+    schedule: "50 7 * * *",
+    retryLimit: 3,
+    run: async (data) =>
+      listAlert(
+        await activeBranches(data),
+        "purchasing.reorder",
+        (branchId) => reorderSuggestions(branchId),
+        (count) => `${count} products need reordering`,
+        "/reorder-suggestions",
+        ["manager", "inventory"],
+      ),
+  },
+  {
+    name: "markdown-alerts",
+    label: "Markdown suggestions",
+    description: "Tells managers which near-expiry stock to mark down (PRC-09).",
+    schedule: "55 7 * * *",
+    retryLimit: 3,
+    run: async (data) =>
+      listAlert(
+        await activeBranches(data),
+        "pricing.markdown",
+        (branchId) => markdownSuggestions(branchId),
+        (count) => `${count} near-expiry batches could be marked down`,
+        "/markdown-suggestions",
+        ["manager"],
+      ),
+  },
+  {
+    name: "pos-signals",
+    label: "Suspicious-activity signals",
+    description:
+      "Voids, removed lines, drawer opens and discount approvals above the thresholds (POS-21).",
+    schedule: "25 0 * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await runPosSignals()) }),
+  },
+];
+
+export function jobDefinition(name: string): JobDefinition | undefined {
+  return JOB_DEFINITIONS.find((job) => job.name === name);
+}

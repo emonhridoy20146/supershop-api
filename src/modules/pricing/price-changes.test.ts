@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, priceChanges, variantBranch, variants } from "../../db/schema";
-import { priceChangesJob } from "../../jobs/price-changes";
+import { jobDefinition } from "../../jobs/definitions";
+import { runJob } from "../../jobs/runner";
 import { newId } from "../../lib/ids";
 import { systemContext } from "../../lib/request-context";
 import { buildBranch, buildProduct, buildRole, buildSession, buildUser } from "../../test/builders";
@@ -494,7 +495,9 @@ describe("price changes (PRC-01, PRC-02)", () => {
       .update(priceChanges)
       .set({ effectiveAt: new Date(Date.now() - 1_000) })
       .where(eq(priceChanges.variantId, variant.id));
-    await priceChangesJob.run();
+    const job = jobDefinition("price-changes");
+    if (!job) throw new Error("the price-changes job is not registered");
+    await runJob(job);
 
     expect(await basePrice(variant.id)).toBe(10_000);
     expect(await override(variant.id, branch.id)).toBe(9_000);
