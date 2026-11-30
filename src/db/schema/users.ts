@@ -159,6 +159,28 @@ export const rolePermissions = pgTable(
   ],
 );
 
+/**
+ * The default permissions the seed has given each system role (D-032, D-090). A default that
+ * joins a role's defaults in a later release is granted once; one the owner then removes stays
+ * removed, because it is recorded here.
+ */
+export const roleDefaultGrants = pgTable(
+  "role_default_grants",
+  {
+    roleId: uuid()
+      .notNull()
+      .references(() => roles.id, restrict),
+    permission: text()
+      .notNull()
+      .references(() => permissions.key, restrict),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.roleId, t.permission] }),
+    index("role_default_grants_permission_idx").on(t.permission),
+  ],
+);
+
 export const userRoles = pgTable(
   "user_roles",
   {

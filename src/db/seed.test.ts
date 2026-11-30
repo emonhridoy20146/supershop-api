@@ -4,6 +4,7 @@ import {
   SETTING_KEYS,
   STAFF_PERMISSIONS,
   SYSTEM_ROLE_DEFINITIONS,
+  type Role,
 } from "@supershop/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,7 @@ import {
   numberSeries,
   numberSeriesCounters,
   permissions,
+  roleDefaultGrants,
   rolePermissions,
   roles,
   settings,
@@ -199,6 +201,7 @@ describe("seedDatabase", () => {
       await seedDatabase(tx, OPTIONS);
       // Simulate a database from before `sale.void` existed.
       await tx.delete(rolePermissions).where(eq(rolePermissions.permission, "sale.void"));
+      await tx.delete(roleDefaultGrants).where(eq(roleDefaultGrants.permission, "sale.void"));
       await tx.delete(permissions).where(eq(permissions.key, "sale.void"));
 
       const result = await seedDatabase(tx, OPTIONS);
@@ -207,6 +210,43 @@ describe("seedDatabase", () => {
       expect(await permissionsOf(tx, "manager")).toContain("sale.void");
       expect(await permissionsOf(tx, "owner")).toContain("sale.void");
       expect(await permissionsOf(tx, "cashier")).not.toContain("sale.void");
+    }));
+
+  it("gives an existing role a permission that became one of its defaults, once (D-090)", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      const [cashier] = await tx.select().from(roles).where(eq(roles.key, "cashier"));
+      if (!cashier) throw new Error("no cashier role");
+      // A database seeded before `customer.view` was a cashier default (the permission existed).
+      const forget = and(
+        eq(rolePermissions.roleId, cashier.id),
+        eq(rolePermissions.permission, "customer.view"),
+      );
+      await tx.delete(rolePermissions).where(forget);
+      await tx
+        .delete(roleDefaultGrants)
+        .where(
+          and(
+            eq(roleDefaultGrants.roleId, cashier.id),
+            eq(roleDefaultGrants.permission, "customer.view"),
+          ),
+        );
+      const upgraded = await seedDatabase(tx, OPTIONS);
+      expect(upgraded.newPermissions).toBe(0);
+      expect(upgraded.defaultsGranted).toBe(1);
+      expect(await permissionsOf(tx, "cashier")).toContain("customer.view");
+      // Every system role now holds all of its defaults.
+      for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+        const held = await permissionsOf(tx, definition.key);
+        for (const permission of DEFAULT_ROLE_PERMISSIONS[definition.key as Role]) {
+          expect(held).toContain(permission);
+        }
+      }
+      // The owner then takes it away again: the next seed leaves that edit alone.
+      await tx.delete(rolePermissions).where(forget);
+      const again = await seedDatabase(tx, OPTIONS);
+      expect(again.defaultsGranted).toBe(0);
+      expect(await permissionsOf(tx, "cashier")).not.toContain("customer.view");
     }));
 
   it("adds the AUTH-10 roles to a database seeded before they existed", () =>
@@ -218,6 +258,7 @@ describe("seedDatabase", () => {
         const [role] = await tx.select().from(roles).where(eq(roles.key, key));
         if (!role) throw new Error(`seed did not create ${key}`);
         await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, role.id));
+        await tx.delete(roleDefaultGrants).where(eq(roleDefaultGrants.roleId, role.id));
         await tx.delete(roles).where(eq(roles.id, role.id));
       }
       const result = await seedDatabase(tx, OPTIONS);

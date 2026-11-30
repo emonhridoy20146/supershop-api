@@ -28,6 +28,7 @@ import {
   branches,
   business,
   numberSeries,
+  roleDefaultGrants,
   rolePermissions,
   roles,
   settings,
@@ -58,6 +59,8 @@ export interface SeedOptions {
 
 export interface SeedResult {
   readonly newPermissions: number;
+  /** Default permissions given to existing system roles in this run (D-090). */
+  readonly defaultsGranted: number;
   readonly rolesCreated: string[];
   readonly businessCreated: boolean;
   readonly branchCreated: boolean;
@@ -88,6 +91,27 @@ async function grant(tx: DbOrTx, roleId: string, granted: readonly Permission[])
     .insert(rolePermissions)
     .values(granted.map((permission) => ({ roleId, permission })))
     .onConflictDoNothing();
+  await tx
+    .insert(roleDefaultGrants)
+    .values(granted.map((permission) => ({ roleId, permission })))
+    .onConflictDoNothing();
+}
+
+/** Defaults of a role the seed has not given it yet (D-090): new in this release, or newly a default. */
+async function defaultsNotYetGiven(
+  tx: DbOrTx,
+  roleId: string,
+  defaults: readonly Permission[],
+): Promise<Permission[]> {
+  const given = new Set(
+    (
+      await tx
+        .select({ permission: roleDefaultGrants.permission })
+        .from(roleDefaultGrants)
+        .where(eq(roleDefaultGrants.roleId, roleId))
+    ).map((row) => row.permission),
+  );
+  return defaults.filter((permission) => !given.has(permission));
 }
 
 /**
@@ -95,9 +119,9 @@ async function grant(tx: DbOrTx, roleId: string, granted: readonly Permission[])
  * edits; they only receive permissions that are new in this release and in their defaults. The
  * owner role always holds every staff permission.
  */
-async function seedRoles(tx: DbOrTx, newPermissions: readonly Permission[]): Promise<string[]> {
+async function seedRoles(tx: DbOrTx): Promise<{ created: string[]; granted: number }> {
   const created: string[] = [];
-  const fresh = new Set(newPermissions);
+  let granted = 0;
   for (const definition of SYSTEM_ROLE_DEFINITIONS) {
     const defaults: readonly Permission[] = DEFAULT_ROLE_PERMISSIONS[definition.key as Role];
     const [existing] = await tx.select().from(roles).where(eq(roles.key, definition.key));
@@ -122,14 +146,13 @@ async function seedRoles(tx: DbOrTx, newPermissions: readonly Permission[]): Pro
         .where(eq(roles.id, existing.id));
     }
     if (definition.key === OWNER_ROLE) await grant(tx, existing.id, STAFF_PERMISSIONS);
-    else
-      await grant(
-        tx,
-        existing.id,
-        defaults.filter((permission) => fresh.has(permission)),
-      );
+    else {
+      const missing = await defaultsNotYetGiven(tx, existing.id, defaults);
+      granted += missing.length;
+      await grant(tx, existing.id, missing);
+    }
   }
-  return created;
+  return { created, granted };
 }
 
 async function seedNumberSeries(tx: DbOrTx, branchId: string, terminalId: string): Promise<void> {
@@ -196,7 +219,7 @@ export { syncPermissions };
 
 export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedResult> {
   const newPermissions = await syncPermissions(tx);
-  const rolesCreated = await seedRoles(tx, newPermissions);
+  const { created: rolesCreated, granted: defaultsGranted } = await seedRoles(tx);
 
   const [existingBusiness] = await tx.select({ id: business.id }).from(business).limit(1);
   if (!existingBusiness)
@@ -250,6 +273,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
 
   const result: SeedResult = {
     newPermissions: newPermissions.length,
+    defaultsGranted,
     rolesCreated,
     businessCreated: !existingBusiness,
     branchCreated: !anyBranch,
@@ -261,6 +285,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
   };
   const changed =
     result.newPermissions > 0 ||
+    result.defaultsGranted > 0 ||
     result.rolesCreated.length > 0 ||
     result.businessCreated ||
     result.branchCreated ||

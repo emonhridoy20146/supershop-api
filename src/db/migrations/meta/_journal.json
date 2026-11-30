@@ -204,6 +204,13 @@
       "when": 1796011551951,
       "tag": "0028_promotion_exclusions",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796012649932,
+      "tag": "0029_role_default_grants",
+      "breakpoints": true
     }
   ]
 }
