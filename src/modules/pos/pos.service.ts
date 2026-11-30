@@ -16,6 +16,7 @@ import { notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import { resolveBranchId } from "../inventory/scope";
 import * as storeCreditService from "../customers/store-credit.service";
+import { paymentSettings, receiptSettings } from "../org/settings.service";
 import * as snapshotRepository from "./snapshot.repository";
 import * as snapshot from "./snapshot.service";
 
@@ -27,12 +28,16 @@ export async function catalogVersion(context: AuthedContext): Promise<string> {
   const now = new Date();
   const rules = await snapshot.pricingRules(db, { branchId, userId: context.actor.id });
   const max = await snapshotRepository.catalogVersion(db);
+  const payments = await paymentSettings(branchId);
+  const receipt = await receiptSettings(branchId);
   return sha256Hex(
     canonicalJson({
       max,
       branchId,
       day: snapshot.todayOf(now),
       rules,
+      payments,
+      receipt,
       withStock: context.actor.permissions.has("stock.view"),
     }),
   ).slice(0, 32);
@@ -55,7 +60,16 @@ export async function catalog(context: AuthedContext): Promise<PosCatalogDto> {
     now,
     until: new Date(now.getTime() + snapshot.PROMOTION_LOOKAHEAD_DAYS * DAY_MS),
   });
-  return { branchId, generatedAt: now.toISOString(), version, rules, items, promotions };
+  return {
+    branchId,
+    generatedAt: now.toISOString(),
+    version,
+    rules,
+    items,
+    promotions,
+    payments: await paymentSettings(branchId),
+    receipt: await receiptSettings(branchId),
+  };
 }
 
 /** A coupon typed at the counter, as the engine sees it (for this customer, when given). */

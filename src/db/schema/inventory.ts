@@ -31,7 +31,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { variants } from "./catalog";
+import { units, variants } from "./catalog";
 import {
   createdAt,
   id,
@@ -674,6 +674,12 @@ export const repackItems = pgTable(
     qtyMilli: milliColumn().notNull(),
     /** Outputs: input used per whole output unit, in the input's milli-units. */
     contentMilli: milliColumn(),
+    /**
+     * Outputs: net quantity printed on each pack in a measure unit (kg, l…), for packs cut from
+     * an input counted in pieces (CAT-25); otherwise the content in the input's unit is printed.
+     */
+    labelNetMilli: milliColumn(),
+    labelNetUnitId: uuid().references(() => units.id, restrict),
     unitCostPaisa: paisaColumn().notNull(),
     valuePaisa: paisaColumn().notNull(),
     createdAt: createdAt(),
@@ -682,6 +688,11 @@ export const repackItems = pgTable(
     unique("repack_items_line_uq").on(t.repackId, t.lineNo),
     index("repack_items_variant_id_idx").on(t.variantId),
     index("repack_items_batch_id_idx").on(t.batchId),
+    index("repack_items_label_net_unit_id_idx").on(t.labelNetUnitId),
+    check(
+      "repack_items_label_net_ck",
+      sql`(${t.labelNetMilli} is null) = (${t.labelNetUnitId} is null) and (${t.labelNetMilli} is null or (${t.direction} = 'in' and ${t.labelNetMilli} > 0))`,
+    ),
     check("repack_items_qty_ck", sql`${t.qtyMilli} > 0`),
     check("repack_items_content_ck", sql`(${t.direction} = 'out') = (${t.contentMilli} is null)`),
     check("repack_items_value_ck", sql`${t.unitCostPaisa} >= 0 and ${t.valuePaisa} >= 0`),

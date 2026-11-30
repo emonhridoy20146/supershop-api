@@ -1,6 +1,9 @@
 import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
+  type PaymentMethod,
+  type PaymentSettingsDto,
+  type ReceiptSettingsDto,
   isSettingKey,
   SETTING_KEYS,
   settingDefinition,
@@ -79,6 +82,51 @@ export async function getSetting<K extends SettingKey>(
   const row = branchRow ?? (await settingsRepository.findSetting(database, key, null));
   const parsed = definition.schema.safeParse(row ? row.value : definition.defaultValue);
   return (parsed.success ? parsed.data : definition.defaultValue) as SettingValue<K>;
+}
+
+/** The branch's receipt layout (ORG-06): the `receipt.*` settings, read one after another. */
+export async function receiptSettings(
+  branchId: string,
+  database: DbOrTx = db,
+): Promise<ReceiptSettingsDto> {
+  return {
+    headerText: await getSetting("receipt.headerText", branchId, database),
+    footerText: await getSetting("receipt.footerText", branchId, database),
+    paperWidthMm: await getSetting("receipt.paperWidthMm", branchId, database),
+    showSavings: await getSetting("receipt.showSavings", branchId, database),
+    showPoints: await getSetting("receipt.showPoints", branchId, database),
+    showCashier: await getSetting("receipt.showCashier", branchId, database),
+    showBarcode: await getSetting("receipt.showBarcode", branchId, database),
+    showReceiptLinkQr: await getSetting("receipt.showReceiptLinkQr", branchId, database),
+  };
+}
+
+/** The branch's payment set-up (ORG-07). */
+export async function paymentSettings(
+  branchId: string,
+  database: DbOrTx = db,
+): Promise<PaymentSettingsDto> {
+  return {
+    enabledMethods: await getSetting("payments.enabledMethods", branchId, database),
+    accounts: await getSetting("payments.accounts", branchId, database),
+  };
+}
+
+/** Refuses a payment method the branch does not take (ORG-07). */
+export async function assertMethodsEnabled(
+  branchId: string,
+  methods: readonly PaymentMethod[],
+  database: DbOrTx = db,
+): Promise<void> {
+  const enabled = new Set(await getSetting("payments.enabledMethods", branchId, database));
+  const refused = [...new Set(methods)].filter((method) => !enabled.has(method));
+  if (refused.length > 0) {
+    throw ruleError(
+      BUSINESS_RULES.PAYMENT_METHOD_DISABLED,
+      `This branch does not take ${refused.join(", ")}`,
+      { methods: refused },
+    );
+  }
 }
 
 /** Changes a setting globally or for one branch; validated by its schema and audited. */

@@ -39,7 +39,7 @@ import * as storeCreditService from "../customers/store-credit.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
-import { getSetting } from "../org/settings.service";
+import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { issueNumber } from "../org/number-series.service";
 import * as overridesService from "../overrides/overrides.service";
 import * as snapshot from "../pos/snapshot.service";
@@ -60,6 +60,7 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
   const payments = await salesRepository.paymentsOf(db, id, soldAt);
   const charges = await salesRepository.chargesOf(db, id);
   const promotions = await salesRepository.promotionsOf(db, id);
+  const returns = await salesRepository.returnsOf(db, id);
   const showCost = context.actor.permissions.has("cost.view");
   const vat = new Map<number, { netPaisa: number; vatPaisa: number }>();
   for (const item of items) {
@@ -157,6 +158,13 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
     voidedAt: sale.voidedAt?.toISOString() ?? null,
     voidReason: sale.voidReason,
     notes: sale.notes,
+    returns: returns.map((ret) => ({
+      id: ret.id,
+      number: ret.number,
+      returnedAt: ret.returnedAt.toISOString(),
+      amountPaisa: ret.amountPaisa,
+      refundPaisa: ret.refundPaisa,
+    })),
   };
 }
 
@@ -327,6 +335,11 @@ async function createInTransaction(
   if (shift.branchId !== branchId) {
     throw ruleError(BUSINESS_RULES.SHIFT_NOT_OPEN, "Your open shift is at another branch");
   }
+  await assertMethodsEnabled(
+    branchId,
+    body.payments.map((payment) => payment.method),
+    tx,
+  );
   const soldAt = new Date();
   const businessDate = businessDateOf(soldAt);
 

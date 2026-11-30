@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   branches,
@@ -16,6 +16,7 @@ import {
   stockMovements,
   users,
 } from "../../db/schema";
+import { pageWindow } from "../../lib/pagination";
 
 export async function lockSale(tx: Tx, id: string, soldAt: Date) {
   const [row] = await tx
@@ -128,6 +129,63 @@ export async function findReturn(database: DbOrTx, id: string) {
     .leftJoin(users, eq(users.id, saleReturns.createdBy))
     .where(eq(saleReturns.id, id));
   return row;
+}
+
+export async function listReturns(
+  database: DbOrTx,
+  filters: {
+    readonly from?: string | undefined;
+    readonly to?: string | undefined;
+    readonly branchId?: string | undefined;
+    readonly customerId?: string | undefined;
+    readonly saleId?: string | undefined;
+    readonly q?: string | undefined;
+    readonly branchIds: readonly string[] | "all";
+  },
+  page: {
+    readonly page: number;
+    readonly pageSize: number;
+    readonly sort: {
+      readonly field: "returnedAt" | "amountPaisa";
+      readonly direction: "asc" | "desc";
+    };
+  },
+) {
+  const term = filters.q ? `%${filters.q.replace(/[\\%_]/g, "")}%` : undefined;
+  const where = and(
+    filters.from ? gte(saleReturns.businessDate, filters.from) : undefined,
+    filters.to ? lte(saleReturns.businessDate, filters.to) : undefined,
+    filters.branchId ? eq(saleReturns.branchId, filters.branchId) : undefined,
+    filters.customerId ? eq(saleReturns.customerId, filters.customerId) : undefined,
+    filters.saleId ? eq(saleReturns.originalSaleId, filters.saleId) : undefined,
+    term ? or(ilike(saleReturns.number, term), ilike(sales.invoiceNo, term)) : undefined,
+    filters.branchIds === "all"
+      ? undefined
+      : filters.branchIds.length === 0
+        ? sql`false`
+        : inArray(saleReturns.branchId, [...filters.branchIds]),
+  );
+  const column =
+    page.sort.field === "returnedAt" ? saleReturns.returnedAt : saleReturns.amountPaisa;
+  const { limit, offset } = pageWindow(page);
+  const join = and(
+    eq(sales.id, saleReturns.originalSaleId),
+    eq(sales.soldAt, saleReturns.originalSoldAt),
+  );
+  const rows = await database
+    .select({ id: saleReturns.id })
+    .from(saleReturns)
+    .innerJoin(sales, join)
+    .where(where)
+    .orderBy(page.sort.direction === "asc" ? asc(column) : desc(column), asc(saleReturns.id))
+    .limit(limit)
+    .offset(offset);
+  const [count] = await database
+    .select({ total: sql<number>`count(*)::int` })
+    .from(saleReturns)
+    .innerJoin(sales, join)
+    .where(where);
+  return { rows, total: count?.total ?? 0 };
 }
 
 export function returnItems(database: DbOrTx, returnId: string) {

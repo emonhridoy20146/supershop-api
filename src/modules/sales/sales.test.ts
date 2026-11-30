@@ -468,3 +468,51 @@ describe("sale creation (task 3.9)", () => {
     expect(row?.reviewNotes).toEqual({ negativeStock: true });
   });
 });
+
+describe("payment methods and receipt layout (ORG-06, ORG-07)", () => {
+  it("takes only the branch's methods and hands the counter its accounts and receipt layout", async () => {
+    const world = await scene();
+    const soap = await buildProduct(db, { variant: { pricePaisa: 5000 } });
+    for (const [key, value] of [
+      ["payments.enabledMethods", ["cash", "card"]],
+      ["payments.accounts", [{ method: "card", label: "City Bank POS", number: "TID 4471" }]],
+      ["receipt.paperWidthMm", 58],
+      ["receipt.showCashier", false],
+    ] as const) {
+      await db.insert(settings).values({
+        id: newId(),
+        scope: "branch",
+        branchId: world.branch.id,
+        key,
+        value,
+      });
+    }
+    const catalog = (await request(app).get("/api/v1/pos/catalog").set(world.cashier.headers)).body
+      .data;
+    expect(catalog.payments).toEqual({
+      enabledMethods: ["cash", "card"],
+      accounts: [{ method: "card", label: "City Bank POS", number: "TID 4471" }],
+    });
+    expect(catalog.receipt).toMatchObject({ paperWidthMm: 58, showCashier: false });
+
+    const refused = await ring(world.cashier.headers, {
+      lines: [{ variantId: soap.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "bkash", amountPaisa: 5000, reference: "TX1" }],
+    });
+    expect(refused.res.status).toBe(422);
+    expect(refused.res.body.error.details).toMatchObject({
+      rule: "PAYMENT_METHOD_DISABLED",
+      methods: ["bkash"],
+    });
+    const ok = await ring(world.cashier.headers, {
+      lines: [{ variantId: soap.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "card", amountPaisa: 5000, reference: "1234" }],
+    });
+    expect(ok.res.status).toBe(201);
+    const receipt = (
+      await request(app).get(`${URL}/${ok.res.body.data.id}/receipt`).set(world.cashier.headers)
+    ).body.data;
+    expect(receipt.layout).toMatchObject({ paperWidthMm: 58, showCashier: false });
+    expect(receipt.cashierName).toBeNull();
+  });
+});

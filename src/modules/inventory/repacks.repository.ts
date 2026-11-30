@@ -119,3 +119,16 @@ export async function labelFacts(
     .where(inArray(variants.id, [...new Set(variantIds)]));
   return new Map(rows.map(({ id, ...facts }) => [id, facts]));
 }
+
+/** Code and kind of units (the label's net quantity must be in a measure unit). */
+export async function unitsByIds(
+  database: DbOrTx,
+  ids: readonly string[],
+): Promise<Map<string, { code: string; allowsFraction: boolean }>> {
+  if (ids.length === 0) return new Map();
+  const rows = await database
+    .select({ id: units.id, code: units.code, allowsFraction: units.allowsFraction })
+    .from(units)
+    .where(and(inArray(units.id, [...new Set(ids)]), eq(units.isActive, true)));
+  return new Map(rows.map(({ id, ...unit }) => [id, unit]));
+}

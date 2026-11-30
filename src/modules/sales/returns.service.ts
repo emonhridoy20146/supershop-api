@@ -13,6 +13,7 @@ import {
   businessDateOf,
   CONFLICT_REASONS,
   lineAmount,
+  maskName,
   milliQty,
   paisa,
   planRefund,
@@ -22,6 +23,7 @@ import {
   returnWindowStatus,
   voidRule,
   type createSaleReturnBodySchema,
+  type saleReturnListQuerySchema,
   type PaymentMethod,
   type SaleDto,
   type SaleReturnDto,
@@ -37,7 +39,8 @@ import * as creditLedgerRepository from "../credit/credit-ledger.repository";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
 import * as locationsRepository from "../inventory/locations.repository";
-import { resolveBranchId } from "../inventory/scope";
+import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
+import { canSeeDetails } from "../customers/customers.service";
 import * as stockLedger from "../inventory/stock-ledger.service";
 import { getSetting } from "../org/settings.service";
 import { issueNumber } from "../org/number-series.service";
@@ -85,9 +88,14 @@ function stockOf(
 // ---------------------------------------------------------------------------------------------
 // Returns
 
-async function returnDto(id: string): Promise<SaleReturnDto> {
+async function returnDto(id: string, context: AuthedContext): Promise<SaleReturnDto> {
   const row = await returnsRepository.findReturn(db, id);
   if (!row) throw notFound("Return");
+  // Out-of-scope returns read as missing; the customer is masked at the counter (AUTH-14).
+  if (!inScope(context, row.ret.branchId)) throw notFound("Return");
+  const customerName = !canSeeDetails(context)
+    ? maskName(row.customerName ?? "")
+    : (row.customerName ?? "");
   const { ret } = row;
   const items = await returnsRepository.returnItems(db, id);
   const refunds = await returnsRepository.returnRefunds(db, id);
@@ -96,7 +104,7 @@ async function returnDto(id: string): Promise<SaleReturnDto> {
     number: ret.number,
     sale: { id: ret.originalSaleId, invoiceNo: row.invoiceNo },
     branch: { id: ret.branchId, code: row.branchCode, name: row.branchName },
-    customer: ret.customerId ? { id: ret.customerId, name: row.customerName ?? "" } : null,
+    customer: ret.customerId ? { id: ret.customerId, name: customerName } : null,
     businessDate: ret.businessDate,
     returnedAt: ret.returnedAt.toISOString(),
     lines: items.map(({ item, lineNo, sku, name }) => ({
@@ -125,8 +133,29 @@ async function returnDto(id: string): Promise<SaleReturnDto> {
   };
 }
 
-export async function getReturn(_context: AuthedContext, id: string): Promise<SaleReturnDto> {
-  return returnDto(id);
+function inScope(context: AuthedContext, branchId: string): boolean {
+  return context.actor.branchIds === "all" || context.actor.branchIds.has(branchId);
+}
+
+export async function getReturn(context: AuthedContext, id: string): Promise<SaleReturnDto> {
+  return returnDto(id, context);
+}
+
+/** Sale returns in the caller's branches (task 3.16), newest first by default. */
+export async function list(
+  context: AuthedContext,
+  query: z.output<typeof saleReturnListQuerySchema>,
+): Promise<{ rows: SaleReturnDto[]; total: number }> {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const scope = context.actor.branchIds;
+  const result = await returnsRepository.listReturns(
+    db,
+    { ...query, branchIds: scope === "all" ? "all" : [...scope] },
+    query,
+  );
+  const rows: SaleReturnDto[] = [];
+  for (const row of result.rows) rows.push(await returnDto(row.id, context));
+  return { rows, total: result.total };
 }
 
 export async function createReturn(
@@ -140,7 +169,7 @@ export async function createReturn(
     if (existing.ret.originalSaleId !== saleId) {
       throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different return has this id");
     }
-    return { saleReturn: await returnDto(body.id), created: false };
+    return { saleReturn: await returnDto(body.id, context), created: false };
   }
   const anchor = await salesRepository.findAnchor(db, saleId);
   if (!anchor) throw notFound("Sale");
@@ -442,7 +471,7 @@ export async function createReturn(
       reason: body.reason,
     });
   });
-  return { saleReturn: await returnDto(body.id), created: true };
+  return { saleReturn: await returnDto(body.id, context), created: true };
 }
 
 // ---------------------------------------------------------------------------------------------

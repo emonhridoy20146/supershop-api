@@ -25,6 +25,7 @@ import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
 import * as collectionsRepository from "./collections.repository";
 import * as ledgerRepository from "./credit-ledger.repository";
 import * as ledgerService from "./credit-ledger.service";
+import { assertMethodsEnabled } from "../org/settings.service";
 
 type ListQuery = z.output<typeof customerPaymentListQuerySchema>;
 
@@ -115,6 +116,7 @@ export async function receive(
     if (!(await ledgerRepository.findAccount(tx, body.customerId))) {
       throw ruleError(BUSINESS_RULES.CREDIT_ACCOUNT_INACTIVE, "The customer has no credit account");
     }
+    await assertMethodsEnabled(branchId, [body.method], tx);
     // Cash is counted into the collector's drawer; other methods need no till.
     const shift =
       body.method === "cash"

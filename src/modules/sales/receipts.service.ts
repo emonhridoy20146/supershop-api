@@ -15,6 +15,7 @@ import * as audit from "../audit/audit.service";
 import * as receiptsRepository from "./receipts.repository";
 import * as salesRepository from "./sales.repository";
 import { get as getSale } from "./sales.service";
+import { receiptSettings } from "../org/settings.service";
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -57,8 +58,10 @@ async function build(
       vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(item.vatPaisa)),
     });
   }
+  const layout = await receiptSettings(sale.branchId, database);
   return {
     kind: sale.vatRegistered ? "tax_invoice" : "receipt",
+    layout,
     mushak: sale.vatRegistered
       ? {
           form: "Mushak-6.3",
@@ -80,7 +83,7 @@ async function build(
     soldAt: sale.soldAt.toISOString(),
     businessDate: sale.businessDate,
     terminalCode: row.terminalCode,
-    cashierName: options.publicView ? null : row.cashierName,
+    cashierName: options.publicView || !layout.showCashier ? null : row.cashierName,
     customer:
       sale.customerId && row.customerCode
         ? { code: row.customerCode, name: row.customerName ?? "", phone: null }
@@ -123,7 +126,7 @@ async function build(
     })),
     savingsPaisa: sale.discountPaisa,
     points:
-      sale.pointsEarned > 0 || sale.pointsRedeemed > 0
+      layout.showPoints && (sale.pointsEarned > 0 || sale.pointsRedeemed > 0)
         ? { earned: sale.pointsEarned, redeemed: sale.pointsRedeemed }
         : null,
     status: sale.status,

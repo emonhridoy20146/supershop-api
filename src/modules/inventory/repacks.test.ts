@@ -357,4 +357,78 @@ describe("repack labels (CAT-18, CAT-25)", () => {
       (await request(app).get(`/api/v1/repacks/${id}/labels`).set(counter.headers)).status,
     ).toBe(403);
   });
+
+  it("prints a measured net quantity for packs cut from an input counted in pieces", async () => {
+    await buildBusiness(db, { name: "Label Shop", legalName: "Label Shop Ltd." });
+    const { owner, branch } = await branchScene();
+    await db
+      .update(branches)
+      .set({ address: "College Road, Madhupur" })
+      .where(eq(branches.id, branch.id));
+    // A 5 kg bag sold per bag, cut into 1 kg packs: 0.2 bag per pack.
+    const bag = await insertTestVariant(db, { name: "Sugar 5 kg bag" });
+    const pack = await insertTestVariant(db, { name: "Sugar 1 kg pack" });
+    await db
+      .update(products)
+      .set({ bfsaNo: "BFSA-88", bfsaValidUntil: "2099-12-31", shelfLifeDays: 365 })
+      .where(eq(products.id, pack.productId));
+    await openStock(app, owner.headers, [
+      { variantId: bag.variantId, qtyMilli: 10_000, unitCostPaisa: 50_000 },
+    ]);
+    const suffix = [
+      ...newId()
+        .replace(/[^0-9a-f]/g, "")
+        .slice(-6),
+    ]
+      .map((digit) => String.fromCharCode(97 + (parseInt(digit, 16) % 26)))
+      .join("");
+    const kg = { id: newId(), code: `k${suffix}`, name: "Kilogram", allowsFraction: true };
+    const box = { id: newId(), code: `b${suffix}`, name: "Box", allowsFraction: false };
+    await db.insert(units).values([kg, box]);
+
+    const output = {
+      variantId: pack.variantId,
+      qtyMilli: 5000,
+      contentMilli: 200,
+      mrpPaisa: 15_000,
+    };
+    const counted = await repack(owner.headers, {
+      input: { variantId: bag.variantId, qtyMilli: 1000 },
+      outputs: [{ ...output, labelNet: { qtyMilli: 1000, unitId: box.id } }],
+    });
+    expect(counted.status).toBe(400);
+    expect(counted.body.error.details).toMatchObject([{ path: "outputs.0.labelNet.unitId" }]);
+
+    // Without a measured net quantity the label is refused instead of reading "Net 0.2 pc".
+    const plainId = newId();
+    expect(
+      (
+        await repack(
+          owner.headers,
+          { input: { variantId: bag.variantId, qtyMilli: 1000 }, outputs: [output] },
+          plainId,
+        )
+      ).status,
+    ).toBe(201);
+    const plain = await request(app).get(`/api/v1/repacks/${plainId}/labels`).set(owner.headers);
+    expect(plain.body.error.details).toMatchObject({
+      rule: "LABEL_INCOMPLETE",
+      lines: [{ lineNo: 2, missing: ["netQuantity"] }],
+    });
+
+    const id = newId();
+    const made = await repack(
+      owner.headers,
+      {
+        input: { variantId: bag.variantId, qtyMilli: 1000 },
+        outputs: [{ ...output, labelNet: { qtyMilli: 1000, unitId: kg.id } }],
+      },
+      id,
+    );
+    expect(made.status).toBe(201);
+    expect(made.body.data.outputs[0].labelNet).toEqual({ qtyMilli: 1000, unitCode: kg.code });
+    const printed = await request(app).get(`/api/v1/repacks/${id}/labels`).set(owner.headers);
+    expect(printed.status).toBe(200);
+    expect(printed.body.data[0].netQuantity).toEqual({ qtyMilli: 1000, unitCode: kg.code });
+  });
 });

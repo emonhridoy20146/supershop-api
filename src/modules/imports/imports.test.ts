@@ -519,6 +519,28 @@ describe("product import (CAT-11)", () => {
     const id = listed.body.data[0].id as string;
     expect((await request(app).get(`${URL}/${id}`).set(stockOnly)).status).toBe(404);
   });
+  it("counts only the categories that valid rows create", async () => {
+    const tag = newId().slice(-6);
+    const file = csv(PRODUCT_HEADER, [
+      ["", `Good ${tag}`, "", `Known ${tag}`, "", "pc", "", "", "20", "", ""],
+      // Invalid in several ways, alone in a category no valid row uses.
+      ["", `Bad ${tag}`, "", `Orphan ${tag} > Child`, "", "pc", "", "10", "12", "", ""],
+      ["", `No unit ${tag}`, "", `Orphan2 ${tag}`, "", "crate", "", "", "12", "", ""],
+      ["", `Twin ${tag}`, "", `Orphan3 ${tag}`, "", "pc", "", "", "12", "123", ""],
+      ["", `Unreadable ${tag}`, "", `Orphan4 ${tag}`, "", "pc", "abc", "", "x12", "", "maybe"],
+    ]);
+    const previewed = await upload(owner, "products", file, "orphan.csv");
+    expect(previewed.body.data).toMatchObject({ validCount: 1, errorCount: 4 });
+    expect(previewed.body.data.summary).toMatchObject({ productsCreated: 1, categoriesCreated: 1 });
+    const committed = await commit(owner, previewed.body.data.id, true);
+    expect(committed.status).toBe(200);
+    expect(committed.body.data.summary).toMatchObject({ productsCreated: 1, categoriesCreated: 1 });
+    const orphan = await db
+      .select()
+      .from(categories)
+      .where(sql`${categories.name} like ${`Orphan%${tag}%`}`);
+    expect(orphan).toEqual([]);
+  });
 });
 
 describe("opening stock import (INV-10)", () => {

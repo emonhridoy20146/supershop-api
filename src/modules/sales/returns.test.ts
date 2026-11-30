@@ -177,6 +177,52 @@ describe("returns (POS-09)", () => {
     expect(more.body.error.details.rule).toBe("RETURN_QTY_EXCEEDED");
     const seen = await request(app).get(`/api/v1/sales/${sale.id}`).set(world.manager.headers);
     expect(seen.body.data.lines[0].returnedMilli).toBe(3000);
+    // The sale lists its returns, oldest first (3.16).
+    expect(seen.body.data.returns).toMatchObject([
+      { id: first.body.data.id, number: first.body.data.number, amountPaisa: 3333 },
+      { id: rest.body.data.id, amountPaisa: 6666 },
+    ]);
+
+    // The returns list filters by sale, branch, customer and date, newest first.
+    const listed = await request(app)
+      .get(`/api/v1/sale-returns?saleId=${sale.id}`)
+      .set(world.manager.headers);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.map((r: { id: string }) => r.id)).toEqual([
+      rest.body.data.id,
+      first.body.data.id,
+    ]);
+    expect(listed.body.meta).toMatchObject({ total: 2 });
+    const byNumber = await request(app)
+      .get(`/api/v1/sale-returns?branchId=${world.branch.id}&q=${first.body.data.number}`)
+      .set(world.manager.headers);
+    expect(byNumber.body.data.map((r: { id: string }) => r.id)).toEqual([first.body.data.id]);
+    const before = await request(app)
+      .get(`/api/v1/sale-returns?saleId=${sale.id}&to=2020-01-01`)
+      .set(world.manager.headers);
+    expect(before.body.data).toEqual([]);
+    expect((await request(app).get("/api/v1/sale-returns").set(world.cashier.headers)).status).toBe(
+      403,
+    );
+
+    // Another branch's staff see neither the list rows nor the return itself.
+    const elsewhere = await buildBranch(db);
+    const stranger = await actor({ roles: ["manager"], branchIds: [elsewhere.id] }, elsewhere.id);
+    const theirs = await request(app)
+      .get(`/api/v1/sale-returns?saleId=${sale.id}`)
+      .set(stranger.headers);
+    expect(theirs.body.data).toEqual([]);
+    expect(
+      (await request(app).get(`/api/v1/sale-returns/${first.body.data.id}`).set(stranger.headers))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await request(app)
+          .get(`/api/v1/sale-returns?branchId=${world.branch.id}`)
+          .set(stranger.headers)
+      ).status,
+    ).toBe(403);
   });
 
   it("takes a credit sale's return off the balance first, and can refund card payments as store credit", async () => {

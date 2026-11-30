@@ -5,6 +5,7 @@ import {
   idParamSchema,
   receiptTokenParamSchema,
   saleListQuerySchema,
+  saleReturnListQuerySchema,
   voidSaleBodySchema,
 } from "@supershop/shared";
 import { Router, type RequestHandler } from "express";
@@ -100,6 +101,19 @@ salesRouter.post(
 
 /** /api/v1/sale-returns — returns by id (POS-09). */
 export const saleReturnsRouter: Router = Router();
+
+const returnListSchemas = { query: saleReturnListQuerySchema };
+saleReturnsRouter.get(
+  "/",
+  requireAuth(),
+  requireAnyPermission("sale.view", "sale.return"),
+  validate(returnListSchemas),
+  async (req, res) => {
+    const { query } = input(req, returnListSchemas);
+    const result = await returnsService.list(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
 
 saleReturnsRouter.get(
   "/:id",

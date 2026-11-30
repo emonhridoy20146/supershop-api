@@ -1,0 +1,5 @@
+ALTER TABLE "repack_items" ADD COLUMN "label_net_milli" bigint;--> statement-breakpoint
+ALTER TABLE "repack_items" ADD COLUMN "label_net_unit_id" uuid;--> statement-breakpoint
+ALTER TABLE "repack_items" ADD CONSTRAINT "repack_items_label_net_unit_id_units_id_fk" FOREIGN KEY ("label_net_unit_id") REFERENCES "public"."units"("id") ON DELETE restrict ON UPDATE restrict;--> statement-breakpoint
+CREATE INDEX "repack_items_label_net_unit_id_idx" ON "repack_items" USING btree ("label_net_unit_id");--> statement-breakpoint
+ALTER TABLE "repack_items" ADD CONSTRAINT "repack_items_label_net_ck" CHECK (("repack_items"."label_net_milli" is null) = ("repack_items"."label_net_unit_id" is null) and ("repack_items"."label_net_milli" is null or ("repack_items"."direction" = 'in' and "repack_items"."label_net_milli" > 0)));

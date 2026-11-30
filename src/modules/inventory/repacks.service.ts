@@ -72,6 +72,10 @@ async function toDtos(context: AuthedContext, rows: readonly RepackRow[]): Promi
       rows.map((row) => row.createdBy),
     ),
   ]);
+  const labelUnits = await repacksRepository.unitsByIds(
+    db,
+    items.flatMap((item) => (item.labelNetUnitId ? [item.labelNetUnitId] : [])),
+  );
   const withCost = canSeeCost(context);
   const byRepack = new Map<string, RepackItemRow[]>();
   for (const item of items) {
@@ -102,6 +106,13 @@ async function toDtos(context: AuthedContext, rows: readonly RepackRow[]): Promi
           variant: requireLineVariant(variants, item.variantId),
           qtyMilli: item.qtyMilli,
           contentMilli: item.contentMilli ?? 0,
+          labelNet:
+            item.labelNetMilli !== null && item.labelNetUnitId !== null
+              ? {
+                  qtyMilli: item.labelNetMilli,
+                  unitCode: labelUnits.get(item.labelNetUnitId)?.code ?? "",
+                }
+              : null,
           batch: toBatchRef(batches, item.batchId),
           mrpPaisa: item.batchId ? (batches.get(item.batchId)?.mrpPaisa ?? null) : null,
           ...(withCost ? { unitCostPaisa: item.unitCostPaisa, valuePaisa: item.valuePaisa } : {}),
@@ -147,6 +158,7 @@ interface RepackOutput {
   readonly batchNo: string | null;
   readonly expiryDate: string | null;
   readonly mrpPaisa: number | null;
+  readonly labelNet: { readonly qtyMilli: number; readonly unitId: string } | null;
 }
 
 /** What the outputs use of the input, before any stock moves. */
@@ -208,6 +220,20 @@ export async function create(
           message: `${variant.sku} is sold by ${variant.saleType}; ${inputVariant.sku} is not`,
         },
       ]);
+    }
+    // The printed net quantity is a measure (kg, l…), never a count (CAT-25).
+    if (output.labelNet !== null) {
+      const unit = (await repacksRepository.unitsByIds(db, [output.labelNet.unitId])).get(
+        output.labelNet.unitId,
+      );
+      if (!unit?.allowsFraction) {
+        throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+          {
+            path: `outputs.${index}.labelNet.unitId`,
+            message: "Give the net quantity in a measure unit such as kg or litre",
+          },
+        ]);
+      }
     }
     // A pack never carries an MRP below the price it is sold at (docs/07 §3.2).
     if (output.mrpPaisa !== null && variant.pricePaisa > output.mrpPaisa) {
@@ -305,6 +331,8 @@ export async function create(
         batchId: received.batchId,
         qtyMilli: output.qtyMilli,
         contentMilli: output.contentMilli,
+        labelNetMilli: output.labelNet?.qtyMilli ?? null,
+        labelNetUnitId: output.labelNet?.unitId ?? null,
         unitCostPaisa: received.unitCostPaisa,
         valuePaisa,
       });
@@ -379,7 +407,13 @@ export async function labels(context: AuthedContext, id: string): Promise<Repack
     getBusiness(),
     findBranch(db, row.branchId),
   ]);
-  const inputUnit = input ? inputFacts.get(input.variantId)?.unitCode : undefined;
+  const inputFact = input ? inputFacts.get(input.variantId) : undefined;
+  // The content in the input's unit is a net quantity only when the input is measured.
+  const inputUnit = inputFact && inputFact.saleType !== "piece" ? inputFact.unitCode : undefined;
+  const labelUnits = await repacksRepository.unitsByIds(
+    db,
+    items.flatMap((item) => (item.labelNetUnitId ? [item.labelNetUnitId] : [])),
+  );
   const packerName = business.legalName ?? business.name;
   const packerAddress = branch?.address ?? business.address;
   const missing: { lineNo: number; sku: string; missing: string[] }[] = [];
@@ -394,9 +428,18 @@ export async function labels(context: AuthedContext, id: string): Promise<Repack
       batch?.expiryDate ??
       (fact.shelfLifeDays !== null ? addDays(row.businessDate, fact.shelfLifeDays) : null);
     const piece = fact.saleType === "piece";
-    const net = piece
-      ? { qtyMilli: item.contentMilli ?? 0, unitCode: inputUnit ?? "" }
-      : { qtyMilli: item.qtyMilli, unitCode: fact.unitCode };
+    const declared =
+      item.labelNetMilli !== null && item.labelNetUnitId !== null
+        ? {
+            qtyMilli: item.labelNetMilli,
+            unitCode: labelUnits.get(item.labelNetUnitId)?.code ?? "",
+          }
+        : undefined;
+    const net =
+      declared ??
+      (piece
+        ? { qtyMilli: item.contentMilli ?? 0, unitCode: inputUnit ?? "" }
+        : { qtyMilli: item.qtyMilli, unitCode: fact.unitCode });
     const gaps = [
       ...(fact.bfsaNo === null ? ["registrationNo"] : []),
       ...(mrpPaisa === null ? ["mrpPaisa"] : []),

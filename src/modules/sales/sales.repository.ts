@@ -15,6 +15,7 @@ import {
   shifts,
   terminals,
   users,
+  saleReturns,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
 
@@ -196,4 +197,19 @@ export async function listSales(
       .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
+}
+
+/** Returns against a sale, oldest first (`SaleDto.returns`). */
+export function returnsOf(database: DbOrTx, saleId: string) {
+  return database
+    .select({
+      id: saleReturns.id,
+      number: saleReturns.number,
+      returnedAt: saleReturns.returnedAt,
+      amountPaisa: saleReturns.amountPaisa,
+      refundPaisa: saleReturns.refundPaisa,
+    })
+    .from(saleReturns)
+    .where(eq(saleReturns.originalSaleId, saleId))
+    .orderBy(asc(saleReturns.returnedAt), asc(saleReturns.id));
 }
