@@ -10,6 +10,7 @@ export const PARTITIONED_TABLES = [
   "sale_items",
   "sale_payments",
   "cash_movements",
+  "journal_lines",
 ] as const;
 
 /** Partitions kept ready before and after the current month. */

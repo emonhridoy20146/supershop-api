@@ -21,6 +21,8 @@ export const PG_ERROR = {
   POSTED_DELETE: "SS002",
   /** Raised by reject_immutable_update() and the final-state guards (migrations/0016). */
   IMMUTABLE_UPDATE: "SS003",
+  /** A journal entry whose debits and credits differ (deferred check at commit). */
+  JOURNAL_UNBALANCED: "SS004",
 } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

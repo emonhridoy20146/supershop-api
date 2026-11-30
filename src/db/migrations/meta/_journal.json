@@ -239,6 +239,13 @@
       "when": 1796015045658,
       "tag": "0033_invoice_chain",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796017562846,
+      "tag": "0034_money_schema",
+      "breakpoints": true
     }
   ]
 }
