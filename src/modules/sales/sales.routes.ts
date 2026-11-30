@@ -185,9 +185,9 @@ salesRouter.post(
   validate(linkSchemas),
   async (req, res) => {
     const { params, body } = input(req, linkSchemas);
-    res
-      .status(201)
-      .json({ data: await receiptsService.createLink(authedCtx(req), params.id, body.validDays) });
+    res.status(201).json({
+      data: await receiptsService.createLink(authedCtx(req), params.id, body.validDays, body.smsTo),
+    });
   },
 );
 

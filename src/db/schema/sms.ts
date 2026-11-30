@@ -1,11 +1,28 @@
-import { SMS_PURPOSES, SMS_STATUSES } from "@supershop/shared";
+import { SMS_PURPOSES, SMS_STATUSES, SMS_TEMPLATE_KEYS } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { check, index, integer, pgEnum, pgTable, text, uuid } from "drizzle-orm/pg-core";
-import { createdAt, id, paisaColumn, timestamptz } from "./columns";
+import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { branches } from "./org";
+import { users } from "./users";
 
 export const smsStatus = pgEnum("sms_status", SMS_STATUSES);
 export const smsPurpose = pgEnum("sms_purpose", SMS_PURPOSES);
+export const smsTemplateKey = pgEnum("sms_template_key", SMS_TEMPLATE_KEYS);
+
+/** NTF-02: a template text the shop changed; a template without a row uses its default text. */
+export const smsTemplates = pgTable(
+  "sms_templates",
+  {
+    key: smsTemplateKey().primaryKey(),
+    body: text().notNull(),
+    updatedAt: updatedAt(),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("sms_templates_updated_by_idx").on(t.updatedBy),
+    check("sms_templates_body_ck", sql`length(${t.body}) between 1 and 480`),
+  ],
+);
 
 /**
  * NTF-04: every SMS with its status and cost. An OTP's code is never stored: the body of an OTP

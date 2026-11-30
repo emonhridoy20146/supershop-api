@@ -2,6 +2,7 @@ import { priceCart, type PosCatalogDto } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import { devOutbox } from "../sms/provider";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, business, invoiceChainHeads, saleInvoices } from "../../db/schema";
@@ -115,6 +116,18 @@ describe("receipts (POS-08, VAT-02)", () => {
         404,
       );
       expect((await request(app).get("/api/v1/public/receipts/short")).status).toBe(404);
+
+      // NTF-02: the link can go to the customer's phone by SMS.
+      const texted = await request(app)
+        .post(`/api/v1/sales/${sale.id}/receipt-link`)
+        .set(cashier.headers)
+        .send({ smsTo: "01712-345678" });
+      expect(texted.status, JSON.stringify(texted.body)).toBe(201);
+      expect(texted.body.data.sms).toMatchObject({ status: "sent" });
+      const message = devOutbox().at(-1);
+      expect(message?.to).toBe("01712345678");
+      expect(message?.text).toContain(`/r/${texted.body.data.token}`);
+      expect(message?.text).toContain(sale.invoiceNo);
     } finally {
       await db
         .update(business)

@@ -8,6 +8,7 @@ import { db } from "../db/client";
 import { ensurePartitions } from "../db/migrate";
 import { newId } from "../lib/ids";
 import { systemContext } from "../lib/request-context";
+import { sendOwnerDailySummary } from "../modules/sms/sms.service";
 import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
 import { expireAllDue } from "../modules/customers/points.service";
@@ -140,6 +141,14 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       );
       return { created: result.created, skipped: result.skipped };
     },
+  },
+  {
+    name: "owner-daily-sms",
+    label: "Owner's daily SMS",
+    description: "Sends each owner the day's sales, bills, cash and receivable (NTF-02).",
+    schedule: "5 21 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await sendOwnerDailySummary()) }),
   },
   {
     name: "vat-input-credit",

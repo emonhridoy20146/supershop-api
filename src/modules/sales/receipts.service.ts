@@ -7,11 +7,13 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { addPaisa, paisa, type ReceiptDto, type ReceiptLinkDto } from "@supershop/shared";
+import { env } from "../../config/env";
 import { db, type DbOrTx } from "../../db/client";
 import { AppError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { sendSms, smsMoney } from "../sms/sms.service";
 import * as receiptsRepository from "./receipts.repository";
 import * as salesRepository from "./sales.repository";
 import { get as getSale } from "./sales.service";
@@ -162,11 +164,12 @@ export async function reprint(context: AuthedContext, saleId: string): Promise<R
   return build(db, saleId, new Date(sale.soldAt), { duplicate: true, publicView: false });
 }
 
-/** A link for the customer's phone (sent by SMS once notifications exist, CRD-16/POS-08). */
+/** A link for the customer's phone (POS-08), sent by SMS when a number is given (NTF-02). */
 export async function createLink(
   context: AuthedContext,
   saleId: string,
   validDays: number,
+  smsTo?: string,
 ): Promise<ReceiptLinkDto> {
   const sale = await getSale(context, saleId);
   const token = randomBytes(32).toString("base64url");
@@ -188,7 +191,21 @@ export async function createLink(
       after: { invoiceNo: sale.invoiceNo, expiresAt: expiresAt.toISOString() },
     });
   });
-  return { token, path: `/r/${token}`, expiresAt: expiresAt.toISOString() };
+  const path = `/r/${token}`;
+  const sms = smsTo
+    ? await sendSms({
+        to: smsTo,
+        template: "receipt_link",
+        values: {
+          invoice: sale.invoiceNo,
+          total: smsMoney(sale.totals.totalPaisa),
+          link: `${env.PUBLIC_WEB_URL.replace(/\/$/, "")}${path}`,
+        },
+        branchId: sale.branch.id,
+        related: { type: "sale", id: saleId },
+      })
+    : null;
+  return { token, path, expiresAt: expiresAt.toISOString(), ...(smsTo ? { sms } : {}) };
 }
 
 /** PUBLIC: the receipt behind a link; unknown, lapsed and revoked links are all "not found". */
