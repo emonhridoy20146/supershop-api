@@ -10,6 +10,12 @@ import { errorHandler, notFound } from "./middleware/error-handler";
 import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
+import { journalEntriesRouter, ownerTransactionsRouter } from "./modules/accounting/ledger.routes";
+import {
+  expenseCategoriesRouter,
+  expensesRouter,
+  recurringExpensesRouter,
+} from "./modules/expenses/expenses.routes";
 import { auditRouter } from "./modules/audit/audit.routes";
 import {
   chequesRouter,
@@ -119,6 +125,11 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/business", businessRouter);
   app.use("/api/v1/accounting-period", accountingPeriodRouter);
   app.use("/api/v1/accounts", accountsRouter);
+  app.use("/api/v1/journal-entries", journalEntriesRouter);
+  app.use("/api/v1/owner-transactions", ownerTransactionsRouter);
+  app.use("/api/v1/expense-categories", expenseCategoriesRouter);
+  app.use("/api/v1/expenses", expensesRouter);
+  app.use("/api/v1/recurring-expenses", recurringExpensesRouter);
   app.use("/api/v1/supplier-payments", supplierPaymentsRouter);
   app.use("/api/v1/payables", payablesRouter);
   app.use("/api/v1/cheques", chequesRouter);

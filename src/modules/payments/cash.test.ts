@@ -80,16 +80,13 @@ describe("cash accounts and transfers (PAY-03, PAY-04)", () => {
 
     // An empty safe cannot deposit; the till never transfers.
     const deposit = (amountPaisa: number, fromAccountId = safe.id) =>
-      request(app)
-        .post("/api/v1/cash-transfers")
-        .set(headers)
-        .send({
-          id: newId(),
-          fromAccountId,
-          toAccountId: bankId,
-          amountPaisa,
-          reference: "SLIP-11",
-        });
+      request(app).post("/api/v1/cash-transfers").set(headers).send({
+        id: newId(),
+        fromAccountId,
+        toAccountId: bankId,
+        amountPaisa,
+        reference: "SLIP-11",
+      });
     expect((await deposit(1_000)).body.error.details.rule).toBe("CASH_INSUFFICIENT");
     const { till } = await cashAccountsOf(headers, branchId);
     expect((await deposit(1_000, till.id)).body.error.details.rule).toBe(
@@ -216,16 +213,13 @@ describe("MFS verification (PAY-05)", () => {
     const keys = listed.body.data.map((row: { key: string }) => row.key);
     const firstReference = listed.body.data[0].reference as string;
 
-    const wallet = await request(app)
-      .post("/api/v1/cash-accounts")
-      .set(headers)
-      .send({
-        id: newId(),
-        type: "mfs",
-        name: "bKash merchant",
-        branchId,
-        accountNo: "01711000000",
-      });
+    const wallet = await request(app).post("/api/v1/cash-accounts").set(headers).send({
+      id: newId(),
+      type: "mfs",
+      name: "bKash merchant",
+      branchId,
+      accountNo: "01711000000",
+    });
     expect(wallet.status).toBe(201);
     const { safe } = await cashAccountsOf(headers, branchId);
     const wrong = await request(app)
