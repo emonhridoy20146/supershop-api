@@ -139,11 +139,18 @@ export function goodsReceiptLines(receipt: {
 export function purchaseReturnLines(ret: {
   readonly totalPaisa: number;
   readonly stockValuePaisa: number;
+  /** The claimed input VAT given back (VAT-05, D-104); 0 when the receipt's VAT was not claimed. */
+  readonly inputVatPaisa?: number;
 }): PostingLine[] {
-  const variance = subtractPaisa(paisa(ret.totalPaisa), paisa(ret.stockValuePaisa));
+  const inputVat = paisa(ret.inputVatPaisa ?? 0);
+  const variance = subtractPaisa(
+    subtractPaisa(paisa(ret.totalPaisa), paisa(ret.stockValuePaisa)),
+    inputVat,
+  );
   return [
     { account: "accounts_payable", debitPaisa: ret.totalPaisa },
     { account: "inventory", creditPaisa: ret.stockValuePaisa },
+    { account: "input_vat", creditPaisa: inputVat },
     variance >= 0
       ? { account: "cogs", creditPaisa: variance, memo: "Purchase price variance" }
       : { account: "cogs", debitPaisa: -variance, memo: "Purchase price variance" },

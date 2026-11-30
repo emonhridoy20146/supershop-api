@@ -2,6 +2,7 @@ import type { PurchaseReturnStatus } from "@supershop/shared";
 import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
+  goodsReceiptItems,
   goodsReceipts,
   purchaseReturnItems,
   purchaseReturns,
@@ -91,11 +92,35 @@ export async function setItemStockCost(
   tx: Tx,
   itemId: string,
   stockCostPaisa: number,
+  vatPaisa = 0,
 ): Promise<void> {
   await tx
     .update(purchaseReturnItems)
-    .set({ stockCostPaisa, updatedAt: new Date() })
+    .set({ stockCostPaisa, vatPaisa, updatedAt: new Date() })
     .where(eq(purchaseReturnItems.id, itemId));
+}
+
+/** The receipt lines returns point at: their total and VAT (VAT-05). */
+export async function receiptLineVat(database: DbOrTx, ids: readonly string[]) {
+  if (ids.length === 0) return new Map<string, { lineTotalPaisa: number; vatPaisa: number }>();
+  const rows = await database
+    .select({
+      id: goodsReceiptItems.id,
+      lineTotalPaisa: goodsReceiptItems.lineTotalPaisa,
+      vatPaisa: goodsReceiptItems.vatPaisa,
+    })
+    .from(goodsReceiptItems)
+    .where(inArray(goodsReceiptItems.id, [...ids]));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+export async function receiptVatClaimable(database: DbOrTx, receiptId: string | null) {
+  if (!receiptId) return false;
+  const [row] = await database
+    .select({ claimable: goodsReceipts.vatClaimable })
+    .from(goodsReceipts)
+    .where(eq(goodsReceipts.id, receiptId));
+  return row?.claimable === true;
 }
 
 export async function batchesById(database: DbOrTx, batchIds: readonly string[]) {

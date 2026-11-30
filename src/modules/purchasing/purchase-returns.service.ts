@@ -17,6 +17,7 @@ import {
   type PurchaseReturnLineDto,
   type PurchaseReturnLineInput,
   type PurchaseReturnReason,
+  returnedLineVat,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound } from "../../lib/errors";
@@ -492,7 +493,26 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
     );
     const ref = { refType: "purchase_return", refId: id, businessDate: current.businessDate };
     let stockValuePaisa = paisa(0);
+    // VAT-05: each line's share of its receipt line's VAT; input VAT goes back only when the
+    // receipt's VAT was claimed.
+    const receiptLines = await returnsRepository.receiptLineVat(
+      tx,
+      items.flatMap((item) => (item.goodsReceiptItemId ? [item.goodsReceiptItemId] : [])),
+    );
+    const claimable = await returnsRepository.receiptVatClaimable(tx, current.goodsReceiptId);
+    let vatPaisa = paisa(0);
     for (const item of items) {
+      const receiptLine = item.goodsReceiptItemId
+        ? receiptLines.get(item.goodsReceiptItemId)
+        : undefined;
+      const lineVat = receiptLine
+        ? returnedLineVat({
+            returnedTotalPaisa: paisa(item.lineTotalPaisa),
+            receiptLineTotalPaisa: paisa(receiptLine.lineTotalPaisa),
+            receiptLineVatPaisa: paisa(receiptLine.vatPaisa),
+          })
+        : paisa(0);
+      vatPaisa = addPaisa(vatPaisa, lineVat);
       const issued = await ledger.issue(tx, context, {
         branchId: current.branchId,
         locationId: current.locationId,
@@ -503,7 +523,7 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
         allowExpired: true,
         ref,
       });
-      await returnsRepository.setItemStockCost(tx, item.id, issued.unitCostPaisa);
+      await returnsRepository.setItemStockCost(tx, item.id, issued.unitCostPaisa, lineVat);
       stockValuePaisa = addPaisa(stockValuePaisa, paisa(issued.valuePaisa));
     }
     const totalPaisa = sumPaisa(items.map((item) => item.lineTotalPaisa));
@@ -529,12 +549,17 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
       businessDate: current.businessDate,
       branchId: current.branchId,
       memo: `Purchase return ${number}`,
-      lines: purchaseReturnLines({ totalPaisa, stockValuePaisa }),
+      lines: purchaseReturnLines({
+        totalPaisa,
+        stockValuePaisa,
+        inputVatPaisa: claimable ? vatPaisa : 0,
+      }),
     });
     const posted = await returnsRepository.updateReturn(tx, id, {
       status: "posted",
       number,
       totalPaisa,
+      vatPaisa,
       postedBy: context.actor.id,
       postedAt: now,
       updatedAt: now,

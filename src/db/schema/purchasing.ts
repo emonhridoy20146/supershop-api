@@ -287,6 +287,8 @@ export const purchaseReturns = pgTable(
       .notNull()
       .references(() => locations.id, restrict),
     totalPaisa: paisaColumn().notNull().default(0),
+    /** VAT-05: Σ line VAT (set when posted). */
+    vatPaisa: paisaColumn().notNull().default(0),
     notes: text(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -328,6 +330,8 @@ export const purchaseReturnItems = pgTable(
     lineTotalPaisa: paisaColumn().notNull(),
     /** Average cost at which the stock left (posted). */
     stockCostPaisa: paisaColumn(),
+    /** VAT-05: the receipt line's VAT in proportion to the value returned (set when posted). */
+    vatPaisa: paisaColumn().notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -340,6 +344,10 @@ export const purchaseReturnItems = pgTable(
     check(
       "purchase_return_items_amounts_ck",
       sql`${t.costPaisa} >= 0 and ${t.lineTotalPaisa} >= 0 and ${t.stockCostPaisa} >= 0`,
+    ),
+    check(
+      "purchase_return_items_vat_ck",
+      sql`${t.vatPaisa} >= 0 and ${t.vatPaisa} <= ${t.lineTotalPaisa}`,
     ),
   ],
 );

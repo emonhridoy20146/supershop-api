@@ -11,6 +11,7 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { journalEntriesRouter, ownerTransactionsRouter } from "./modules/accounting/ledger.routes";
+import { vatRouter } from "./modules/vat/vat.routes";
 import {
   expenseCategoriesRouter,
   expensesRouter,
@@ -126,6 +127,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/accounting-period", accountingPeriodRouter);
   app.use("/api/v1/accounts", accountsRouter);
   app.use("/api/v1/journal-entries", journalEntriesRouter);
+  app.use("/api/v1/vat", vatRouter);
   app.use("/api/v1/owner-transactions", ownerTransactionsRouter);
   app.use("/api/v1/expense-categories", expenseCategoriesRouter);
   app.use("/api/v1/expenses", expensesRouter);
