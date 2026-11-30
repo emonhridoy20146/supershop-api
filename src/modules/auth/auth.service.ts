@@ -19,6 +19,7 @@ import {
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { summary as businessSummary } from "../org/business.service";
+import { findCustomer } from "../customers/customers.repository";
 import { loadAccess } from "../users/access.service";
 import * as authRepository from "./auth.repository";
 import { assertPasswordFitsAccount } from "./password-policy";
@@ -55,9 +56,10 @@ export async function buildMe(
   if (!user || !session)
     throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
   const access = await loadAccess(user, database);
-  const [branches, business] = await Promise.all([
+  const [branches, business, customer] = await Promise.all([
     authRepository.activeBranchesOf(database, user.id, access.isOwner),
     businessSummary(),
+    user.customerId ? findCustomer(database, user.customerId) : undefined,
   ]);
   return {
     user: {
@@ -82,6 +84,9 @@ export async function buildMe(
       createdAt: session.createdAt.toISOString(),
       expiresAt: session.expiresAt.toISOString(),
     },
+    customer: customer
+      ? { id: customer.id, code: customer.code, name: customer.name, phone: customer.phone }
+      : null,
   };
 }
 

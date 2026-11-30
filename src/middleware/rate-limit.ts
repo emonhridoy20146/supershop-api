@@ -152,3 +152,47 @@ export function applyLimiter(handler: RequestHandler, req: Request, res: Respons
 export function resetRateLimits(): void {
   for (const store of stores) store.resetAll();
 }
+
+/** The phone in an OTP request body, normalised so every spelling shares one counter. */
+function otpPhoneKey(req: Request): string {
+  const body: unknown = req.body;
+  const phone =
+    typeof body === "object" && body !== null && "phone" in body ? body.phone : undefined;
+  return loginIdentifierKey(phone);
+}
+
+/** AUTH-04 (docs/06 §6): 3 sign-in codes per 10 minutes per phone. */
+export const otpPhoneLimiter = limiter({
+  windowMs: 10 * MINUTE,
+  limit: 3,
+  keyGenerator: (req) => `otp-phone:${otpPhoneKey(req)}`,
+  message: "Too many codes asked for this number. Wait 10 minutes and try again.",
+});
+
+/** AUTH-04: at most 10 sign-in codes a day per phone (the daily cap). */
+export const otpDailyLimiter = limiter({
+  windowMs: 24 * 60 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `otp-day:${otpPhoneKey(req)}`,
+  message: "Too many codes asked for this number today. Try again tomorrow.",
+});
+
+/** AUTH-04: 10 sign-in codes an hour per network address. */
+export const otpIpLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `otp-ip:${clientIp(req)}`,
+  message: "Too many codes asked from this network. Try again in an hour.",
+});
+
+/**
+ * AUTH-04: wrong codes per network address (each code also allows only 5 attempts); stops one
+ * address from trying codes for many numbers.
+ */
+export const otpVerifyIpLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `otp-verify-ip:${clientIp(req)}`,
+  message: "Too many wrong codes from this network. Try again in 15 minutes.",
+});

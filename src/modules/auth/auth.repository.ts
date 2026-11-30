@@ -1,6 +1,6 @@
-import { and, asc, eq, sql } from "drizzle-orm";
-import type { DbOrTx } from "../../db/client";
-import { branches, userBranches, users } from "../../db/schema";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import type { DbOrTx, Tx } from "../../db/client";
+import { branches, otpCodes, roles, userBranches, userRoles, users } from "../../db/schema";
 
 export const LOCKOUT_THRESHOLD = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -114,4 +114,64 @@ export function activeBranchesOf(database: DbOrTx, userId: string, isOwner: bool
     .innerJoin(branches, eq(branches.id, userBranches.branchId))
     .where(and(eq(userBranches.userId, userId), eq(branches.isActive, true)))
     .orderBy(asc(branches.code));
+}
+
+// ---------------------------------------------------------------------------------------------
+// AUTH-04: customer sign-in codes
+
+export async function lockActiveCode(tx: Tx, phone: string) {
+  const [row] = await tx
+    .select()
+    .from(otpCodes)
+    .where(
+      and(
+        eq(otpCodes.phone, phone),
+        eq(otpCodes.purpose, "customer_login"),
+        isNull(otpCodes.consumedAt),
+      ),
+    )
+    .for("update");
+  return row;
+}
+
+export async function consumeCode(tx: Tx, id: string, at: Date): Promise<void> {
+  await tx.update(otpCodes).set({ consumedAt: at }).where(eq(otpCodes.id, id));
+}
+
+export async function insertCode(tx: Tx, values: typeof otpCodes.$inferInsert): Promise<void> {
+  await tx.insert(otpCodes).values(values);
+}
+
+export async function countAttempt(tx: Tx, id: string): Promise<number> {
+  const [row] = await tx
+    .update(otpCodes)
+    .set({ attempts: sql`${otpCodes.attempts} + 1` })
+    .where(eq(otpCodes.id, id))
+    .returning({ attempts: otpCodes.attempts });
+  return row?.attempts ?? 0;
+}
+
+export async function findCustomerUser(database: DbOrTx, customerId: string) {
+  const [row] = await database
+    .select()
+    .from(users)
+    .where(and(eq(users.type, "customer"), eq(users.customerId, customerId)));
+  return row;
+}
+
+export async function customerRoleId(database: DbOrTx): Promise<string | undefined> {
+  const [row] = await database
+    .select({ id: roles.id })
+    .from(roles)
+    .where(and(eq(roles.key, "customer"), eq(roles.audience, "customer")));
+  return row?.id;
+}
+
+export async function insertCustomerUser(
+  tx: Tx,
+  values: typeof users.$inferInsert,
+  roleId: string,
+): Promise<void> {
+  await tx.insert(users).values(values);
+  await tx.insert(userRoles).values({ userId: values.id, roleId });
 }

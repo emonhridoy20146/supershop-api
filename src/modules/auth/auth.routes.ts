@@ -2,6 +2,8 @@ import {
   changePasswordBodySchema,
   idParamSchema,
   loginBodySchema,
+  otpRequestBodySchema,
+  otpVerifyBodySchema,
   revokeAllSessionsBodySchema,
   setOwnPinBodySchema,
 } from "@supershop/shared";
@@ -13,9 +15,14 @@ import {
   credentialCheckLimiter,
   loginAccountLimiter,
   loginIpLimiter,
+  otpDailyLimiter,
+  otpIpLimiter,
+  otpPhoneLimiter,
+  otpVerifyIpLimiter,
 } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as authService from "./auth.service";
+import * as customerAuth from "./customer-auth.service";
 import { SESSION_COOKIE, sessionCookieOptions } from "./session-tokens";
 
 /**
@@ -45,6 +52,35 @@ authRouter.post(
     res.json({ data: { ...result.me, token: result.token } });
   },
 );
+
+// AUTH-04: customer sign-in by SMS code (public routes, docs/06 §3).
+const otpRequestSchemas = { body: otpRequestBodySchema };
+authRouter.post(
+  "/otp/request",
+  otpIpLimiter,
+  otpPhoneLimiter,
+  otpDailyLimiter,
+  validate(otpRequestSchemas),
+  async (req, res) => {
+    const { body } = input(req, otpRequestSchemas);
+    res.status(202).json({ data: await customerAuth.requestCode(ctx(req), body.phone) });
+  },
+);
+
+const otpVerifySchemas = { body: otpVerifyBodySchema };
+authRouter.post("/otp/verify", otpVerifyIpLimiter, validate(otpVerifySchemas), async (req, res) => {
+  const { body } = input(req, otpVerifySchemas);
+  if (body.client !== "web" && req.get("origin")) {
+    throw forbidden("Bearer tokens are issued to the mobile app only");
+  }
+  const result = await customerAuth.verifyCode(ctx(req), body);
+  if (body.client === "web") {
+    res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(result.expiresAt));
+    res.json({ data: result.me });
+    return;
+  }
+  res.json({ data: { ...result.me, token: result.token } });
+});
 
 authRouter.post("/logout", requireAuth({ allowPendingPasswordChange: true }), async (req, res) => {
   await authService.logout(authedCtx(req));

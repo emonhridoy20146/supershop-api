@@ -23,6 +23,7 @@ import {
   updatedAt,
 } from "./columns";
 import { branches, terminals } from "./org";
+import { customers } from "./customers";
 import { suppliers } from "./suppliers";
 
 export const userType = pgEnum("user_type", ["staff", "supplier", "customer"]);
@@ -68,6 +69,8 @@ export const users = pgTable(
     isActive: boolean().notNull().default(true),
     /** Supplier-portal users belong to one supplier (set only for type `supplier`). */
     supplierId: uuid().references((): AnyPgColumn => suppliers.id, restrict),
+    /** AUTH-04: a customer's sign-in belongs to one customer record (set only for `customer`). */
+    customerId: uuid().references((): AnyPgColumn => customers.id, restrict),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -81,6 +84,10 @@ export const users = pgTable(
     index("users_created_by_idx").on(t.createdBy),
     index("users_supplier_id_idx").on(t.supplierId),
     check("users_supplier_ck", sql`${t.supplierId} is null or ${t.type} = 'supplier'`),
+    check("users_customer_ck", sql`(${t.customerId} is not null) = (${t.type} = 'customer')`),
+    uniqueIndex("users_customer_uq")
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
     index("users_updated_by_idx").on(t.updatedBy),
     check("users_username_ck", sql`${t.username} ~ '^[a-z0-9][a-z0-9._-]{2,31}$'`),
     check("users_email_lower_ck", sql`${t.email} = lower(${t.email})`),

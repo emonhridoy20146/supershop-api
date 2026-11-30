@@ -9,6 +9,7 @@ import { ensurePartitions } from "./migrate";
 import {
   branches,
   business,
+  customers,
   numberSeries,
   rolePermissions,
   roles,
@@ -222,9 +223,21 @@ describe("constraints", () => {
   it("lets one phone exist once per principal type", () =>
     withRollback(async (tx) => {
       await insertStaff(tx, "01812345678");
-      await tx
-        .insert(users)
-        .values({ id: newId(), type: "customer", name: "Same person", phone: "01812345678" });
+      // A customer's sign-in account belongs to a customer record (AUTH-04, D-118).
+      const customerId = newId();
+      await tx.insert(customers).values({
+        id: customerId,
+        code: `C${customerId.slice(-7).toUpperCase()}`,
+        name: "Same person",
+        phone: "01812345678",
+      });
+      await tx.insert(users).values({
+        id: newId(),
+        type: "customer",
+        name: "Same person",
+        phone: "01812345678",
+        customerId,
+      });
       await expectPgError(tx, PG_ERROR.UNIQUE_VIOLATION, (sp) => insertStaff(sp, "01812345678"));
     }));
 
