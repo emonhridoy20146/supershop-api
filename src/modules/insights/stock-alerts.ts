@@ -19,7 +19,8 @@ export interface StockAlertCounts {
   readonly expired: number;
 }
 
-const ALERT_ROLES = ["manager", "inventory"] as const;
+// The owner sees every branch's alerts too (NTF-03).
+const ALERT_ROLES = ["owner", "manager", "inventory"] as const;
 
 export async function stockAlertCounts(branchId: string, today: string): Promise<StockAlertCounts> {
   const nearDays = await getSetting("inventory.nearExpiryDays", branchId);

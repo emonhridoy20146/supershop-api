@@ -138,7 +138,7 @@ describe("stock alerts, reorders and markdowns (INV-07, PUR-04, PRC-09)", () => 
       .where(
         and(eq(notifications.branchId, branch.id), eq(notifications.type, "stock.near_expiry")),
       );
-    expect(near.map((row) => row.roleKey).sort()).toEqual(["inventory", "manager"]);
+    expect(near.map((row) => row.roleKey).sort()).toEqual(["inventory", "manager", "owner"]);
 
     // Reorder: 2 on hand, nothing sold — up to the maximum 40, in packs of 12 → 48.
     const suggestions = await reorderSuggestions(branch.id);
