@@ -155,6 +155,7 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
     bin: sale.bin,
     pricingHash: sale.pricingHash,
     needsReview: sale.needsReview,
+    reviewNotes: (sale.reviewNotes as Record<string, unknown> | null) ?? null,
     voidedAt: sale.voidedAt?.toISOString() ?? null,
     voidReason: sale.voidReason,
     notes: sale.notes,
@@ -265,6 +266,69 @@ function assertCompletable(result: PricingResult, body: SaleBody): void {
   }
 }
 
+/**
+ * POS-28: an offline bill has already happened. Only what cannot be stored is refused (payments
+ * that do not cover the server's total); every other problem is kept for a manager's review.
+ */
+function offlineFlags(result: PricingResult, body: SaleBody): Record<string, unknown> {
+  if (!result.status.fullyPaid) {
+    throw ruleError(BUSINESS_RULES.PAYMENT_MISMATCH, "The payments do not cover the bill", {
+      totalPaisa: result.totals.totalPaisa,
+      paidPaisa: result.totals.paidPaisa,
+      balanceDuePaisa: result.totals.balanceDuePaisa,
+    });
+  }
+  const flags: Record<string, unknown> = {};
+  const errors = result.issues.filter((issue) => issue.severity === "error");
+  if (errors.length > 0) flags.issues = errors;
+  const unapproved = result.issues.filter(
+    (issue) => issue.severity === "approval" && !issue.approved,
+  );
+  if (unapproved.length > 0) flags.unapproved = unapproved;
+  if (result.totals.totalPaisa !== body.expectedTotalPaisa) {
+    flags.totalMismatch = {
+      expectedTotalPaisa: body.expectedTotalPaisa,
+      totalPaisa: result.totals.totalPaisa,
+    };
+  }
+  return flags;
+}
+
+/**
+ * POS-28: lines whose counter price differs from the server's price at `soldAt` keep the counter's
+ * price as an override (reviewed later); returns the changed body and the differences.
+ */
+function withCounterPrices(
+  body: SaleBody,
+  first: PricingResult,
+): {
+  body: SaleBody;
+  differences: { lineId: string; serverPaisa: number; counterPaisa: number }[];
+} {
+  const differences: { lineId: string; serverPaisa: number; counterPaisa: number }[] = [];
+  const lines = body.lines.map((line) => {
+    if (line.counterUnitPricePaisa === null || line.priceOverride) return line;
+    const priced = first.lines.find(
+      (candidate) => candidate.lineId === line.id && !candidate.isReward,
+    );
+    if (!priced || priced.unitPricePaisa === line.counterUnitPricePaisa) return line;
+    differences.push({
+      lineId: line.id,
+      serverPaisa: priced.unitPricePaisa,
+      counterPaisa: line.counterUnitPricePaisa,
+    });
+    return {
+      ...line,
+      priceOverride: {
+        pricePaisa: paisa(line.counterUnitPricePaisa),
+        reason: "Price charged at the offline counter",
+        approvalId: null,
+      },
+    };
+  });
+  return { body: { ...body, lines }, differences };
+}
+
 function cartOf(body: SaleBody, branchId: string, at: Date): PricingCart {
   return {
     branchId,
@@ -333,8 +397,9 @@ async function createInTransaction(
   tx: Tx,
   context: AuthedContext,
   branchId: string,
-  body: SaleBody,
+  input: SaleBody,
 ): Promise<Date> {
+  let body = input;
   const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
   if (shift.branchId !== branchId) {
     throw ruleError(BUSINESS_RULES.SHIFT_NOT_OPEN, "Your open shift is at another branch");
@@ -344,7 +409,32 @@ async function createInTransaction(
     body.payments.map((payment) => payment.method),
     tx,
   );
-  const soldAt = new Date();
+  const offline = body.origin === "offline";
+  const now = new Date();
+  const soldAt = offline && body.soldAt ? new Date(body.soldAt) : now;
+  const offlineNotes: Record<string, unknown> = {};
+  if (offline) {
+    // POS-28: uploaded by the cashier whose shift is open on the counter (locked above), within
+    // that shift and the age limit.
+    const maxAgeHours = await getSetting("sales.offlineMaxAgeHours", branchId, tx);
+    if (now.getTime() - soldAt.getTime() > maxAgeHours * 3_600_000) {
+      throw ruleError(
+        BUSINESS_RULES.OFFLINE_UPLOAD_TOO_OLD,
+        `This bill is older than ${maxAgeHours} hours; a manager must enter it`,
+        { soldAt: soldAt.toISOString(), maxAgeHours },
+      );
+    }
+    if (soldAt.getTime() < shift.openedAt.getTime()) {
+      throw ruleError(
+        BUSINESS_RULES.OFFLINE_OUTSIDE_SHIFT,
+        "This bill was made before your open shift started",
+        { soldAt: soldAt.toISOString(), shiftOpenedAt: shift.openedAt.toISOString() },
+      );
+    }
+    if (soldAt.getTime() > now.getTime() + 10 * 60_000) {
+      offlineNotes.futureTime = { soldAt: soldAt.toISOString(), receivedAt: now.toISOString() };
+    }
+  }
   const businessDate = businessDateOf(soldAt);
 
   // The server's own snapshot (queries run one after another inside the transaction).
@@ -379,20 +469,32 @@ async function createInTransaction(
   const coupons = await snapshot.pricingCoupons(tx, body.couponCodes, body.customerId);
   const rules = await snapshot.pricingRules(tx, { branchId, userId: context.actor.id });
 
-  let result: PricingResult;
-  try {
-    result = priceCart(
-      cartOf(body, branchId, soldAt),
-      { items, promotions, coupons, customer },
-      rules,
-    );
-  } catch (error) {
-    if (error instanceof RangeError) {
-      throw new AppError("VALIDATION_FAILED", error.message);
+  const price = (priced: SaleBody): PricingResult => {
+    try {
+      return priceCart(
+        cartOf(priced, branchId, soldAt),
+        { items, promotions, coupons, customer },
+        rules,
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw new AppError("VALIDATION_FAILED", error.message);
+      }
+      throw error;
     }
-    throw error;
+  };
+  let result = price(body);
+  if (offline) {
+    const counter = withCounterPrices(body, result);
+    if (counter.differences.length > 0) {
+      body = counter.body;
+      result = price(body);
+      offlineNotes.priceMismatch = counter.differences;
+    }
+    Object.assign(offlineNotes, offlineFlags(result, body));
+  } else {
+    assertCompletable(result, body);
   }
-  assertCompletable(result, body);
 
   // Approvals the engine accepted are used now, once, by this sale.
   const used = new Set<string>();
@@ -400,14 +502,29 @@ async function createInTransaction(
     if (issue.severity !== "approval" || !issue.approved) continue;
     const approval = approvalOf(issue, body);
     if (!approval || used.has(approval.id)) continue;
-    await overridesService.consume(tx, {
-      id: approval.id,
-      types: [approval.type],
-      branchId,
-      refType: "sale",
-      refId: body.id,
-      at: soldAt,
-    });
+    const consume = () =>
+      overridesService.consume(tx, {
+        id: approval.id,
+        types: [approval.type],
+        branchId,
+        refType: "sale",
+        refId: body.id,
+        at: soldAt,
+      });
+    if (offline) {
+      // A savepoint keeps the sale going when an approval given offline cannot be used.
+      try {
+        await tx.transaction(async () => {
+          await consume();
+        });
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        offlineNotes.approvalsNotUsed = [
+          ...((offlineNotes.approvalsNotUsed as string[] | undefined) ?? []),
+          approval.id,
+        ];
+      }
+    } else await consume();
     used.add(approval.id);
   }
 
@@ -428,12 +545,39 @@ async function createInTransaction(
       });
       used.add(creditApproval);
     }
-    await creditLedger.assertCanBuy(tx, {
-      customerId: body.customerId,
-      amountPaisa: totals.creditPaisa,
-      businessDate,
-      overrideApproved: creditApproval !== null,
-    });
+    if (offline) {
+      // docs/07 §8.8: offline credit never exceeds the offline cap; over the limit is reviewed.
+      const cap = await getSetting("credit.offlineCapPaisa", undefined, tx);
+      if (totals.creditPaisa > cap) {
+        throw ruleError(
+          BUSINESS_RULES.OFFLINE_CREDIT_CAP,
+          "Offline credit is above the offline cap",
+          { creditPaisa: totals.creditPaisa, capPaisa: cap },
+        );
+      }
+      try {
+        await tx.transaction(async (savepoint) => {
+          await creditLedger.assertCanBuy(savepoint, {
+            customerId: body.customerId ?? "",
+            amountPaisa: totals.creditPaisa,
+            businessDate,
+            overrideApproved: creditApproval !== null,
+          });
+        });
+      } catch (error) {
+        if (!(error instanceof AppError) || error.details === undefined) throw error;
+        const problem = (error.details as { rule?: string }).rule;
+        if (problem === BUSINESS_RULES.CREDIT_ACCOUNT_INACTIVE) throw error;
+        offlineNotes.credit = error.details;
+      }
+    } else {
+      await creditLedger.assertCanBuy(tx, {
+        customerId: body.customerId,
+        amountPaisa: totals.creditPaisa,
+        businessDate,
+        overrideApproved: creditApproval !== null,
+      });
+    }
   }
 
   // POS-32: a tax invoice above the threshold names its buyer (Mushak-6.3).
@@ -466,7 +610,8 @@ async function createInTransaction(
     customerId: body.customerId,
     invoiceNo,
     channel: "pos" as const,
-    origin: "online" as const,
+    origin: body.origin,
+
     businessDate,
     subtotalPaisa: totals.subtotalPaisa,
     lineDiscountPaisa: totals.lineDiscountPaisa,
@@ -496,7 +641,8 @@ async function createInTransaction(
   // Stock leaves the branch's selling floor at the average cost (a bundle: its components).
   const location = await locationsRepository.defaultLocation(tx, branchId);
   if (!location) throw new AppError("INTERNAL", `branch ${branchId} has no default location`);
-  const allowNegative = await getSetting("sales.allowNegativeStock", branchId, tx);
+  // An offline bill already left the shop with the goods: stock may go below zero (flagged).
+  const allowNegative = offline || (await getSetting("sales.allowNegativeStock", branchId, tx));
   const itemsById = new Map(items.map((item) => [item.variantId, item]));
   const ref = { refType: "sale", refId: body.id, businessDate };
   const lineRows = [];
@@ -573,10 +719,15 @@ async function createInTransaction(
     });
   }
 
+  const reviewNotes = {
+    ...(anyNegative ? { negativeStock: true } : {}),
+    ...(offline && Object.keys(offlineNotes).length > 0 ? { offline: offlineNotes } : {}),
+  };
+  const flagged = Object.keys(reviewNotes).length > 0;
   await salesRepository.insertSale(tx, {
     ...saleRow,
-    needsReview: anyNegative,
-    reviewNotes: anyNegative ? { negativeStock: true } : null,
+    needsReview: flagged,
+    reviewNotes: flagged ? reviewNotes : null,
   });
   await salesRepository.insertAnchor(tx, {
     invoiceNo,
@@ -729,4 +880,35 @@ async function createInTransaction(
     },
   });
   return soldAt;
+}
+
+/** POS-28: a manager clears a flagged sale (offline differences, negative stock) with a note. */
+export async function review(context: AuthedContext, id: string, note: string): Promise<SaleDto> {
+  const anchor = await salesRepository.findAnchor(db, id);
+  if (!anchor) throw notFound("Sale");
+  const current = await salesRepository.findSale(db, id, anchor.soldAt);
+  if (!current) throw notFound("Sale");
+  assertBranchInScope(context, current.sale.branchId);
+  await db.transaction(async (tx) => {
+    const sale = await salesRepository.lockSaleRow(tx, id, anchor.soldAt);
+    if (!sale) throw notFound("Sale");
+    if (!sale.needsReview) {
+      throw conflictError(CONFLICT_REASONS.STALE, "This sale is not waiting for a review");
+    }
+    const notes = {
+      ...((sale.reviewNotes as Record<string, unknown> | null) ?? {}),
+      review: { by: context.actor.id, at: new Date().toISOString(), note },
+    };
+    await salesRepository.markReviewed(tx, id, anchor.soldAt, notes);
+    await audit.record(tx, context, {
+      action: "sale.reviewed",
+      entityType: "sale",
+      entityId: id,
+      branchId: sale.branchId,
+      before: { needsReview: true, reviewNotes: sale.reviewNotes },
+      after: { needsReview: false },
+      reason: note,
+    });
+  });
+  return toDto(context, id, anchor.soldAt);
 }

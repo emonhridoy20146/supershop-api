@@ -5,6 +5,7 @@ import {
   idParamSchema,
   receiptTokenParamSchema,
   saleListQuerySchema,
+  reviewSaleBodySchema,
   saleReturnListQuerySchema,
   voidSaleBodySchema,
 } from "@supershop/shared";
@@ -96,6 +97,19 @@ salesRouter.post(
   async (req, res) => {
     const { params, body } = input(req, voidSchemas);
     res.json({ data: await returnsService.voidSale(authedCtx(req), params.id, body) });
+  },
+);
+
+const reviewSchemas = { params: idParamSchema, body: reviewSaleBodySchema };
+/** POS-28: clear a flagged sale; flagged sales are listed with `GET /sales?needsReview=true`. */
+salesRouter.post(
+  "/:id/review",
+  requireAuth(),
+  requirePermission("sale.review"),
+  validate(reviewSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, reviewSchemas);
+    res.json({ data: await salesService.review(authedCtx(req), params.id, body.note) });
   },
 );
 

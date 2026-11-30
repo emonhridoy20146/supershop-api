@@ -213,3 +213,25 @@ export function returnsOf(database: DbOrTx, saleId: string) {
     .where(eq(saleReturns.originalSaleId, saleId))
     .orderBy(asc(saleReturns.returnedAt), asc(saleReturns.id));
 }
+
+/** POS-28: the review fields are the only ones a posted sale lets change (SS003). */
+export async function markReviewed(
+  tx: Tx,
+  id: string,
+  soldAt: Date,
+  reviewNotes: Record<string, unknown>,
+): Promise<void> {
+  await tx
+    .update(sales)
+    .set({ needsReview: false, reviewNotes })
+    .where(and(eq(sales.id, id), eq(sales.soldAt, soldAt)));
+}
+
+export async function lockSaleRow(tx: Tx, id: string, soldAt: Date) {
+  const [row] = await tx
+    .select()
+    .from(sales)
+    .where(and(eq(sales.id, id), eq(sales.soldAt, soldAt)))
+    .for("update");
+  return row;
+}

@@ -17,6 +17,7 @@ import {
   saleInvoices,
   sales,
   settings,
+  shifts,
   stockMovements,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
@@ -515,5 +516,173 @@ describe("payment methods and receipt layout (ORG-06, ORG-07)", () => {
     ).body.data;
     expect(receipt.layout).toMatchObject({ paperWidthMm: 58, showCashier: false });
     expect(receipt.cashierName).toBeNull();
+  });
+});
+
+describe("offline bills from the web POS (POS-28)", () => {
+  it("keeps the counter's prices, flags differences for review and refuses only what cannot be stored", async () => {
+    const world = await scene();
+    // The shift has been open for two hours; the counter lost its connection meanwhile.
+    await db
+      .update(shifts)
+      .set({ openedAt: new Date(Date.now() - 2 * HOUR) })
+      .where(and(eq(shifts.cashierId, world.cashier.id), eq(shifts.status, "open")));
+    const tea = await buildProduct(db, { variant: { pricePaisa: 5000 } });
+    const offline = (body: object) =>
+      request(app)
+        .post(URL)
+        .set(world.cashier.headers)
+        .send({ id: newId(), origin: "offline", ...body });
+    const lineAt = (counterUnitPricePaisa: number) => [
+      { id: newId(), variantId: tea.variant.id, qtyMilli: 1000, counterUnitPricePaisa },
+    ];
+    const anHourAgo = new Date(Date.now() - HOUR).toISOString();
+
+    // The price went up on the server after the counter loaded its catalog: the bill keeps ৳45.
+    const sold = await offline({
+      soldAt: anHourAgo,
+      lines: lineAt(4500),
+      payments: [{ method: "cash", amountPaisa: 4500 }],
+      expectedTotalPaisa: 4500,
+    });
+    expect(sold.status).toBe(201);
+    expect(sold.body.data).toMatchObject({
+      origin: "offline",
+      soldAt: anHourAgo,
+      needsReview: true,
+      totals: { totalPaisa: 4500 },
+      lines: [{ unitPricePaisa: 4500, priceSource: "override" }],
+    });
+    expect(sold.body.data.reviewNotes.offline.priceMismatch).toEqual([
+      expect.objectContaining({ serverPaisa: 5000, counterPaisa: 4500 }),
+    ]);
+
+    // The same upload again (a retry) is the same sale.
+    const again = await request(app)
+      .post(URL)
+      .set(world.cashier.headers)
+      .send({
+        id: sold.body.data.id,
+        origin: "offline",
+        soldAt: anHourAgo,
+        lines: lineAt(4500),
+        payments: [{ method: "cash", amountPaisa: 4500 }],
+        expectedTotalPaisa: 4500,
+      });
+    expect(again.status).toBe(200);
+
+    // What cannot be stored or is out of bounds is refused.
+    const short = await offline({
+      soldAt: anHourAgo,
+      lines: lineAt(5000),
+      payments: [{ method: "cash", amountPaisa: 4000 }],
+      expectedTotalPaisa: 4000,
+    });
+    expect(short.body.error.details.rule).toBe("PAYMENT_MISMATCH");
+    const old = await offline({
+      soldAt: new Date(Date.now() - 25 * HOUR).toISOString(),
+      lines: lineAt(5000),
+      payments: [{ method: "cash", amountPaisa: 5000 }],
+      expectedTotalPaisa: 5000,
+    });
+    expect(old.body.error.details.rule).toBe("OFFLINE_UPLOAD_TOO_OLD");
+    const beforeShift = await offline({
+      soldAt: new Date(Date.now() - 3 * HOUR).toISOString(),
+      lines: lineAt(5000),
+      payments: [{ method: "cash", amountPaisa: 5000 }],
+      expectedTotalPaisa: 5000,
+    });
+    expect(beforeShift.body.error.details.rule).toBe("OFFLINE_OUTSIDE_SHIFT");
+    // Online bills keep the strict check and never carry counter prices.
+    const online = await request(app)
+      .post(URL)
+      .set(world.cashier.headers)
+      .send({
+        id: newId(),
+        lines: lineAt(4500),
+        payments: [{ method: "cash", amountPaisa: 4500 }],
+        expectedTotalPaisa: 4500,
+      });
+    expect(online.status).toBe(400);
+
+    // A manager clears the flag with a note; the list of flagged sales shows it until then.
+    const flagged = await request(app).get(`${URL}?needsReview=true`).set(world.manager.headers);
+    expect(flagged.body.data.map((sale: { id: string }) => sale.id)).toContain(sold.body.data.id);
+    expect(
+      (
+        await request(app)
+          .post(`${URL}/${sold.body.data.id}/review`)
+          .set(world.cashier.headers)
+          .send({ note: "ok" })
+      ).status,
+    ).toBe(403);
+    const reviewed = await request(app)
+      .post(`${URL}/${sold.body.data.id}/review`)
+      .set(world.manager.headers)
+      .send({ note: "Price list was updated during the outage" });
+    expect(reviewed.status).toBe(200);
+    expect(reviewed.body.data.needsReview).toBe(false);
+    expect(reviewed.body.data.reviewNotes.review).toMatchObject({
+      by: world.manager.id,
+      note: "Price list was updated during the outage",
+    });
+    expect(
+      (
+        await request(app)
+          .post(`${URL}/${sold.body.data.id}/review`)
+          .set(world.manager.headers)
+          .send({ note: "again" })
+      ).status,
+    ).toBe(409);
+  });
+});
+
+describe("offline credit (POS-28, docs/07 §8.8)", () => {
+  it("accepts offline credit over the limit for review, never above the offline cap", async () => {
+    resetRateLimits();
+    const world = await scene();
+    await db
+      .update(shifts)
+      .set({ openedAt: new Date(Date.now() - 2 * HOUR) })
+      .where(and(eq(shifts.cashierId, world.cashier.id), eq(shifts.status, "open")));
+    const oil = await buildProduct(db, { variant: { pricePaisa: 10_000 } });
+    const customerId = await newCustomer(world.cashier.headers);
+    await request(app)
+      .post("/api/v1/credit-accounts")
+      .set(world.owner.headers)
+      .send({ customerId, limitPaisa: 15_000, reason: "Regular" })
+      .expect(201);
+    const onCredit = (qtyMilli: number, amountPaisa: number) =>
+      request(app)
+        .post(URL)
+        .set(world.cashier.headers)
+        .send({
+          id: newId(),
+          origin: "offline",
+          soldAt: new Date(Date.now() - HOUR).toISOString(),
+          customerId,
+          lines: [
+            { id: newId(), variantId: oil.variant.id, qtyMilli, counterUnitPricePaisa: 10_000 },
+          ],
+          payments: [{ method: "credit", amountPaisa }],
+          expectedTotalPaisa: amountPaisa,
+        });
+    // Over the ৳150 limit but under the ৳2,000 offline cap: kept, the account goes over, flagged.
+    const over = await onCredit(2000, 20_000);
+    expect(over.status).toBe(201);
+    expect(over.body.data.needsReview).toBe(true);
+    expect(over.body.data.reviewNotes.offline.credit).toBeDefined();
+    const [account] = await db
+      .select()
+      .from(creditAccounts)
+      .where(eq(creditAccounts.customerId, customerId));
+    expect(account?.balancePaisa).toBe(20_000);
+    // Above the offline cap: refused, no override.
+    const capped = await onCredit(25_000, 250_000);
+    expect(capped.status).toBe(422);
+    expect(capped.body.error.details).toMatchObject({
+      rule: "OFFLINE_CREDIT_CAP",
+      capPaisa: 200_000,
+    });
   });
 });
