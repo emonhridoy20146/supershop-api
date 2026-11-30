@@ -221,8 +221,12 @@ export const customerPayments = pgTable(
     notes: text(),
     createdAt: createdAt(),
     createdBy: uuid().references(() => users.id, restrict),
+    /** PAY-05: an MFS payment matched to the merchant statement. */
+    verifiedAt: timestamptz(),
+    verifiedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
+    index("customer_payments_verified_by_idx").on(t.verifiedBy),
     index("customer_payments_customer_idx").on(t.customerId, t.createdAt),
     index("customer_payments_branch_idx").on(t.branchId, t.businessDate),
     index("customer_payments_terminal_id_idx").on(t.terminalId),

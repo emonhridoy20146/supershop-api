@@ -16,6 +16,12 @@ import {
   payablesRouter,
   supplierPaymentsRouter,
 } from "./modules/payments/payments.routes";
+import {
+  cashAccountsRouter,
+  cashPositionRouter,
+  cashTransfersRouter,
+  mfsPaymentsRouter,
+} from "./modules/payments/cash.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { brandsRouter } from "./modules/catalog/brands.routes";
 import { categoriesRouter } from "./modules/catalog/categories.routes";
@@ -116,6 +122,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/supplier-payments", supplierPaymentsRouter);
   app.use("/api/v1/payables", payablesRouter);
   app.use("/api/v1/cheques", chequesRouter);
+  app.use("/api/v1/cash-accounts", cashAccountsRouter);
+  app.use("/api/v1/cash-transfers", cashTransfersRouter);
+  app.use("/api/v1/cash-position", cashPositionRouter);
+  app.use("/api/v1/mfs-payments", mfsPaymentsRouter);
   app.use("/api/v1/branches", branchesRouter);
   app.use("/api/v1/regions", regionsRouter);
   app.use("/api/v1/terminals", terminalsRouter);
