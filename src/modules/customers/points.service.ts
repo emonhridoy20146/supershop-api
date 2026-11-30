@@ -46,6 +46,8 @@ export interface PointsPosting {
    * already spent). The result says how many points were really posted.
    */
   readonly clampToBalance?: boolean;
+  /** Points moved between customers (CUS-06) keep their earliest expiry instead of a new one. */
+  readonly expiresOn?: string | null;
 }
 
 export interface PointsPosted {
@@ -81,7 +83,9 @@ export async function post(tx: Tx, posting: PointsPosting): Promise<PointsPosted
   }
   if (points === 0) return { id: null, points: 0, balanceAfter: balance };
   let expiresOn: string | null = null;
-  if (points > 0 && (posting.type === "earn" || posting.type === "adjust")) {
+  if (points > 0 && posting.expiresOn !== undefined) {
+    expiresOn = posting.expiresOn;
+  } else if (points > 0 && (posting.type === "earn" || posting.type === "adjust")) {
     const months = await getSetting("loyalty.expiryMonths", undefined, tx);
     expiresOn = months > 0 ? pointsExpiryDate(posting.businessDate, months) : null;
   }

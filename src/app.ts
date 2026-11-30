@@ -17,6 +17,12 @@ import {
   posSignalsRouter,
   reorderSuggestionsRouter,
 } from "./modules/jobs/jobs.routes";
+import {
+  approvalsRouter,
+  customerDuplicatesRouter,
+  customerMergeRouter,
+  notificationsRouter,
+} from "./modules/notifications/notifications.routes";
 import { dashboardRouter, reportsRouter } from "./modules/reports/reports.routes";
 import { vatRouter } from "./modules/vat/vat.routes";
 import {
@@ -138,6 +144,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/reports", reportsRouter);
   app.use("/api/v1/dashboard", dashboardRouter);
   app.use("/api/v1/jobs", jobsRouter);
+  app.use("/api/v1/notifications", notificationsRouter);
+  app.use("/api/v1/approvals", approvalsRouter);
+  app.use("/api/v1/customer-duplicates", customerDuplicatesRouter);
   app.use("/api/v1/reorder-suggestions", reorderSuggestionsRouter);
   app.use("/api/v1/markdown-suggestions", markdownSuggestionsRouter);
   app.use("/api/v1/pos-signals", posSignalsRouter);
@@ -182,6 +191,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);
   app.use("/api/v1/customers", customersRouter);
+  app.use("/api/v1/customers", customerMergeRouter);
   app.use("/api/v1/credit-accounts", creditAccountsRouter);
   app.use("/api/v1/credit-reports", creditReportsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);

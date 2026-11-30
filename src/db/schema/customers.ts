@@ -13,8 +13,17 @@ import {
   text,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
-import { createdAt, id, paisaColumn, restrict, syncVersion, updatedAt } from "./columns";
+import {
+  createdAt,
+  id,
+  paisaColumn,
+  restrict,
+  syncVersion,
+  timestamptz,
+  updatedAt,
+} from "./columns";
 import { branches } from "./org";
 import { users } from "./users";
 
@@ -67,8 +76,18 @@ export const customers = pgTable(
     updatedAt: updatedAt(),
     createdBy: uuid().references(() => users.id, restrict),
     updatedBy: uuid().references(() => users.id, restrict),
+    /** CUS-06: merged into this customer; the row stays (its documents keep pointing at it). */
+    mergedIntoId: uuid().references((): AnyPgColumn => customers.id, restrict),
+    mergedAt: timestamptz(),
+    mergedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
+    index("customers_merged_into_id_idx").on(t.mergedIntoId),
+    index("customers_merged_by_idx").on(t.mergedBy),
+    check(
+      "customers_merge_ck",
+      sql`num_nulls(${t.mergedIntoId}, ${t.mergedAt}) in (0, 2) and (${t.mergedIntoId} is null or not ${t.isActive})`,
+    ),
     uniqueIndex("customers_phone_uq")
       .on(t.phone)
       .where(sql`${t.phone} is not null`),

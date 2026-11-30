@@ -274,6 +274,13 @@
       "when": 1796025418246,
       "tag": "0038_drawer_opened",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796028100129,
+      "tag": "0039_customer_merge",
+      "breakpoints": true
     }
   ]
 }
