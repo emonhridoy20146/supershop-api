@@ -19,7 +19,7 @@ const stores: MemoryStore[] = [];
 
 function limiter(
   options: Pick<Options, "windowMs" | "limit" | "keyGenerator"> &
-    Partial<Pick<Options, "skipSuccessfulRequests">> & { message: string },
+    Partial<Pick<Options, "skipSuccessfulRequests" | "skip">> & { message: string },
 ): RateLimitRequestHandler {
   const store = new MemoryStore();
   stores.push(store);
@@ -29,6 +29,7 @@ function limiter(
     limit: options.limit,
     keyGenerator: options.keyGenerator,
     skipSuccessfulRequests: options.skipSuccessfulRequests ?? false,
+    ...(options.skip ? { skip: options.skip } : {}),
     standardHeaders: "draft-8",
     legacyHeaders: false,
     // The key generators below already handle IPv6 subnets themselves.
@@ -117,6 +118,19 @@ export const overridePinLimiter = limiter({
     return `override:${approver}`;
   },
   message: "Too many PIN attempts for this approver. Wait 5 minutes.",
+});
+
+/**
+ * 30 customer lookups and list searches per 5 minutes per user (AUTH-15): enough for a busy
+ * counter, too few to walk through phone numbers.
+ */
+export const customerSearchLimiter = limiter({
+  windowMs: 5 * MINUTE,
+  limit: 30,
+  keyGenerator: (req) => `customer-search:${req.auth?.actor.id ?? clientIp(req)}`,
+  // Paging and filtering the list without a search term is not a search.
+  skip: (req) => ["q", "phone", "code"].every((key) => req.query[key] === undefined),
+  message: "Too many customer searches. Wait a few minutes and try again.",
 });
 
 /** 60 requests per minute per network address on the public purchase-order share links. */

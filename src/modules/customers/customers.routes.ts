@@ -18,6 +18,7 @@ import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
+import { customerSearchLimiter } from "../../middleware/rate-limit";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as customersService from "./customers.service";
@@ -98,10 +99,12 @@ for (const [path, isActive] of [
 export const customersRouter: Router = Router();
 
 const listSchemas = { query: customerListQuerySchema };
+// Browsing and searching the list shows who the customers are (AUTH-14/15): details only.
 customersRouter.get(
   "/",
   requireAuth(),
-  requirePermission("customer.view"),
+  customerSearchLimiter,
+  requirePermission("customer.view_details"),
   validate(listSchemas),
   async (req, res) => {
     const { query } = input(req, listSchemas);
@@ -114,6 +117,7 @@ const lookupSchemas = { query: customerLookupQuerySchema };
 customersRouter.get(
   "/lookup",
   requireAuth(),
+  customerSearchLimiter,
   requirePermission("customer.view"),
   validate(lookupSchemas),
   async (req, res) => {
@@ -240,7 +244,7 @@ const ledgerSchemas = { params: idParamSchema, query: pointsLedgerQuerySchema };
 customersRouter.get(
   "/:id/points/ledger",
   requireAuth(),
-  requirePermission("customer.view"),
+  requirePermission("customer.view_details"),
   validate(ledgerSchemas),
   async (req, res) => {
     const { params, query } = input(req, ledgerSchemas);
@@ -271,7 +275,7 @@ const salesSchemas = { params: idParamSchema, query: customerSalesQuerySchema };
 customersRouter.get(
   "/:id/sales",
   requireAuth(),
-  requirePermission("customer.view"),
+  requirePermission("customer.view_details"),
   validate(salesSchemas),
   async (req, res) => {
     const { params, query } = input(req, salesSchemas);

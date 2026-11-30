@@ -9,6 +9,8 @@ import {
   businessDateOf,
   CONFLICT_REASONS,
   MAX_CUSTOMER_ADDRESSES,
+  maskName,
+  maskPhone,
   type CustomerAddressBody,
   type CustomerAddressDto,
   type CustomerDto,
@@ -220,6 +222,24 @@ function addressDto(row: CustomerAddressRow): CustomerAddressDto {
   };
 }
 
+/** Full name, phone, contact details and purchase history (AUTH-14). */
+export function canSeeDetails(context: AuthedContext): boolean {
+  return context.actor.permissions.has("customer.view_details");
+}
+
+/** What a counter sees of a customer (AUTH-14): enough to confirm the person, and the points. */
+function maskCustomer(dto: CustomerDto): CustomerDto {
+  return {
+    ...dto,
+    name: maskName(dto.name),
+    phone: dto.phone === null ? null : maskPhone(dto.phone),
+    email: null,
+    notes: null,
+    addresses: [],
+    masked: true,
+  };
+}
+
 async function customerDtos(
   context: AuthedContext,
   rows: readonly CustomerRow[],
@@ -230,7 +250,8 @@ async function customerDtos(
     customersRepository.customerFacts(database, ids),
     customersRepository.addressesOf(database, ids),
   ]);
-  const showCredit = context.actor.permissions.has("credit.view");
+  const masked = !canSeeDetails(context);
+  const showCredit = !masked && context.actor.permissions.has("credit.view");
   return rows.map((row) => {
     const fact = facts.find((candidate) => candidate.id === row.id);
     const dto: CustomerDto = {
@@ -255,6 +276,7 @@ async function customerDtos(
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
+    if (masked) return maskCustomer(dto);
     if (!showCredit) return dto;
     return {
       ...dto,
@@ -285,6 +307,18 @@ export async function list(
     Parameters<typeof customersRepository.listCustomers>[2],
 ): Promise<{ rows: CustomerDto[]; total: number }> {
   const result = await customersRepository.listCustomers(db, query, query);
+  if (query.q) {
+    // Searches by name or number are audited (AUTH-15); the phone in the term is masked.
+    const term = query.q.replace(/\d{7,}/gu, (digits) => maskPhone(digits));
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "customer.searched",
+        entityType: "customer",
+        entityId: null,
+        after: { q: term, total: result.total },
+      }),
+    );
+  }
   return { rows: await customerDtos(context, result.rows), total: result.total };
 }
 
@@ -302,8 +336,22 @@ export async function lookup(
     : query.code
       ? await customersRepository.findByCode(db, query.code)
       : undefined;
-  if (!row || !row.isActive) throw notFound("Customer");
-  return customerDto(context, row.id);
+  const found = row?.isActive ? row : undefined;
+  // Every lookup is audited, misses too, so probing numbers shows up (AUTH-15).
+  await db.transaction((tx) =>
+    audit.record(tx, context, {
+      action: "customer.looked_up",
+      entityType: "customer",
+      entityId: found?.id ?? null,
+      after: {
+        by: query.phone ? "phone" : "code",
+        ...(query.phone ? { phone: maskPhone(query.phone) } : { code: query.code }),
+        found: found !== undefined,
+      },
+    }),
+  );
+  if (!found) throw notFound("Customer");
+  return customerDto(context, found.id);
 }
 
 function phoneTaken(existing: CustomerRow): AppError {

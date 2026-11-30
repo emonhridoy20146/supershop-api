@@ -1,11 +1,12 @@
-import { businessDateOf } from "@supershop/shared";
-import { eq } from "drizzle-orm";
+import { businessDateOf, maskPhone } from "@supershop/shared";
+import { and, desc, eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, customerPoints, customers, pointsLedger } from "../../db/schema";
 import { newId } from "../../lib/ids";
+import { resetRateLimits } from "../../middleware/rate-limit";
 import { systemContext } from "../../lib/request-context";
 import { buildBranch } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
@@ -99,24 +100,28 @@ describe("customers (CUS-01)", () => {
         ],
       });
     expect(created.status).toBe(201);
+    // The counter sees the customer masked (AUTH-14): no full name, phone, addresses or credit.
     expect(created.body.data).toMatchObject({
       id,
-      name: "Rahima Begum",
-      phone: number,
+      name: "Ra*** Be***",
+      phone: maskPhone(number),
       homeBranch: { id: branch.id },
       pointsBalance: 0,
       isActive: true,
+      addresses: [],
+      masked: true,
     });
     expect(created.body.data.code).toMatch(/^C\d{6,}$/);
-    expect(created.body.data.addresses).toMatchObject([
+    expect(created.body.data).not.toHaveProperty("credit");
+    const full = (await request(app).get(`${URL}/${id}`).set(manager.headers)).body.data;
+    expect(full).toMatchObject({ name: "Rahima Begum", phone: number });
+    expect(full).not.toHaveProperty("masked");
+    expect(full.addresses).toMatchObject([
       { label: "Home", isDefault: true, lat: null },
       { label: "Shop", isDefault: false, lat: 23.810331, lng: 90.412521 },
     ]);
-    // A cashier does not see credit; a manager does (no account yet).
-    expect(created.body.data).not.toHaveProperty("credit");
-    expect(
-      (await request(app).get(`${URL}/${id}`).set(manager.headers)).body.data.credit,
-    ).toBeNull();
+    // A manager sees credit (no account yet).
+    expect(full.credit).toBeNull();
 
     const again = await request(app)
       .post(URL)
@@ -136,9 +141,12 @@ describe("customers (CUS-01)", () => {
       .get(`${URL}/lookup?code=${created.body.data.code.toLowerCase()}`)
       .set(cashier.headers);
     expect(byCode.body.data.id).toBe(id);
+    expect(byPhone.body.data).toMatchObject({ name: "Ra*** Be***", masked: true });
+    // Only staff with customer details search the list (AUTH-15), and each search is audited.
+    expect((await request(app).get(`${URL}?q=Rahima`).set(cashier.headers)).status).toBe(403);
     const search = await request(app)
       .get(`${URL}?q=${number.slice(-6)}`)
-      .set(cashier.headers);
+      .set(manager.headers);
     expect(search.body.data.map((c: { id: string }) => c.id)).toContain(id);
 
     // Cashiers register and find; editing and deactivating is for managers.
@@ -373,5 +381,78 @@ describe("purchase history (CUS-02)", () => {
       firstSaleAt: null,
       lastSaleAt: null,
     });
+  });
+});
+
+describe("customer data protection (AUTH-14, AUTH-15)", () => {
+  it("keeps history and the list from the counter and audits every lookup and search", async () => {
+    resetRateLimits();
+    const { cashier, manager } = await scene();
+    const number = phone();
+    const id = newId();
+    await request(app)
+      .post(URL)
+      .set(manager.headers)
+      .send({ id, name: "Karim Mia", phone: number, email: "karim@example.com", notes: "VIP" });
+
+    const seen = (await request(app).get(`${URL}/${id}`).set(cashier.headers)).body.data;
+    expect(seen).toMatchObject({
+      name: "Ka*** M***",
+      phone: maskPhone(number),
+      email: null,
+      notes: null,
+      masked: true,
+    });
+    expect(seen.phone).not.toContain(number.slice(4, 8));
+    // Points stay visible; their history and the purchase history do not.
+    expect((await request(app).get(`${URL}/${id}/points`).set(cashier.headers)).status).toBe(200);
+    for (const path of [`${URL}/${id}/sales`, `${URL}/${id}/points/ledger`, URL]) {
+      expect((await request(app).get(path).set(cashier.headers)).status).toBe(403);
+      expect((await request(app).get(path).set(manager.headers)).status).toBe(200);
+    }
+
+    const missing = `0199${number.slice(4)}`;
+    expect(
+      (await request(app).get(`${URL}/lookup?phone=${missing}`).set(cashier.headers)).status,
+    ).toBe(404);
+    await request(app).get(`${URL}/lookup?phone=${number}`).set(cashier.headers);
+    await request(app).get(`${URL}?q=${number}`).set(manager.headers);
+    const rows = await db
+      .select({ action: auditLog.action, entityId: auditLog.entityId, after: auditLog.after })
+      .from(auditLog)
+      .where(and(eq(auditLog.actorId, cashier.user.id), eq(auditLog.action, "customer.looked_up")))
+      .orderBy(desc(auditLog.seq));
+    expect(rows.map((row) => [row.entityId, row.after])).toEqual([
+      [id, { by: "phone", phone: maskPhone(number), found: true }],
+      [null, { by: "phone", phone: maskPhone(missing), found: false }],
+    ]);
+    const [searched] = await db
+      .select({ after: auditLog.after })
+      .from(auditLog)
+      .where(and(eq(auditLog.actorId, manager.user.id), eq(auditLog.action, "customer.searched")))
+      .orderBy(desc(auditLog.seq))
+      .limit(1);
+    expect(searched?.after).toEqual({ q: maskPhone(number), total: 1 });
+    expect(JSON.stringify(rows)).not.toContain(number);
+  });
+
+  it("limits lookups per user to 30 in five minutes", async () => {
+    resetRateLimits();
+    const { cashier, manager } = await scene();
+    const statuses: number[] = [];
+    for (let index = 0; index < 31; index += 1) {
+      statuses.push(
+        (
+          await request(app)
+            .get(`${URL}/lookup?code=C${900000 + index}`)
+            .set(cashier.headers)
+        ).status,
+      );
+    }
+    expect(statuses.slice(0, 30).every((status) => status === 404)).toBe(true);
+    expect(statuses[30]).toBe(429);
+    // Another user, and paging the list without a search term, are not held back.
+    expect((await request(app).get(`${URL}/lookup?code=C1`).set(manager.headers)).status).toBe(404);
+    resetRateLimits();
   });
 });
