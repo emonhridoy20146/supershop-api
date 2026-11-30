@@ -8,7 +8,7 @@ import {
   shareTokenParamSchema,
   updatePurchaseOrderBodySchema,
 } from "@supershop/shared";
-import { Router, type RequestHandler, type Response } from "express";
+import { Router, type RequestHandler } from "express";
 import { notFound } from "../../lib/errors";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx, ctx } from "../../lib/request-context";
@@ -16,20 +16,9 @@ import { requireAuth, requireBranch, requirePermission } from "../../middleware/
 import { optionalBranch } from "../../middleware/optional-branch";
 import { shareLinkLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
+import { sendPdf } from "../../lib/pdf";
 import { renderPurchaseOrderPdf } from "./purchase-order-pdf";
 import * as ordersService from "./purchase-orders.service";
-
-function sendPdf(res: Response, bytes: Buffer, fileName: string): void {
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Length", String(bytes.length));
-  res.setHeader("Cache-Control", "private, no-store");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="${fileName.replace(/[^A-Za-z0-9._-]/g, "_")}"`,
-  );
-  res.end(bytes);
-}
 
 /** /api/v1/purchase-orders — purchase orders with approval, PDF and share link (PUR-03). */
 export const purchaseOrdersRouter: Router = Router();

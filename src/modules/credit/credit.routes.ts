@@ -3,16 +3,21 @@ import {
   changeCreditStatusBodySchema,
   creditAccountListQuerySchema,
   creditAdjustmentBodySchema,
+  creditAgeingQuerySchema,
   creditCheckBodySchema,
   creditLedgerQuerySchema,
   creditOpenItemsQuerySchema,
   creditOpeningBalanceBodySchema,
+  creditOverdueQuerySchema,
+  creditWriteOffBodySchema,
+  customerStatementQuerySchema,
   idParamSchema,
   openCreditAccountBodySchema,
   updateCreditAccountBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
+import { sendPdf } from "../../lib/pdf";
 import { authedCtx } from "../../lib/request-context";
 import {
   requireAnyPermission,
@@ -23,6 +28,8 @@ import {
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
+import * as reportsService from "./credit-reports.service";
+import { renderStatementPdf, statementFileName } from "./statement-pdf";
 
 /**
  * /api/v1/credit-accounts — credit (baki) accounts by customer id: terms, limit, status, ledger,
@@ -190,5 +197,73 @@ creditAccountsRouter.post(
     const { params, body } = input(req, adjustSchemas);
     const { account, created } = await accountsService.adjust(authedCtx(req), params.id, body);
     res.status(created ? 201 : 200).json({ data: account });
+  },
+);
+
+// CRD-09/12: statement and write-off
+
+const statementSchemas = { params: idParamSchema, query: customerStatementQuerySchema };
+creditAccountsRouter.get(
+  "/:id/statement",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(statementSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, statementSchemas);
+    res.json({ data: await reportsService.statement(authedCtx(req), params.id, query) });
+  },
+);
+
+creditAccountsRouter.get(
+  "/:id/statement.pdf",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(statementSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, statementSchemas);
+    const statement = await reportsService.statement(authedCtx(req), params.id, query);
+    sendPdf(res, await renderStatementPdf(statement), statementFileName(statement));
+  },
+);
+
+const writeOffSchemas = { params: idParamSchema, body: creditWriteOffBodySchema };
+creditAccountsRouter.post(
+  "/:id/write-off",
+  requireAuth(),
+  requirePermission("credit.write_off"),
+  requireBranch(),
+  validate(writeOffSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, writeOffSchemas);
+    const result = await reportsService.writeOff(authedCtx(req), params.id, body);
+    res.status(result.created ? 201 : 200).json({ data: result });
+  },
+);
+
+/** /api/v1/credit-reports — ageing and the overdue list (CRD-07). */
+export const creditReportsRouter: Router = Router();
+
+const ageingSchemas = { query: creditAgeingQuerySchema };
+creditReportsRouter.get(
+  "/ageing",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(ageingSchemas),
+  async (req, res) => {
+    const { query } = input(req, ageingSchemas);
+    res.json({ data: await reportsService.ageing(authedCtx(req), query) });
+  },
+);
+
+const overdueSchemas = { query: creditOverdueQuerySchema };
+creditReportsRouter.get(
+  "/overdue",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(overdueSchemas),
+  async (req, res) => {
+    const { query } = input(req, overdueSchemas);
+    const { rows, total, outstandingPaisa } = await reportsService.overdue(authedCtx(req), query);
+    res.json({ data: rows, meta: { ...listMeta(query, total), outstandingPaisa } });
   },
 );

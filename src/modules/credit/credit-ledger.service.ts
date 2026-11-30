@@ -261,7 +261,7 @@ export interface CreditPosting {
   readonly branchId: string | null;
   readonly amountPaisa: number;
   readonly businessDate: string;
-  readonly ledgerType: "return" | "void" | "payment" | "adjustment";
+  readonly ledgerType: "return" | "void" | "payment" | "adjustment" | "write_off";
   readonly refType: string;
   readonly refId: string;
   readonly apply: CreditApplication;
@@ -362,7 +362,13 @@ export async function postCredit(
     await ledgerRepository.settleItem(tx, item.id, {
       paidPaisa: paid,
       creditedPaisa: credited,
-      status: !settled ? "open" : posting.ledgerType === "void" && paid === 0 ? "void" : "paid",
+      status: !settled
+        ? "open"
+        : posting.ledgerType === "void" && paid === 0
+          ? "void"
+          : posting.ledgerType === "write_off"
+            ? "written_off"
+            : "paid",
     });
   }
   const balanceAfterPaisa = subtractPaisa(paisa(account.balancePaisa), paisa(posting.amountPaisa));
