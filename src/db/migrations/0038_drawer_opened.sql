@@ -1,0 +1,1 @@
+ALTER TYPE "public"."pos_event_type" ADD VALUE 'drawer_opened';
