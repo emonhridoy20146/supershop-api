@@ -7,11 +7,13 @@ import {
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -28,6 +30,7 @@ import {
   timestamptz,
   updatedAt,
 } from "./columns";
+import { journalEntries } from "./accounting";
 import { customers } from "./customers";
 import { branches, terminals } from "./org";
 import { saleChannel, sales } from "./sales";
@@ -52,6 +55,8 @@ export const creditAccounts = pgTable(
     graceDays: integer().notNull().default(0),
     status: creditAccountStatus().notNull().default("active"),
     statusReason: text(),
+    /** CRD-18: the hold was put on by the system and comes off by itself once cleared. */
+    autoHold: boolean().notNull().default(false),
     /** Cached outstanding amount: what the customer owes. */
     balancePaisa: paisaColumn().notNull().default(0),
     /** Earliest due date of an open invoice that is past due (cached for the POS check). */
@@ -257,5 +262,37 @@ export const customerPaymentAllocations = pgTable(
     unique("customer_payment_allocations_uq").on(t.customerPaymentId, t.creditInvoiceId),
     index("customer_payment_allocations_credit_invoice_id_idx").on(t.creditInvoiceId),
     check("customer_payment_allocations_amount_ck", sql`${t.amountPaisa} > 0`),
+  ],
+);
+
+/**
+ * CRD-22: each posting of the doubtful-debt provision — what the open bills need by their age,
+ * against what the provision account held, by branch. Immutable; the journal entry carries it.
+ */
+export const creditProvisions = pgTable(
+  "credit_provisions",
+  {
+    id: id(),
+    asOf: date({ mode: "string" }).notNull(),
+    requiredPaisa: paisaColumn().notNull(),
+    previousPaisa: paisaColumn().notNull(),
+    changePaisa: paisaColumn().notNull(),
+    /** `{ rates, buckets: [{ bucket, outstandingPaisa, rateBp, requiredPaisa }], branches: [...] }` */
+    detail: jsonb().$type<Record<string, unknown>>().notNull(),
+    reason: text().notNull(),
+    journalEntryId: uuid()
+      .notNull()
+      .references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("credit_provisions_as_of_idx").on(t.asOf),
+    index("credit_provisions_created_by_idx").on(t.createdBy),
+    index("credit_provisions_journal_entry_idx").on(t.journalEntryId),
+    check(
+      "credit_provisions_amounts_ck",
+      sql`${t.requiredPaisa} >= 0 and ${t.previousPaisa} >= 0 and ${t.changePaisa} = ${t.requiredPaisa} - ${t.previousPaisa}`,
+    ),
   ],
 );

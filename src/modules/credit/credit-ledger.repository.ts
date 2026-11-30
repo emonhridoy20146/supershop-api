@@ -151,3 +151,16 @@ export async function heldCreditOf(database: DbOrTx, customerId: string): Promis
     where cart.cart->>'customerId' = ${customerId} and payment->>'method' = 'credit'`);
   return Number(result.rows[0]?.held ?? 0);
 }
+
+/** CRD-18: accounts that may need an automatic hold put on or taken off. */
+export async function autoHoldCandidates(database: DbOrTx): Promise<string[]> {
+  const rows = await database
+    .select({ customerId: creditAccounts.customerId })
+    .from(creditAccounts)
+    .where(
+      sql`(${creditAccounts.status} = 'active' and (${creditAccounts.overdueSince} is not null
+        or ${creditAccounts.balancePaisa} > ${creditAccounts.limitPaisa}))
+        or (${creditAccounts.autoHold} and ${creditAccounts.status} = 'hold')`,
+    );
+  return rows.map((row) => row.customerId);
+}

@@ -295,6 +295,13 @@
       "when": 1796029166299,
       "tag": "0041_legal_max_holding",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796029998047,
+      "tag": "0042_credit_auto_hold_provisions",
+      "breakpoints": true
     }
   ]
 }

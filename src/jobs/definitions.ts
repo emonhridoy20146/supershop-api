@@ -8,7 +8,7 @@ import { db } from "../db/client";
 import { ensurePartitions } from "../db/migrate";
 import { newId } from "../lib/ids";
 import { systemContext } from "../lib/request-context";
-import { refreshAllOverdue } from "../modules/credit/credit-ledger.service";
+import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
 import { expireAllDue } from "../modules/customers/points.service";
 import { generateDue } from "../modules/expenses/expenses.service";
 import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
@@ -109,11 +109,12 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
   },
   {
     name: "credit-overdue",
-    label: "Credit overdue dates",
-    description: "Refreshes which credit accounts have bills past due.",
+    label: "Credit overdue dates and holds",
+    description:
+      "Refreshes which credit accounts have bills past due, then puts accounts overdue beyond grace or over their limit on hold and lifts the automatic holds that cleared (CRD-18).",
     schedule: "5 * * * *",
     retryLimit: 3,
-    run: async () => ({ changed: await refreshAllOverdue() }),
+    run: async () => ({ changed: await refreshAllOverdue(), ...(await applyAutoHolds()) }),
   },
   {
     name: "points-expiry",

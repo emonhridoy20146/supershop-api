@@ -18,6 +18,9 @@ import {
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
+import { systemContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import { notify } from "../notifications/notify";
 import { getSetting } from "../org/settings.service";
 import * as ledgerRepository from "./credit-ledger.repository";
 import type { CreditAccountRow, CreditItemRow } from "./credit-ledger.repository";
@@ -412,4 +415,101 @@ export async function refreshAllOverdue(now = new Date()): Promise<number> {
     if (updated) changed += 1;
   }
   return changed;
+}
+
+// ---------------------------------------------------------------------------------------------
+// CRD-18: automatic hold
+
+/** Why an account should be on hold now; empty when it is clear. */
+export function autoHoldReasons(
+  account: Pick<CreditAccountRow, "graceDays" | "overdueSince" | "balancePaisa" | "limitPaisa">,
+  today: string,
+): string[] {
+  const reasons: string[] = [];
+  if (isOverdueBlocked(account, account.overdueSince, today)) {
+    reasons.push("a bill is overdue beyond the grace days");
+  }
+  if (account.balancePaisa > account.limitPaisa) reasons.push("the balance is over the limit");
+  return reasons;
+}
+
+const AUTO_HOLD_ROLES = ["owner", "manager"] as const;
+
+/**
+ * Puts active accounts that are overdue beyond grace or over their limit on hold, and takes off
+ * the holds the system put on once the account is clear (CRD-18). A hold put on by a person is
+ * never lifted here. Runs after the overdue dates are refreshed.
+ */
+export async function applyAutoHolds(
+  now = new Date(),
+): Promise<{ held: number; released: number }> {
+  const today = businessDateOf(now);
+  const enabled = await getSetting("credit.autoHold", undefined, db);
+  const context = systemContext(`job-credit-auto-hold-${newId()}`);
+  let held = 0;
+  let released = 0;
+  for (const customerId of await ledgerRepository.autoHoldCandidates(db)) {
+    const change = await db.transaction(async (tx) => {
+      const account = await ledgerRepository.lockAccount(tx, customerId);
+      if (!account) return null;
+      const reasons = autoHoldReasons(account, today);
+      if (enabled && account.status === "active" && reasons.length > 0) {
+        const reason = `Automatic hold: ${reasons.join(" and ")}`;
+        await ledgerRepository.updateAccount(tx, customerId, {
+          status: "hold",
+          statusReason: reason,
+          autoHold: true,
+          updatedAt: new Date(),
+        });
+        await audit.record(tx, context, {
+          action: "credit.auto_hold",
+          entityType: "credit_account",
+          entityId: customerId,
+          branchId: null,
+          before: { status: account.status },
+          after: { status: "hold", autoHold: true },
+          reason,
+        });
+        return { kind: "held" as const, reason };
+      }
+      if (account.autoHold && account.status === "hold" && reasons.length === 0) {
+        await ledgerRepository.updateAccount(tx, customerId, {
+          status: "active",
+          statusReason: null,
+          autoHold: false,
+          updatedAt: new Date(),
+        });
+        await audit.record(tx, context, {
+          action: "credit.auto_release",
+          entityType: "credit_account",
+          entityId: customerId,
+          branchId: null,
+          before: { status: "hold", autoHold: true },
+          after: { status: "active" },
+          reason: "The account is no longer overdue or over its limit",
+        });
+        return { kind: "released" as const, reason: null };
+      }
+      return null;
+    });
+    if (!change) continue;
+    if (change.kind === "held") held += 1;
+    else released += 1;
+    for (const roleKey of AUTO_HOLD_ROLES) {
+      await notify(db, {
+        audience: { roleKey },
+        branchId: null,
+        type: change.kind === "held" ? "credit.auto_hold" : "credit.auto_release",
+        title:
+          change.kind === "held"
+            ? "A credit account was put on hold automatically"
+            : "A credit account came off its automatic hold",
+        body: change.reason,
+        link: `/customers/${customerId}`,
+        data: { customerId, date: today },
+        key: `${change.kind}:${customerId}:${today}`,
+      });
+    }
+  }
+  return { held, released };
 }

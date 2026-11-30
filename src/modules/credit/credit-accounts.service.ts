@@ -61,6 +61,7 @@ async function toDtos(
     },
     status: account.status,
     statusReason: account.statusReason,
+    autoHold: account.autoHold,
     limitPaisa: account.limitPaisa,
     termsDays: account.termsDays,
     graceDays: account.graceDays,
@@ -312,10 +313,12 @@ export async function changeStatus(
 ): Promise<CreditAccountDto> {
   await db.transaction(async (tx) => {
     const account = await lockForChange(tx, customerId);
-    if (account.status === body.status) return;
+    if (account.status === body.status && !account.autoHold) return;
     await ledgerRepository.updateAccount(tx, customerId, {
       status: body.status,
       statusReason: body.status === "active" ? null : body.reason,
+      // A person's decision replaces an automatic hold (CRD-18).
+      autoHold: false,
       updatedAt: new Date(),
       updatedBy: context.actor.id,
     });

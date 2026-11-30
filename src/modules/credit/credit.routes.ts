@@ -9,6 +9,9 @@ import {
   creditOpenItemsQuerySchema,
   creditOpeningBalanceBodySchema,
   creditOverdueQuerySchema,
+  creditProvisionBodySchema,
+  creditProvisionListQuerySchema,
+  creditProvisionPreviewQuerySchema,
   creditWriteOffBodySchema,
   customerStatementQuerySchema,
   idParamSchema,
@@ -29,6 +32,7 @@ import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
 import * as reportsService from "./credit-reports.service";
+import * as provisionsService from "./provisions.service";
 import { renderStatementPdf, statementFileName } from "./statement-pdf";
 
 /**
@@ -265,5 +269,60 @@ creditReportsRouter.get(
     const { query } = input(req, overdueSchemas);
     const { rows, total, outstandingPaisa } = await reportsService.overdue(authedCtx(req), query);
     res.json({ data: rows, meta: { ...listMeta(query, total), outstandingPaisa } });
+  },
+);
+
+/**
+ * /api/v1/credit-provisions — the doubtful-debt provision (CRD-22): preview what the open bills
+ * need, post the change, and the history. Company-wide; owner (`credit.write_off`).
+ */
+export const creditProvisionsRouter: Router = Router();
+
+const provisionPreviewSchemas = { query: creditProvisionPreviewQuerySchema };
+creditProvisionsRouter.get(
+  "/preview",
+  requireAuth(),
+  requirePermission("credit.write_off"),
+  validate(provisionPreviewSchemas),
+  async (req, res) => {
+    const { query } = input(req, provisionPreviewSchemas);
+    res.json({ data: await provisionsService.preview(authedCtx(req), query) });
+  },
+);
+
+const provisionListSchemas = { query: creditProvisionListQuerySchema };
+creditProvisionsRouter.get(
+  "/",
+  requireAuth(),
+  requirePermission("credit.write_off"),
+  validate(provisionListSchemas),
+  async (req, res) => {
+    const { query } = input(req, provisionListSchemas);
+    const { rows, total } = await provisionsService.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+creditProvisionsRouter.get(
+  "/:id",
+  requireAuth(),
+  requirePermission("credit.write_off"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await provisionsService.get(authedCtx(req), params.id) });
+  },
+);
+
+const provisionPostSchemas = { body: creditProvisionBodySchema };
+creditProvisionsRouter.post(
+  "/",
+  requireAuth(),
+  requirePermission("credit.write_off"),
+  validate(provisionPostSchemas),
+  async (req, res) => {
+    const { body } = input(req, provisionPostSchemas);
+    const result = await provisionsService.post(authedCtx(req), body);
+    res.status(result.created ? 201 : 200).json({ data: result.provision });
   },
 );
