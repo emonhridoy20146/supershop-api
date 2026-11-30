@@ -10,6 +10,7 @@ import {
   creditInvoices,
   customerLedger,
   customers,
+  heldCarts,
   saleInvoices,
   sales,
 } from "../../db/schema";
@@ -536,5 +537,90 @@ describe("customer ledger and open items (CRD-05)", () => {
       .where(eq(creditAccounts.customerId, world.customerId));
     expect(account?.overdueSince).toBe(addBusinessDays(today(), -1));
     await expectBalanced(world.customerId);
+  });
+});
+
+describe("account types, scope and held bills (CRD-13, CRD-14, CRD-15)", () => {
+  it("limits where and how much an account buys, and counts bills put aside against the limit", async () => {
+    const world = await scene();
+    const elsewhere = await buildBranch(db);
+    const opened = await openAccount(world, 20_000, {
+      accountType: "staff",
+      allowedBranchIds: [world.branch.id],
+      allowedChannels: ["pos"],
+      maxPerSalePaisa: 5000,
+    });
+    expect(opened).toMatchObject({
+      accountType: "staff",
+      allowedBranchIds: [world.branch.id],
+      allowedChannels: ["pos"],
+      maxPerSalePaisa: 5000,
+      heldPaisa: 0,
+      availablePaisa: 20_000,
+    });
+    const check = (headers: Record<string, string>, amountPaisa: number, channel = "pos") =>
+      request(app)
+        .post(`${URL}/${world.customerId}/check`)
+        .set(headers)
+        .send({ amountPaisa, channel });
+
+    expect((await check(world.cashier.headers, 4000)).body.data).toMatchObject({
+      allowed: true,
+      problems: [],
+    });
+    // Above the per-bill maximum: refused, and no manager can lift it.
+    expect((await check(world.cashier.headers, 6000)).body.data).toMatchObject({
+      allowed: false,
+      problems: ["CREDIT_OVER_SALE_MAX"],
+      overridable: false,
+    });
+    const away = await actor({ roles: ["manager"], branchIds: [elsewhere.id] }, elsewhere.id);
+    expect((await check(away.headers, 1000)).body.data.problems).toEqual([
+      "CREDIT_BRANCH_NOT_ALLOWED",
+    ]);
+    expect((await check(world.cashier.headers, 1000, "online")).body.data.problems).toEqual([
+      "CREDIT_CHANNEL_NOT_ALLOWED",
+    ]);
+
+    // A bill put aside at another counter holds ৳170 of the ৳200 limit.
+    await db.insert(heldCarts).values({
+      id: newId(),
+      branchId: world.branch.id,
+      terminalId: world.terminal.id,
+      cashierId: world.manager.id,
+      label: "Waiting for change",
+      lineCount: 1,
+      cart: {
+        customerId: world.customerId,
+        lines: [],
+        charges: [],
+        couponCodes: [],
+        billDiscount: null,
+        declinedRewardPromotionIds: [],
+        buyer: null,
+        payments: [{ method: "credit", amountPaisa: 17_000 }],
+      } as never,
+    });
+    const held = await check(world.cashier.headers, 4000);
+    expect(held.body.data).toMatchObject({
+      allowed: false,
+      problems: ["CREDIT_LIMIT"],
+      availablePaisa: 3000,
+    });
+    const account = await request(app).get(`${URL}/${world.customerId}`).set(world.owner.headers);
+    expect(account.body.data).toMatchObject({ heldPaisa: 17_000, availablePaisa: 3000 });
+
+    // Scope changes are audited like the terms.
+    const changed = await request(app)
+      .patch(`${URL}/${world.customerId}`)
+      .set(world.owner.headers)
+      .send({ allowedBranchIds: [], allowedChannels: ["pos", "online"], maxPerSalePaisa: null });
+    expect(changed.status).toBe(200);
+    expect(changed.body.data).toMatchObject({ allowedBranchIds: [], maxPerSalePaisa: null });
+    const [row] = await db
+      .select()
+      .from(creditAccounts)
+      .where(eq(creditAccounts.customerId, world.customerId));
+    expect(row?.allowedChannels).toEqual(["pos", "online"]);
   });
 });

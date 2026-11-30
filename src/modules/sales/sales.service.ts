@@ -457,6 +457,7 @@ async function createInTransaction(
   if (body.customerId) {
     customer = await snapshot.pricingCustomer(tx, {
       customerId: body.customerId,
+      branchId,
       today: businessDate,
       limitPeriods,
     });
@@ -562,6 +563,7 @@ async function createInTransaction(
             amountPaisa: totals.creditPaisa,
             businessDate,
             overrideApproved: creditApproval !== null,
+            place: { branchId, channel: "pos" },
           });
         });
       } catch (error) {
@@ -576,6 +578,7 @@ async function createInTransaction(
         amountPaisa: totals.creditPaisa,
         businessDate,
         overrideApproved: creditApproval !== null,
+        place: { branchId, channel: "pos" },
       });
     }
   }

@@ -1,4 +1,5 @@
 import {
+  CREDIT_ACCOUNT_TYPES,
   CREDIT_ACCOUNT_STATUSES,
   CREDIT_INVOICE_STATUSES,
   CREDIT_ITEM_SOURCES,
@@ -29,11 +30,12 @@ import {
 } from "./columns";
 import { customers } from "./customers";
 import { branches, terminals } from "./org";
-import { sales } from "./sales";
+import { saleChannel, sales } from "./sales";
 import { paymentMethod, shifts } from "./tills";
 import { users } from "./users";
 
 export const creditAccountStatus = pgEnum("credit_account_status", CREDIT_ACCOUNT_STATUSES);
+export const creditAccountType = pgEnum("credit_account_type", CREDIT_ACCOUNT_TYPES);
 export const customerLedgerType = pgEnum("customer_ledger_type", CUSTOMER_LEDGER_TYPES);
 export const creditInvoiceStatus = pgEnum("credit_invoice_status", CREDIT_INVOICE_STATUSES);
 export const creditItemSource = pgEnum("credit_item_source", CREDIT_ITEM_SOURCES);
@@ -54,6 +56,18 @@ export const creditAccounts = pgTable(
     balancePaisa: paisaColumn().notNull().default(0),
     /** Earliest due date of an open invoice that is past due (cached for the POS check). */
     overdueSince: date({ mode: "string" }),
+    /** CRD-13 */
+    accountType: creditAccountType().notNull().default("household"),
+    /** CRD-14: empty = every branch. */
+    allowedBranchIds: uuid()
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    allowedChannels: saleChannel()
+      .array()
+      .notNull()
+      .default(sql`'{pos,online}'::sale_channel[]`),
+    maxPerSalePaisa: paisaColumn(),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -63,6 +77,8 @@ export const creditAccounts = pgTable(
   (t) => [
     index("credit_accounts_created_by_idx").on(t.createdBy),
     index("credit_accounts_updated_by_idx").on(t.updatedBy),
+    check("credit_accounts_max_per_sale_ck", sql`${t.maxPerSalePaisa} > 0`),
+    check("credit_accounts_channels_ck", sql`cardinality(${t.allowedChannels}) > 0`),
     check(
       "credit_accounts_terms_ck",
       sql`${t.limitPaisa} >= 0 and ${t.termsDays} between 0 and 365 and ${t.graceDays} between 0 and 365`,

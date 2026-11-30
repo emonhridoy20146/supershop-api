@@ -314,6 +314,8 @@ export async function customerFacts(database: DbOrTx, customerId: string) {
       creditStatus: creditAccounts.status,
       creditLimitPaisa: creditAccounts.limitPaisa,
       creditBalancePaisa: creditAccounts.balancePaisa,
+      creditBranchIds: creditAccounts.allowedBranchIds,
+      creditChannels: creditAccounts.allowedChannels,
     })
     .from(customers)
     .leftJoin(customerGroups, eq(customerGroups.id, customers.groupId))

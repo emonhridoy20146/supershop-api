@@ -25,6 +25,7 @@ import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { resolveBranchId } from "../inventory/scope";
+import { findBranches } from "../org/branches.repository";
 import * as accountsRepository from "./credit-accounts.repository";
 import type { AccountWithCustomer } from "./credit-accounts.repository";
 import * as ledgerRepository from "./credit-ledger.repository";
@@ -46,6 +47,10 @@ async function toDtos(
     rows.map((row) => row.account.customerId),
   );
   const today = businessDateOf(new Date());
+  const held = new Map<string, number>();
+  for (const { account } of rows) {
+    held.set(account.customerId, await ledgerRepository.heldCreditOf(database, account.customerId));
+  }
   return rows.map(({ account, customerCode, customerName, customerPhone }) => ({
     customer: {
       id: account.customerId,
@@ -59,13 +64,37 @@ async function toDtos(
     termsDays: account.termsDays,
     graceDays: account.graceDays,
     balancePaisa: account.balancePaisa,
-    availablePaisa: ledgerService.availableOf(account),
+    availablePaisa: ledgerService.availableOf(account, held.get(account.customerId) ?? 0),
     overdueSince: account.overdueSince,
     overdueBlocked: ledgerService.isOverdueBlocked(account, account.overdueSince, today),
     openItemCount: counts.get(account.customerId) ?? 0,
+    accountType: account.accountType,
+    allowedBranchIds: account.allowedBranchIds,
+    allowedChannels: account.allowedChannels,
+    maxPerSalePaisa: account.maxPerSalePaisa,
+    heldPaisa: held.get(account.customerId) ?? 0,
     createdAt: account.createdAt.toISOString(),
     updatedAt: account.updatedAt.toISOString(),
   }));
+}
+
+interface CreditScope {
+  readonly accountType: "institutional" | "staff" | "partner" | "household";
+  readonly allowedBranchIds: readonly string[];
+  readonly allowedChannels: readonly ("pos" | "online")[];
+  readonly maxPerSalePaisa: number | null;
+}
+
+/** CRD-14: the branches an account is limited to must exist. */
+async function assertBranchesExist(ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const found = new Set((await findBranches(db, ids)).map((branch) => branch.id));
+  const index = ids.findIndex((id) => !found.has(id));
+  if (index >= 0) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: `allowedBranchIds.${index}`, message: "Unknown branch" },
+    ]);
+  }
 }
 
 async function dtoOf(customerId: string): Promise<CreditAccountDto> {
@@ -104,9 +133,10 @@ export async function open(
     readonly termsDays: number;
     readonly graceDays: number;
     readonly reason: string;
-  },
+  } & CreditScope,
 ): Promise<{ account: CreditAccountDto; created: boolean }> {
   if (body.limitPaisa > 0) assertLimitPermission(context);
+  await assertBranchesExist(body.allowedBranchIds);
   const created = await db.transaction(async (tx) => {
     const customer = await accountsRepository.lockCustomer(tx, body.customerId);
     if (!customer) throw notFound("Customer");
@@ -133,6 +163,10 @@ export async function open(
       limitPaisa: body.limitPaisa,
       termsDays: body.termsDays,
       graceDays: body.graceDays,
+      accountType: body.accountType,
+      allowedBranchIds: [...body.allowedBranchIds],
+      allowedChannels: [...body.allowedChannels],
+      maxPerSalePaisa: body.maxPerSalePaisa,
       createdAt: now,
       updatedAt: now,
       createdBy: context.actor.id,
@@ -151,7 +185,15 @@ export async function open(
       entityType: "credit_account",
       entityId: body.customerId,
       branchId: context.branchId,
-      after: { limitPaisa: body.limitPaisa, termsDays: body.termsDays, graceDays: body.graceDays },
+      after: {
+        limitPaisa: body.limitPaisa,
+        termsDays: body.termsDays,
+        graceDays: body.graceDays,
+        accountType: body.accountType,
+        allowedBranchIds: body.allowedBranchIds,
+        allowedChannels: body.allowedChannels,
+        maxPerSalePaisa: body.maxPerSalePaisa,
+      },
       reason: body.reason,
     });
     return true;
@@ -174,16 +216,36 @@ export async function updateTerms(
   body: {
     readonly termsDays?: number | undefined;
     readonly graceDays?: number | undefined;
+    readonly accountType?: CreditScope["accountType"] | undefined;
+    readonly allowedBranchIds?: readonly string[] | undefined;
+    readonly allowedChannels?: CreditScope["allowedChannels"] | undefined;
+    readonly maxPerSalePaisa?: number | null | undefined;
     readonly ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<CreditAccountDto> {
+  if (body.allowedBranchIds) await assertBranchesExist(body.allowedBranchIds);
   await db.transaction(async (tx) => {
     const account = await lockForChange(tx, customerId, body.ifUnmodifiedSince);
     const next = {
       termsDays: body.termsDays ?? account.termsDays,
       graceDays: body.graceDays ?? account.graceDays,
+      accountType: body.accountType ?? account.accountType,
+      allowedBranchIds: body.allowedBranchIds
+        ? [...body.allowedBranchIds]
+        : account.allowedBranchIds,
+      allowedChannels: body.allowedChannels ? [...body.allowedChannels] : account.allowedChannels,
+      maxPerSalePaisa:
+        body.maxPerSalePaisa === undefined ? account.maxPerSalePaisa : body.maxPerSalePaisa,
     };
-    if (next.termsDays === account.termsDays && next.graceDays === account.graceDays) return;
+    const before = {
+      termsDays: account.termsDays,
+      graceDays: account.graceDays,
+      accountType: account.accountType,
+      allowedBranchIds: account.allowedBranchIds,
+      allowedChannels: account.allowedChannels,
+      maxPerSalePaisa: account.maxPerSalePaisa,
+    };
+    if (JSON.stringify(next) === JSON.stringify(before)) return;
     await ledgerRepository.updateAccount(tx, customerId, {
       ...next,
       updatedAt: new Date(),
@@ -194,7 +256,7 @@ export async function updateTerms(
       entityType: "credit_account",
       entityId: customerId,
       branchId: context.branchId,
-      before: { termsDays: account.termsDays, graceDays: account.graceDays },
+      before,
       after: next,
     });
   });
@@ -371,9 +433,10 @@ export async function openItems(
 
 /** What the POS shows before a credit payment; read-only (the sale checks again under a lock). */
 export async function check(
-  _context: AuthedContext,
+  context: AuthedContext,
   customerId: string,
   amountPaisa: number,
+  channel: "pos" | "online" = "pos",
 ): Promise<CreditCheckDto> {
   const account = await ledgerRepository.findAccount(db, customerId);
   if (!account) {
@@ -390,7 +453,13 @@ export async function check(
       overdueSince: null,
     };
   }
-  const result = await ledgerService.evaluate(db, account, amountPaisa, businessDateOf(new Date()));
+  const result = await ledgerService.evaluate(
+    db,
+    account,
+    amountPaisa,
+    businessDateOf(new Date()),
+    context.branchId ? { branchId: context.branchId, channel } : undefined,
+  );
   return {
     allowed: result.problems.length === 0,
     problems: result.problems,

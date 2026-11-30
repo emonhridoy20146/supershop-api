@@ -6,6 +6,7 @@
  */
 import {
   addBusinessDays,
+  addPaisa,
   tobaccoSaleBlock,
   businessDateOf,
   paisa,
@@ -19,6 +20,7 @@ import {
   type PurchaseLimitPeriod,
 } from "@supershop/shared";
 import type { DbOrTx } from "../../db/client";
+import { heldCreditOf } from "../credit/credit-ledger.repository";
 import { getSetting } from "../org/settings.service";
 import { branchGroupPrices } from "../pricing/price-groups.service";
 import * as snapshotRepository from "./snapshot.repository";
@@ -268,10 +270,23 @@ export async function pricingCustomer(
     readonly today: string;
     /** SKUs of the cart that have a purchase limit, with the limit's period. */
     readonly limitPeriods: ReadonlyMap<string, PurchaseLimitPeriod>;
+    /** CRD-14: the counter's branch; credit is 0 where the account may not buy. */
+    readonly branchId?: string;
   },
 ): Promise<PricingCustomer | null> {
   const row = await snapshotRepository.customerFacts(database, options.customerId);
   if (!row || !row.isActive) return null;
+  // CRD-15: credit held by bills put aside at counters is not available.
+  const heldPaisa =
+    row.creditStatus === null || row.creditStatus === undefined
+      ? 0
+      : await heldCreditOf(database, options.customerId);
+  const creditHere =
+    (options.branchId === undefined ||
+      !row.creditBranchIds ||
+      row.creditBranchIds.length === 0 ||
+      row.creditBranchIds.includes(options.branchId)) &&
+    (!row.creditChannels || row.creditChannels.includes("pos"));
   const purchasedMilli: Record<string, number> = {};
   const byStart = new Map<string, string[]>();
   for (const [variantId, period] of options.limitPeriods) {
@@ -290,7 +305,7 @@ export async function pricingCustomer(
     }
   }
   const groupActive = row.groupId !== null && row.groupActive === true;
-  const creditOpen = row.creditStatus === "active";
+  const creditOpen = row.creditStatus === "active" && creditHere;
   return {
     id: row.id,
     groupId: groupActive ? row.groupId : null,
@@ -305,7 +320,10 @@ export async function pricingCustomer(
         : creditOpen
           ? Math.max(
               0,
-              subtractPaisa(paisa(row.creditLimitPaisa ?? 0), paisa(row.creditBalancePaisa ?? 0)),
+              subtractPaisa(
+                paisa(row.creditLimitPaisa ?? 0),
+                addPaisa(paisa(row.creditBalancePaisa ?? 0), paisa(heldPaisa)),
+              ),
             )
           : 0,
     purchasedMilli,

@@ -218,6 +218,13 @@
       "when": 1796012981246,
       "tag": "0030_sale_buyer",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796014481274,
+      "tag": "0031_credit_account_scope",
+      "breakpoints": true
     }
   ]
 }

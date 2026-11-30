@@ -131,6 +131,7 @@ export async function customer(
   const limits = await snapshotRepository.branchPurchaseLimits(db, branchId);
   const result = await snapshot.pricingCustomer(db, {
     customerId,
+    branchId,
     today,
     limitPeriods: new Map(limits.map((row) => [row.variantId, row.period])),
   });

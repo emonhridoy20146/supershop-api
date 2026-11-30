@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { creditAccounts, creditInvoices, customerLedger } from "../../db/schema";
+import { creditAccounts, creditInvoices, customerLedger, heldCarts } from "../../db/schema";
 
 export type CreditAccountRow = typeof creditAccounts.$inferSelect;
 export type CreditItemRow = typeof creditInvoices.$inferSelect;
@@ -138,4 +138,16 @@ export async function accountsWithOpenItems(database: DbOrTx): Promise<string[]>
     .from(creditAccounts)
     .where(sql`${creditAccounts.overdueSince} is not null`);
   return [...new Set([...rows, ...stale].map((row) => row.customerId))];
+}
+
+/**
+ * CRD-15: credit held by bills put aside at counters (the credit part of each held bill of the
+ * customer). Online orders join this when the storefront takes credit (phase 5).
+ */
+export async function heldCreditOf(database: DbOrTx, customerId: string): Promise<number> {
+  const result = await database.execute<{ held: string | null }>(sql`
+    select coalesce(sum((payment->>'amountPaisa')::bigint), 0)::text as held
+    from ${heldCarts} cart, jsonb_array_elements(cart.cart->'payments') payment
+    where cart.cart->>'customerId' = ${customerId} and payment->>'method' = 'credit'`);
+  return Number(result.rows[0]?.held ?? 0);
 }

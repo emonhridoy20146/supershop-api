@@ -151,10 +151,13 @@ creditAccountsRouter.post(
   "/:id/check",
   requireAuth(),
   requireAnyPermission("pos.access", "credit.view"),
+  optionalBranch(),
   validate(checkSchemas),
   async (req, res) => {
     const { params, body } = input(req, checkSchemas);
-    res.json({ data: await accountsService.check(authedCtx(req), params.id, body.amountPaisa) });
+    res.json({
+      data: await accountsService.check(authedCtx(req), params.id, body.amountPaisa, body.channel),
+    });
   },
 );
 

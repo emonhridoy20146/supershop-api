@@ -28,7 +28,10 @@ import type { CreditAccountRow, CreditItemRow } from "./credit-ledger.repository
 export interface CreditEvaluation {
   readonly problems: readonly CreditCheckProblem[];
   readonly overridable: boolean;
+  /** `limit − balance − held`, never below zero (CRD-15). */
   readonly availablePaisa: number;
+  /** Credit held by bills put aside at counters. */
+  readonly heldPaisa: number;
   readonly ceilingPaisa: number;
   readonly overdueSince: string | null;
 }
@@ -42,44 +45,78 @@ export function isOverdueBlocked(
   return overdueSince !== null && addBusinessDays(overdueSince, account.graceDays) < today;
 }
 
+/** Where the bill is made (CRD-14); left out, nothing is checked against the account's scope. */
+export interface CreditPlace {
+  readonly branchId: string;
+  readonly channel: "pos" | "online";
+}
+
+/** Problems no manager approval can lift (CRD-14 and a closed account). */
+const HARD_PROBLEMS: readonly CreditCheckProblem[] = [
+  "CREDIT_ACCOUNT_INACTIVE",
+  "CREDIT_BRANCH_NOT_ALLOWED",
+  "CREDIT_CHANNEL_NOT_ALLOWED",
+  "CREDIT_OVER_SALE_MAX",
+];
+
 export async function evaluate(
   database: DbOrTx,
   account: CreditAccountRow,
   amountPaisa: number,
   today: string,
+  place?: CreditPlace,
 ): Promise<CreditEvaluation> {
   const ceilingShare = await getSetting("credit.overrideCeilingBp", undefined, database);
   const limit = paisa(account.limitPaisa);
   const balance = paisa(account.balancePaisa);
+  const held = paisa(await ledgerRepository.heldCreditOf(database, account.customerId));
   const ceilingPaisa = addPaisa(limit, percentOf(limit, ceilingShare));
-  const after = addPaisa(balance, paisa(amountPaisa));
+  const after = addPaisa(balance, held, paisa(amountPaisa));
   const overdueSince = await ledgerRepository.earliestOverdue(database, account.customerId, today);
   const problems: CreditCheckProblem[] = [];
   if (account.status !== "active") problems.push("CREDIT_ACCOUNT_INACTIVE");
+  if (
+    place &&
+    account.allowedBranchIds.length > 0 &&
+    !account.allowedBranchIds.includes(place.branchId)
+  ) {
+    problems.push("CREDIT_BRANCH_NOT_ALLOWED");
+  }
+  if (place && !account.allowedChannels.includes(place.channel)) {
+    problems.push("CREDIT_CHANNEL_NOT_ALLOWED");
+  }
+  if (account.maxPerSalePaisa !== null && amountPaisa > account.maxPerSalePaisa) {
+    problems.push("CREDIT_OVER_SALE_MAX");
+  }
   if (after > limit) problems.push("CREDIT_LIMIT");
   if (isOverdueBlocked(account, overdueSince, today)) problems.push("CREDIT_OVERDUE");
   return {
     problems,
-    overridable: !problems.includes("CREDIT_ACCOUNT_INACTIVE") && after <= ceilingPaisa,
-    availablePaisa: availableOf(account),
+    overridable:
+      !problems.some((problem) => HARD_PROBLEMS.includes(problem)) && after <= ceilingPaisa,
+    availablePaisa: availableOf(account, held),
+    heldPaisa: held,
     ceilingPaisa,
     overdueSince,
   };
 }
 
-/** `limit − balance`, never below zero. */
+/** `limit − balance − held`, never below zero. */
 export function availableOf(
   account: Pick<CreditAccountRow, "limitPaisa" | "balancePaisa">,
+  heldPaisa = 0,
 ): number {
-  return account.limitPaisa > account.balancePaisa
-    ? subtractPaisa(paisa(account.limitPaisa), paisa(account.balancePaisa))
-    : 0;
+  const used = addPaisa(paisa(account.balancePaisa), paisa(heldPaisa));
+  return account.limitPaisa > used ? subtractPaisa(paisa(account.limitPaisa), used) : 0;
 }
 
 const PROBLEM_MESSAGES: Readonly<Record<CreditCheckProblem, string>> = {
   CREDIT_ACCOUNT_INACTIVE: "The customer's credit account is on hold or blocked",
   CREDIT_LIMIT: "This bill would take the customer over their credit limit",
   CREDIT_OVERDUE: "The customer has a credit bill overdue beyond the grace days",
+  CREDIT_BRANCH_NOT_ALLOWED: "This credit account may not buy at this branch",
+  CREDIT_CHANNEL_NOT_ALLOWED: "This credit account may not buy in this channel",
+  CREDIT_OVER_SALE_MAX: "This bill puts more on credit than the account allows for one bill",
 };
 
 /**
@@ -94,6 +131,7 @@ export async function assertCanBuy(
     readonly amountPaisa: number;
     readonly businessDate: string;
     readonly overrideApproved: boolean;
+    readonly place?: CreditPlace;
   },
 ): Promise<CreditAccountRow> {
   const account = await ledgerRepository.lockAccount(tx, input.customerId);
@@ -102,7 +140,8 @@ export async function assertCanBuy(
       customerId: input.customerId,
     });
   }
-  const result = await evaluate(tx, account, input.amountPaisa, input.businessDate);
+  const result = await evaluate(tx, account, input.amountPaisa, input.businessDate, input.place);
+  const hard = result.problems.find((problem) => HARD_PROBLEMS.includes(problem));
   const [first] = result.problems;
   if (first === undefined) return account;
   const details = {
@@ -112,10 +151,13 @@ export async function assertCanBuy(
     limitPaisa: account.limitPaisa,
     balancePaisa: account.balancePaisa,
     availablePaisa: result.availablePaisa,
+    heldPaisa: result.heldPaisa,
+    maxPerSalePaisa: account.maxPerSalePaisa,
     ceilingPaisa: result.ceilingPaisa,
     overdueSince: result.overdueSince,
   };
-  if (!input.overrideApproved || first === "CREDIT_ACCOUNT_INACTIVE") {
+  if (hard) throw ruleError(BUSINESS_RULES[hard], PROBLEM_MESSAGES[hard], details);
+  if (!input.overrideApproved) {
     throw ruleError(BUSINESS_RULES[first], PROBLEM_MESSAGES[first], details);
   }
   if (!result.overridable) {
