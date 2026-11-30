@@ -3,11 +3,17 @@ import {
   idParamSchema,
   inputCreditQuerySchema,
   lateInputClaimBodySchema,
+  mushak610ExportQuerySchema,
+  mushak610QuerySchema,
+  register621ExportQuerySchema,
+  register621QuerySchema,
   purchaseRegisterQuerySchema,
   salesRegisterQuerySchema,
   vatNoteCandidatesQuerySchema,
   vatAdjustmentListQuerySchema,
   vatNoteListQuerySchema,
+  vatReturnExportQuerySchema,
+  vatReturnQuerySchema,
   vatRegisterExportQuerySchema,
   vatSummaryQuerySchema,
 } from "@supershop/shared";
@@ -17,6 +23,8 @@ import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as inputCreditService from "./input-credit.service";
+import * as register621Service from "./register-621.service";
+import * as returnsService from "./vat-returns.service";
 import * as vatService from "./vat.service";
 
 function sendFile(res: Response, file: { bytes: Buffer; contentType: string; fileName: string }) {
@@ -195,5 +203,84 @@ vatRouter.get(
   async (req, res) => {
     const { params } = input(req, adjustmentSchemas);
     res.json({ data: await inputCreditService.getAdjustment(authedCtx(req), params.id) });
+  },
+);
+
+// VAT-09: Mushak-6.2.1, the combined purchase–sales register by product.
+
+const register621Schemas = { query: register621QuerySchema };
+vatRouter.get(
+  "/register-6-2-1",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(register621Schemas),
+  async (req, res) => {
+    const { query } = input(req, register621Schemas);
+    const { products, total } = await register621Service.register621(authedCtx(req), query);
+    res.json({ data: products, meta: listMeta(query, total) });
+  },
+);
+
+const register621ExportSchemas = { query: register621ExportQuerySchema };
+vatRouter.get(
+  "/register-6-2-1/export",
+  requireAuth(),
+  requirePermission("vat.export"),
+  validate(register621ExportSchemas),
+  async (req, res) => {
+    const { query } = input(req, register621ExportSchemas);
+    sendFile(res, await register621Service.exportRegister621(authedCtx(req), query));
+  },
+);
+
+// VAT-11: Mushak-6.10.
+
+const mushak610Schemas = { query: mushak610QuerySchema };
+vatRouter.get(
+  "/mushak-6-10",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(mushak610Schemas),
+  async (req, res) => {
+    const { query } = input(req, mushak610Schemas);
+    res.json({ data: await returnsService.mushak610(authedCtx(req), query) });
+  },
+);
+
+const mushak610ExportSchemas = { query: mushak610ExportQuerySchema };
+vatRouter.get(
+  "/mushak-6-10/export",
+  requireAuth(),
+  requirePermission("vat.export"),
+  validate(mushak610ExportSchemas),
+  async (req, res) => {
+    const { query } = input(req, mushak610ExportSchemas);
+    sendFile(res, await returnsService.exportMushak610(authedCtx(req), query));
+  },
+);
+
+// VAT-12: the Mushak-9.1 return.
+
+const returnSchemas = { query: vatReturnQuerySchema };
+vatRouter.get(
+  "/return-9-1",
+  requireAuth(),
+  requirePermission("vat.view"),
+  validate(returnSchemas),
+  async (req, res) => {
+    const { query } = input(req, returnSchemas);
+    res.json({ data: await returnsService.vatReturn(authedCtx(req), query) });
+  },
+);
+
+const returnExportSchemas = { query: vatReturnExportQuerySchema };
+vatRouter.get(
+  "/return-9-1/export",
+  requireAuth(),
+  requirePermission("vat.export"),
+  validate(returnExportSchemas),
+  async (req, res) => {
+    const { query } = input(req, returnExportSchemas);
+    sendFile(res, await returnsService.exportVatReturn(authedCtx(req), query));
   },
 );
