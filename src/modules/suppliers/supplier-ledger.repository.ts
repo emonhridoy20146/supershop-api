@@ -8,6 +8,7 @@ import {
   purchaseReturns,
   supplierBalances,
   supplierLedger,
+  supplierPayments,
   suppliers,
 } from "../../db/schema";
 
@@ -229,6 +230,7 @@ export async function statementEntries(
       runningPaisa: entries.runningPaisa,
       goodsReceiptNumber: goodsReceipts.number,
       purchaseReturnNumber: purchaseReturns.number,
+      supplierPaymentNumber: supplierPayments.number,
     })
     .from(entries)
     .leftJoin(branches, eq(branches.id, entries.branchId))
@@ -239,6 +241,10 @@ export async function statementEntries(
     .leftJoin(
       purchaseReturns,
       and(eq(entries.refType, "purchase_return"), eq(purchaseReturns.id, entries.refId)),
+    )
+    .leftJoin(
+      supplierPayments,
+      and(eq(entries.refType, "supplier_payment"), eq(supplierPayments.id, entries.refId)),
     )
     .where(range.from ? gte(entries.businessDate, range.from) : undefined)
     .orderBy(asc(entries.businessDate), asc(entries.createdAt), asc(entries.id))

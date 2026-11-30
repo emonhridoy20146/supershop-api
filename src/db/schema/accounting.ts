@@ -385,8 +385,17 @@ export const supplierPayments = pgTable(
     note: text(),
     createdAt: createdAt(),
     createdBy: uuid().references(() => users.id, restrict),
+    /** A void (a wrong payment, a bounced or cancelled cheque) reverses it; nothing else changes. */
+    voidedAt: timestamptz(),
+    voidedBy: uuid().references(() => users.id, restrict),
+    voidReason: text(),
   },
   (t) => [
+    index("supplier_payments_voided_by_idx").on(t.voidedBy),
+    check(
+      "supplier_payments_void_ck",
+      sql`num_nulls(${t.voidedAt}, ${t.voidedBy}, ${t.voidReason}) in (0, 3)`,
+    ),
     index("supplier_payments_supplier_idx").on(t.supplierId, t.businessDate),
     index("supplier_payments_branch_idx").on(t.branchId, t.businessDate),
     index("supplier_payments_cash_account_id_idx").on(t.cashAccountId),

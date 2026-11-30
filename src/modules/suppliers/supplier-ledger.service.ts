@@ -146,6 +146,7 @@ type StatementRow = Awaited<ReturnType<typeof ledgerRepository.statementEntries>
 function documentNumber(row: StatementRow): string | null {
   if (row.refType === "goods_receipt") return row.goodsReceiptNumber;
   if (row.refType === "purchase_return") return row.purchaseReturnNumber;
+  if (row.refType === "supplier_payment") return row.supplierPaymentNumber;
   return null;
 }
 
