@@ -25,6 +25,7 @@ import {
   type OverrideType,
   type PricingCart,
   type PricingIssue,
+  type InvoiceChainCheckDto,
   type PricingResult,
   type SaleDto,
   type saleListQuerySchema,
@@ -946,12 +947,7 @@ export async function review(context: AuthedContext, id: string, note: string): 
 export async function verifyInvoiceChain(
   context: AuthedContext,
   terminalId: string,
-): Promise<{
-  readonly terminalId: string;
-  readonly checked: number;
-  readonly intact: boolean;
-  readonly brokenAt: { readonly seq: number | null; readonly invoiceNo: string } | null;
-}> {
+): Promise<InvoiceChainCheckDto> {
   const rows = await salesRepository.chainOf(db, terminalId);
   const [first] = rows;
   if (first) assertBranchInScope(context, first.branchId);

@@ -216,6 +216,16 @@ describe("VAT-exempt items and the invoice chain (VAT-17, VAT-20)", () => {
       expect(exempt.body.data.vatExempt).toBe(true);
       const sale = await sellOne(cashier.headers, rice.variant.id, 11_500);
       expect(sale.lines[0]).toMatchObject({ vatExempt: true, vatPaisa: 0 });
+      const exemptReceipt = await request(app)
+        .get(`/api/v1/sales/${sale.id}/receipt`)
+        .set(cashier.headers);
+      expect(exemptReceipt.body.data.lines[0]).toMatchObject({ vatExempt: true, vatPaisa: 0 });
+      const listed = await request(app)
+        .get(`/api/v1/products?q=${encodeURIComponent(rice.product.name)}`)
+        .set(owner.headers);
+      expect(
+        listed.body.data.find((row: { id: string }) => row.id === rice.product.id)?.vatExempt,
+      ).toBe(true);
       const taxed = await buildProduct(db, { vatRateBp: 1500, variant: { pricePaisa: 11_500 } });
       const second = await sellOne(cashier.headers, taxed.variant.id, 11_500);
       expect(second.lines[0]).toMatchObject({ vatExempt: false, vatPaisa: 1500 });

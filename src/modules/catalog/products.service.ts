@@ -188,6 +188,7 @@ export async function list(
       isOnline: row.isOnline,
       vatRateBp: row.vatRateBp,
       restrictedClass: row.restrictedClass,
+      vatExempt: row.vatExempt,
       variantCount: summaries.counts.get(row.id) ?? 0,
       defaultVariant: defaultVariant
         ? {

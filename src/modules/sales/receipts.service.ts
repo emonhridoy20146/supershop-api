@@ -102,6 +102,7 @@ async function build(
       discountPaisa: addPaisa(paisa(item.discountPaisa), paisa(item.billDiscountPaisa)),
       netPaisa: item.netPaisa,
       vatRateBp: item.vatRateBp,
+      vatExempt: item.vatExempt,
       vatPaisa: item.vatPaisa,
       isReward: item.isReward,
     })),
