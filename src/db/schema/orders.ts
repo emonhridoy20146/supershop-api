@@ -1,0 +1,337 @@
+import {
+  BANNER_PLACEMENTS,
+  ORDER_FULFILMENTS,
+  ORDER_ITEM_STATUSES,
+  ORDER_PAYMENT_METHODS,
+  ORDER_SOURCES,
+  ORDER_STATUSES,
+} from "@supershop/shared";
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  smallint,
+  text,
+  time,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { variants } from "./catalog";
+import {
+  createdAt,
+  id,
+  milliColumn,
+  paisaColumn,
+  restrict,
+  timestamptz,
+  updatedAt,
+} from "./columns";
+import { customers } from "./customers";
+import { files } from "./files";
+import { branches } from "./org";
+import { sales } from "./sales";
+import { shifts } from "./tills";
+import { users } from "./users";
+
+export const orderStatus = pgEnum("order_status", ORDER_STATUSES);
+export const orderFulfilment = pgEnum("order_fulfilment", ORDER_FULFILMENTS);
+export const orderSource = pgEnum("order_source", ORDER_SOURCES);
+export const orderPaymentMethod = pgEnum("order_payment_method", ORDER_PAYMENT_METHODS);
+export const orderItemStatus = pgEnum("order_item_status", ORDER_ITEM_STATUSES);
+export const bannerPlacement = pgEnum("banner_placement", BANNER_PLACEMENTS);
+
+/** ONL-03: the areas a branch delivers to, with the fee and the minimum order. */
+export const deliveryZones = pgTable(
+  "delivery_zones",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    name: text().notNull(),
+    /** Areas (thana / union / area names) and postcodes served; matched case-insensitively. */
+    areas: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    postcodes: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    feePaisa: paisaColumn().notNull(),
+    minOrderPaisa: paisaColumn().notNull().default(0),
+    isActive: boolean().notNull().default(true),
+    sortOrder: integer().notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("delivery_zones_branch_name_uq").on(t.branchId, sql`lower(${t.name})`),
+    index("delivery_zones_created_by_idx").on(t.createdBy),
+    index("delivery_zones_updated_by_idx").on(t.updatedBy),
+    check("delivery_zones_amounts_ck", sql`${t.feePaisa} >= 0 and ${t.minOrderPaisa} >= 0`),
+  ],
+);
+
+/** ONL-02/20: weekly delivery windows of a branch, each with how many orders it takes. */
+export const deliverySlots = pgTable(
+  "delivery_slots",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    weekday: smallint().notNull(),
+    startTime: time().notNull(),
+    endTime: time().notNull(),
+    capacity: integer().notNull(),
+    /** Orders for the slot close this many minutes before it starts. */
+    cutoffMinutes: integer().notNull().default(60),
+    isActive: boolean().notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("delivery_slots_window_uq").on(t.branchId, t.weekday, t.startTime),
+    index("delivery_slots_created_by_idx").on(t.createdBy),
+    index("delivery_slots_updated_by_idx").on(t.updatedBy),
+    check(
+      "delivery_slots_ck",
+      sql`${t.weekday} between 0 and 6 and ${t.endTime} > ${t.startTime} and ${t.capacity} > 0 and ${t.cutoffMinutes} between 0 and 10080`,
+    ),
+  ],
+);
+
+/** ONL-02: a shopper's cart — a signed-in customer's, or an anonymous one by token hash. */
+export const carts = pgTable(
+  "carts",
+  {
+    id: id(),
+    customerId: uuid().references(() => customers.id, restrict),
+    /** SHA-256 of the anonymous cart token; the token itself is never stored. */
+    tokenHash: text(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    expiresAt: timestamptz().notNull(),
+  },
+  (t) => [
+    uniqueIndex("carts_customer_uq")
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
+    uniqueIndex("carts_token_uq")
+      .on(t.tokenHash)
+      .where(sql`${t.tokenHash} is not null`),
+    index("carts_branch_idx").on(t.branchId),
+    index("carts_expires_idx").on(t.expiresAt),
+    check("carts_owner_ck", sql`(${t.customerId} is null) <> (${t.tokenHash} is null)`),
+  ],
+);
+
+export const cartItems = pgTable(
+  "cart_items",
+  {
+    id: id(),
+    cartId: uuid()
+      .notNull()
+      .references(() => carts.id, { onDelete: "cascade", onUpdate: "restrict" }),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("cart_items_variant_uq").on(t.cartId, t.variantId),
+    index("cart_items_variant_id_idx").on(t.variantId),
+    check("cart_items_qty_ck", sql`${t.qtyMilli} > 0`),
+  ],
+);
+
+/**
+ * ONL-02…12: an online order. Prices are fixed when it is placed and recomputed by the server;
+ * at packing it becomes a normal sale (`sale_id`, ONL-07). Status moves only along the workflow
+ * (shared `ORDER_TRANSITIONS`), each move written to `order_events`.
+ */
+export const orders = pgTable(
+  "orders",
+  {
+    id: id(),
+    number: text().notNull().unique("orders_number_uq"),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    /** Name and phone as given with the order. */
+    contactName: text().notNull(),
+    contactPhone: text().notNull(),
+    fulfilment: orderFulfilment().notNull(),
+    /** Delivery address as given (structured, ONL-35). */
+    address: jsonb().$type<Record<string, unknown>>(),
+    zoneId: uuid().references(() => deliveryZones.id, restrict),
+    slotId: uuid().references(() => deliverySlots.id, restrict),
+    slotDate: date({ mode: "string" }),
+    status: orderStatus().notNull().default("placed"),
+    source: orderSource().notNull(),
+    paymentMethod: orderPaymentMethod().notNull(),
+    subtotalPaisa: paisaColumn().notNull(),
+    discountPaisa: paisaColumn().notNull().default(0),
+    deliveryFeePaisa: paisaColumn().notNull().default(0),
+    pointsRedeemed: integer().notNull().default(0),
+    pointsValuePaisa: paisaColumn().notNull().default(0),
+    totalPaisa: paisaColumn().notNull(),
+    couponCode: text(),
+    note: text(),
+    saleId: uuid(),
+    saleSoldAt: timestamptz(),
+    assignedTo: uuid().references(() => users.id, restrict),
+    /** COD taken at the door, and the cashier shift it was handed in to (ONL-08). */
+    codCollectedPaisa: paisaColumn(),
+    codSettledShiftId: uuid().references(() => shifts.id, restrict),
+    codSettledAt: timestamptz(),
+    cancelReason: text(),
+    placedAt: timestamptz().notNull(),
+    confirmedAt: timestamptz(),
+    packedAt: timestamptz(),
+    deliveredAt: timestamptz(),
+    cancelledAt: timestamptz(),
+    /** Staff who keyed a phone, WhatsApp or Facebook order (ONL-12). */
+    enteredBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("orders_branch_status_idx").on(t.branchId, t.status, t.placedAt),
+    index("orders_customer_idx").on(t.customerId, t.placedAt),
+    index("orders_zone_id_idx").on(t.zoneId),
+    index("orders_slot_idx").on(t.slotId, t.slotDate),
+    index("orders_assigned_to_idx").on(t.assignedTo),
+    index("orders_cod_settled_shift_id_idx").on(t.codSettledShiftId),
+    index("orders_entered_by_idx").on(t.enteredBy),
+    uniqueIndex("orders_sale_uq")
+      .on(t.saleId)
+      .where(sql`${t.saleId} is not null`),
+    foreignKey({
+      name: "orders_sale_fk",
+      columns: [t.saleId, t.saleSoldAt],
+      foreignColumns: [sales.id, sales.soldAt],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    check(
+      "orders_amounts_ck",
+      sql`${t.subtotalPaisa} >= 0 and ${t.discountPaisa} >= 0 and ${t.deliveryFeePaisa} >= 0 and ${t.pointsRedeemed} >= 0 and ${t.pointsValuePaisa} >= 0 and ${t.totalPaisa} >= 0 and ${t.totalPaisa} = ${t.subtotalPaisa} - ${t.discountPaisa} + ${t.deliveryFeePaisa} - ${t.pointsValuePaisa}`,
+    ),
+    check(
+      "orders_delivery_ck",
+      sql`(${t.fulfilment} = 'delivery') = (${t.address} is not null and ${t.zoneId} is not null)`,
+    ),
+    check("orders_slot_ck", sql`(${t.slotId} is null) = (${t.slotDate} is null)`),
+    check("orders_sale_ck", sql`(${t.saleId} is null) = (${t.saleSoldAt} is null)`),
+    check("orders_cod_ck", sql`${t.codCollectedPaisa} >= 0`),
+    check(
+      "orders_cancel_ck",
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null and ${t.cancelReason} is not null)`,
+    ),
+  ],
+);
+
+export const orderItems = pgTable(
+  "order_items",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    lineNo: smallint().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    pickedMilli: milliColumn(),
+    /** The price per base unit when the order was placed (VAT inclusive). */
+    unitPricePaisa: paisaColumn().notNull(),
+    lineTotalPaisa: paisaColumn().notNull(),
+    substituteVariantId: uuid().references(() => variants.id, restrict),
+    status: orderItemStatus().notNull().default("pending"),
+    note: text(),
+  },
+  (t) => [
+    unique("order_items_line_uq").on(t.orderId, t.lineNo),
+    index("order_items_variant_id_idx").on(t.variantId),
+    index("order_items_substitute_variant_id_idx").on(t.substituteVariantId),
+    check(
+      "order_items_ck",
+      sql`${t.qtyMilli} > 0 and ${t.pickedMilli} >= 0 and ${t.unitPricePaisa} >= 0 and ${t.lineTotalPaisa} >= 0`,
+    ),
+    check(
+      "order_items_substitute_ck",
+      sql`(${t.status} = 'substituted') = (${t.substituteVariantId} is not null)`,
+    ),
+  ],
+);
+
+/** ONL-05: every status move of an order, with who and why. Append-only. */
+export const orderEvents = pgTable(
+  "order_events",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    status: orderStatus().notNull(),
+    note: text(),
+    actorId: uuid().references(() => users.id, restrict),
+    at: timestamptz().notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_events_order_idx").on(t.orderId, t.at),
+    index("order_events_actor_id_idx").on(t.actorId),
+  ],
+);
+
+/** ONL-13: storefront and customer-display banners, scheduled. */
+export const banners = pgTable(
+  "banners",
+  {
+    id: id(),
+    title: text().notNull(),
+    imageFileId: uuid()
+      .notNull()
+      .references(() => files.id, restrict),
+    link: text(),
+    placement: bannerPlacement().notNull(),
+    sortOrder: integer().notNull().default(0),
+    startsAt: timestamptz(),
+    endsAt: timestamptz(),
+    isActive: boolean().notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("banners_placement_idx").on(t.placement, t.sortOrder),
+    index("banners_image_file_id_idx").on(t.imageFileId),
+    index("banners_created_by_idx").on(t.createdBy),
+    index("banners_updated_by_idx").on(t.updatedBy),
+    check("banners_window_ck", sql`${t.endsAt} > ${t.startsAt}`),
+  ],
+);

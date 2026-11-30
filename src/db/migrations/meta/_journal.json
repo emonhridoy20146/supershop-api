@@ -316,6 +316,13 @@
       "when": 1796031543163,
       "tag": "0044_vat_adjustments",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796033159711,
+      "tag": "0045_online_orders_sms",
+      "breakpoints": true
     }
   ]
 }
