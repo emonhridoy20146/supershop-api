@@ -1,7 +1,7 @@
 import { DEFAULT_CHART_OF_ACCOUNTS, type SystemAccountKey } from "@supershop/shared";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { accounts, business, journalEntries, journalLines } from "../../db/schema";
+import { accounts, branches, business, journalEntries, journalLines } from "../../db/schema";
 import { newId } from "../../lib/ids";
 
 /** Creates the default system accounts that are missing (by system key and code). */
@@ -84,4 +84,14 @@ export async function insertEntry(
 ): Promise<void> {
   await tx.insert(journalEntries).values(entry);
   await tx.insert(journalLines).values([...lines]);
+}
+
+/** The oldest branch by code (numbers company-level entries). */
+export async function firstBranchId(database: DbOrTx): Promise<string | null> {
+  const [row] = await database
+    .select({ id: branches.id })
+    .from(branches)
+    .orderBy(asc(branches.createdAt), asc(branches.code))
+    .limit(1);
+  return row?.id ?? null;
 }

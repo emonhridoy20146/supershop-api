@@ -26,6 +26,8 @@ import * as collectionsRepository from "./collections.repository";
 import * as ledgerRepository from "./credit-ledger.repository";
 import * as ledgerService from "./credit-ledger.service";
 import { assertMethodsEnabled } from "../org/settings.service";
+import { PAYMENT_ACCOUNT } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 
 type ListQuery = z.output<typeof customerPaymentListQuerySchema>;
 
@@ -150,6 +152,18 @@ export async function receive(
       reference: body.reference,
       notes: body.notes,
       createdBy: context.actor.id,
+    });
+    // ACC-02: money received against the receivable (docs/07 §12).
+    await posting.post(tx, context, {
+      sourceType: "customer_payment",
+      sourceId: body.id,
+      businessDate,
+      branchId,
+      memo: `Customer payment ${number}`,
+      lines: [
+        { account: PAYMENT_ACCOUNT[body.method], debitPaisa: body.amountPaisa },
+        { account: "accounts_receivable", creditPaisa: body.amountPaisa },
+      ],
     });
     await collectionsRepository.insertAllocations(
       tx,

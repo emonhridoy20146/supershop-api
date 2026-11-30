@@ -23,6 +23,7 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
@@ -312,6 +313,18 @@ export async function open(
         reason: body.note,
         createdBy: context.actor.id,
       });
+      // ACC-02: the float comes from the branch safe into the till.
+      await posting.post(tx, context, {
+        sourceType: "shift_float",
+        sourceId: body.id,
+        businessDate,
+        branchId,
+        memo: `Opening float ${number}`,
+        lines: [
+          { account: "cash_tills", debitPaisa: body.openingFloatPaisa },
+          { account: "cash_safe", creditPaisa: body.openingFloatPaisa },
+        ],
+      });
     }
     await audit.record(tx, context, {
       action: "shift.opened",
@@ -385,6 +398,25 @@ export async function moveCash(
       refId: id,
       reason: body.reason,
       createdBy: context.actor.id,
+    });
+    // ACC-02: cash in comes from the safe; cash out and drops go to it.
+    const moved = signed > 0 ? signed : -signed;
+    await posting.post(tx, context, {
+      sourceType: "cash_movement",
+      sourceId: body.id,
+      businessDate: businessDateOf(new Date()),
+      branchId: shift.branchId,
+      memo: `Cash ${body.type.replace("_", " ")}`,
+      lines:
+        signed > 0
+          ? [
+              { account: "cash_tills", debitPaisa: moved },
+              { account: "cash_safe", creditPaisa: moved },
+            ]
+          : [
+              { account: "cash_safe", debitPaisa: moved },
+              { account: "cash_tills", creditPaisa: moved },
+            ],
     });
     await audit.record(tx, context, {
       action: "shift.cash_moved",
@@ -521,6 +553,26 @@ export async function close(
       zReport: report,
       updatedAt: now,
     });
+    // ACC-02: cash over is other income, cash short is a loss (docs/07 §10.3).
+    if (variance !== 0) {
+      await posting.post(tx, context, {
+        sourceType: "shift_close",
+        sourceId: id,
+        businessDate: businessDateOf(now),
+        branchId: shift.branchId,
+        memo: variance > 0 ? "Cash over at close" : "Cash short at close",
+        lines:
+          variance > 0
+            ? [
+                { account: "cash_tills", debitPaisa: variance },
+                { account: "other_income", creditPaisa: variance },
+              ]
+            : [
+                { account: "shrinkage", debitPaisa: -variance },
+                { account: "cash_tills", creditPaisa: -variance },
+              ],
+      });
+    }
     await audit.record(tx, context, {
       action: "shift.closed",
       entityType: "shift",

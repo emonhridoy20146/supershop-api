@@ -26,6 +26,7 @@ import { AppError, conflictError, duplicateError, notFound, ruleError } from "..
 import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as ledgerRepository from "./supplier-ledger.repository";
 import * as supplierLedger from "./supplier-ledger.service";
@@ -243,6 +244,25 @@ async function postOpeningBalance(
     refId: supplierId,
     note: "Opening balance",
     ...amount,
+  });
+  // ACC-02: what the shop owed (or was owed) before the system, against the owner's capital.
+  const value = "creditPaisa" in amount ? amount.creditPaisa : amount.debitPaisa;
+  await posting.post(tx, context, {
+    sourceType: "supplier_opening",
+    sourceId: supplierId,
+    businessDate,
+    branchId: null,
+    memo: "Supplier opening balance",
+    lines:
+      "creditPaisa" in amount
+        ? [
+            { account: "capital", debitPaisa: value },
+            { account: "accounts_payable", creditPaisa: value },
+          ]
+        : [
+            { account: "accounts_payable", debitPaisa: value },
+            { account: "capital", creditPaisa: value },
+          ],
   });
 }
 

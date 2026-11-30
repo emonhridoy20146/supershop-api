@@ -26,8 +26,8 @@ export interface Posting {
   readonly sourceType: string;
   readonly sourceId: string | null;
   readonly businessDate: string;
-  /** The branch whose journal number series numbers the entry. */
-  readonly branchId: string;
+  /** The branch of the document; null for company-level documents (a supplier's opening balance). */
+  readonly branchId: string | null;
   readonly memo?: string | null;
   readonly lines: readonly PostingLine[];
 }
@@ -112,8 +112,11 @@ export async function post(tx: Tx, context: RequestContext, posting: Posting): P
   }
   const accountIds = await resolveAccounts(tx, lines);
   const id = newId();
+  // Company-level entries are numbered in the first branch's journal series.
+  const numberingBranch = posting.branchId ?? (await postingRepository.firstBranchId(tx));
+  if (!numberingBranch) throw new AppError("INTERNAL", "no branch to number the journal entry");
   const number = await issueNumber(tx, {
-    branchId: posting.branchId,
+    branchId: numberingBranch,
     docType: "journal",
     businessDate: posting.businessDate,
   });
@@ -168,8 +171,10 @@ export async function reverse(
   await assertPeriodOpen(tx, input.businessDate);
   const lines = await postingRepository.linesOf(tx, original.id);
   const id = newId();
+  const numberingBranch = original.branchId ?? (await postingRepository.firstBranchId(tx));
+  if (!numberingBranch) throw new AppError("INTERNAL", "no branch to number the journal entry");
   const number = await issueNumber(tx, {
-    branchId: original.branchId ?? "",
+    branchId: numberingBranch,
     docType: "journal",
     businessDate: input.businessDate,
   });
@@ -201,4 +206,12 @@ export async function reverse(
       })),
   );
   return id;
+}
+
+/** Σ debits of a document's original entry (0 when it has none). */
+export async function postedAmount(tx: Tx, sourceType: string, sourceId: string): Promise<number> {
+  const original = await postingRepository.findOriginal(tx, sourceType, sourceId);
+  if (!original) return 0;
+  const lines = await postingRepository.linesOf(tx, original.id);
+  return addPaisa(...lines.map((line) => paisa(line.debitPaisa)));
 }

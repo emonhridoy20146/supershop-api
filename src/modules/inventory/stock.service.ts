@@ -5,6 +5,7 @@ import {
   lineAmount,
   MILLI,
   milliQty,
+  addPaisa,
   paisa,
   type BatchDto,
   type ImportRowError,
@@ -22,6 +23,8 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
+import { stockValueLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { variantsForStock } from "../catalog/catalog-import.service";
 import { findLocation, listLocations } from "./locations.repository";
@@ -276,7 +279,7 @@ export async function writeOpeningStock(
     input.lines.map((line) => line.variantId),
   );
   const locationIds = new Map<string | null, string>();
-  let totalValue = 0;
+  let totalValue = paisa(0);
   for (const line of input.lines) {
     let locationId = locationIds.get(line.locationId);
     if (!locationId) {
@@ -303,7 +306,24 @@ export async function writeOpeningStock(
       setLastCost: true,
       ref,
     });
-    totalValue += received.valuePaisa;
+    totalValue = addPaisa(totalValue, paisa(received.valuePaisa));
+  }
+  // ACC-02: goods the shop already had come into the books as the owner's capital.
+  const lines = stockValueLines({
+    valueOutPaisa: 0,
+    valueInPaisa: totalValue,
+    counterAccount: "capital",
+    memo: "Opening stock",
+  });
+  if (lines.length > 0) {
+    await posting.post(tx, context, {
+      sourceType: "opening_stock",
+      sourceId: input.id,
+      businessDate,
+      branchId,
+      memo: "Opening stock",
+      lines,
+    });
   }
   await audit.record(tx, context, {
     action: "stock.opening_posted",

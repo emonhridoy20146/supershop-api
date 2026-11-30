@@ -22,6 +22,8 @@ import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { stockValueLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { issueNumber } from "../org/number-series.service";
 import { averageCosts } from "./adjustments.repository";
@@ -562,6 +564,27 @@ export async function post(
         });
         moved.push(paisa(-result.valuePaisa));
       }
+    }
+    // ACC-02: the count's net difference against shrinkage (found stock reduces it).
+    const valueInPaisa = addPaisa(...moved.filter((value) => value > 0));
+    const valueOutPaisa = addPaisa(
+      ...moved.filter((value) => value < 0).map((value) => paisa(-value)),
+    );
+    const countLines = stockValueLines({
+      valueOutPaisa,
+      valueInPaisa,
+      counterAccount: "shrinkage",
+      memo: "Stock count difference",
+    });
+    if (countLines.length > 0) {
+      await posting.post(tx, context, {
+        sourceType: "stock_count",
+        sourceId: id,
+        businessDate,
+        branchId: count.branchId,
+        memo: `Stock count ${count.number ?? ""}`.trim(),
+        lines: countLines,
+      });
     }
     const now = new Date();
     await countsRepository.updateCount(tx, id, {

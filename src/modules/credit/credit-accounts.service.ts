@@ -23,6 +23,7 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { resolveBranchId } from "../inventory/scope";
 import { findBranches } from "../org/branches.repository";
@@ -514,6 +515,18 @@ export async function addOpeningBalance(
       note: body.reason,
       createdBy: context.actor.id,
     });
+    // ACC-02: an old debt from the paper khata comes in as the owner's capital.
+    await posting.post(tx, context, {
+      sourceType: "credit_opening",
+      sourceId: body.id,
+      businessDate,
+      branchId,
+      memo: `Opening balance ${body.reference}`,
+      lines: [
+        { account: "accounts_receivable", debitPaisa: body.amountPaisa },
+        { account: "capital", creditPaisa: body.amountPaisa },
+      ],
+    });
     await audit.record(tx, context, {
       action: "credit.opening_balance",
       entityType: "credit_account",
@@ -604,6 +617,24 @@ export async function adjust(
         createdBy: context.actor.id,
       });
     }
+    // ACC-02: a raised balance is other income; a lowered one is written off as a bad debt.
+    await posting.post(tx, context, {
+      sourceType: "credit_adjustment",
+      sourceId: body.id,
+      businessDate,
+      branchId,
+      memo: `Credit adjustment ${body.reference}`,
+      lines:
+        body.direction === "debit"
+          ? [
+              { account: "accounts_receivable", debitPaisa: body.amountPaisa },
+              { account: "other_income", creditPaisa: body.amountPaisa },
+            ]
+          : [
+              { account: "bad_debt", debitPaisa: body.amountPaisa },
+              { account: "accounts_receivable", creditPaisa: body.amountPaisa },
+            ],
+    });
     await audit.record(tx, context, {
       action: "credit.adjusted",
       entityType: "credit_account",

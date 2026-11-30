@@ -19,6 +19,8 @@ import { db, type Tx } from "../../db/client";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { stockValueLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import {
   attachToOwner,
@@ -448,6 +450,23 @@ export async function approve(
       docType: "destruction",
       businessDate,
     });
+    // ACC-02: destroyed goods are written off to shrinkage and damage.
+    const lines = stockValueLines({
+      valueOutPaisa: total,
+      valueInPaisa: 0,
+      counterAccount: "shrinkage",
+      memo: `Destruction ${number}`,
+    });
+    if (lines.length > 0) {
+      await posting.post(tx, context, {
+        sourceType: "destruction",
+        sourceId: id,
+        businessDate,
+        branchId: current.branchId,
+        memo: `Destruction ${number}`,
+        lines,
+      });
+    }
     const now = new Date();
     const values = {
       status: "posted" as const,

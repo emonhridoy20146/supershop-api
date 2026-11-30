@@ -22,6 +22,8 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { purchaseReturnLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { findLocation } from "../inventory/locations.repository";
 import { resolveLocation, toLocationRef } from "../inventory/locations.service";
@@ -519,6 +521,15 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
       branchId: current.branchId,
       docType: "purchase_return",
       businessDate: current.businessDate,
+    });
+    // ACC-02 (docs/07 §12, D-098).
+    await posting.post(tx, context, {
+      sourceType: "purchase_return",
+      sourceId: id,
+      businessDate: current.businessDate,
+      branchId: current.branchId,
+      memo: `Purchase return ${number}`,
+      lines: purchaseReturnLines({ totalPaisa, stockValuePaisa }),
     });
     const posted = await returnsRepository.updateReturn(tx, id, {
       status: "posted",

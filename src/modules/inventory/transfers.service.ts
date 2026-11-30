@@ -7,6 +7,7 @@
  */
 import {
   addPaisa,
+  subtractPaisa,
   BUSINESS_RULES,
   lineAmount,
   milliQty,
@@ -19,6 +20,7 @@ import { db, type Tx } from "../../db/client";
 import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { issueNumber } from "../org/number-series.service";
 import { adjustmentSummaries } from "./adjustments.repository";
@@ -387,6 +389,20 @@ export async function dispatch(
       );
       valuePaisa = addPaisa(valuePaisa, issued.valuePaisa as Paisa);
     }
+    // ACC-02: the goods leave the sender's inventory and are in transit (no branch) at cost.
+    if (valuePaisa > 0) {
+      await posting.post(tx, context, {
+        sourceType: "transfer_dispatch",
+        sourceId: id,
+        businessDate,
+        branchId: transfer.fromBranchId,
+        memo: `Transfer ${transfer.number} dispatched`,
+        lines: [
+          { account: "inventory", debitPaisa: valuePaisa, branchId: null, memo: "In transit" },
+          { account: "inventory", creditPaisa: valuePaisa },
+        ],
+      });
+    }
     await transfersRepository.updateTransfer(tx, id, {
       status: "dispatched",
       fromLocationId: location.id,
@@ -466,6 +482,7 @@ export async function receive(
     );
     const shortages: TransitLossLine[] = [];
     let shortMilli = 0;
+    let receivedValuePaisa = paisa(0);
     for (const item of items) {
       const dispatched = item.dispatchedMilli ?? 0;
       const received = lines.get(item.id)?.receivedMilli ?? 0;
@@ -478,7 +495,7 @@ export async function receive(
           variantId: item.variantId,
           type: "transfer_in",
           qtyMilli: part.qtyMilli,
-          valuePaisa: lineAmount(paisa(item.unitCostPaisa ?? 0), milliQty(part.qtyMilli)),
+          valuePaisa: partValue(item.unitCostPaisa, part.qtyMilli),
           newBatch: senderBatch
             ? {
                 batchNo: senderBatch.batchNo,
@@ -489,6 +506,7 @@ export async function receive(
             : null,
           ref: { refType: REF_TYPE, refId: id, businessDate, note: body.note },
         });
+        receivedValuePaisa = addPaisa(receivedValuePaisa, paisa(result.valuePaisa));
         if (result.batchId) {
           await transfersRepository.setReceivedBatch(tx, part.id, result.batchId);
         }
@@ -525,6 +543,26 @@ export async function receive(
             lines: shortages,
           })
         : null;
+    // ACC-02: the goods in transit join the receiver's inventory; a paisa of rounding between the
+    // dispatched and received values goes to COGS. Shortages are written off by their adjustment.
+    const inTransit = await posting.postedAmount(tx, "transfer_dispatch", id);
+    if (inTransit > 0 || receivedValuePaisa > 0) {
+      const rounding = subtractPaisa(receivedValuePaisa, paisa(inTransit));
+      await posting.post(tx, context, {
+        sourceType: "transfer_receipt",
+        sourceId: id,
+        businessDate,
+        branchId: transfer.toBranchId,
+        memo: `Transfer ${transfer.number} received`,
+        lines: [
+          { account: "inventory", debitPaisa: receivedValuePaisa },
+          { account: "inventory", creditPaisa: inTransit, branchId: null, memo: "In transit" },
+          rounding > 0
+            ? { account: "cogs", creditPaisa: rounding, memo: "Transfer rounding" }
+            : { account: "cogs", debitPaisa: -rounding, memo: "Transfer rounding" },
+        ],
+      });
+    }
     await transfersRepository.updateTransfer(tx, id, {
       status: "received",
       toLocationId: location.id,
@@ -583,4 +621,8 @@ export async function cancel(
     });
   });
   return reload(context, id);
+}
+
+function partValue(unitCostPaisa: number | null, qtyMilli: number): Paisa {
+  return lineAmount(paisa(unitCostPaisa ?? 0), milliQty(qtyMilli));
 }

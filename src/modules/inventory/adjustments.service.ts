@@ -14,6 +14,7 @@ import {
   type AdjustmentDto,
   type AdjustmentLineInput,
   type AdjustmentReason,
+  type SystemAccountKey,
   type AdjustmentStatus,
   type Paisa,
 } from "@supershop/shared";
@@ -21,6 +22,8 @@ import { db, type Tx } from "../../db/client";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { stockValueLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import {
   attachToOwner,
@@ -466,6 +469,8 @@ async function postStock(
     adjustment.branchId,
     items.map((item) => item.variantId),
   );
+  let valueOutPaisa = paisa(0);
+  let valueInPaisa = paisa(0);
   for (const item of items) {
     const base = {
       branchId: adjustment.branchId,
@@ -488,8 +493,39 @@ async function postStock(
             valuePaisa: "at_average",
           });
     await adjustmentsRepository.setItemCost(tx, item.id, moved.unitCostPaisa);
+    if (item.qtyMilli < 0) valueOutPaisa = addPaisa(valueOutPaisa, paisa(moved.valuePaisa));
+    else valueInPaisa = addPaisa(valueInPaisa, paisa(moved.valuePaisa));
+  }
+  // ACC-02: the adjustment's value against shrinkage, drawings (own use) or general expenses.
+  const lines = stockValueLines({
+    valueOutPaisa,
+    valueInPaisa,
+    counterAccount: ADJUSTMENT_ACCOUNTS[adjustment.reason],
+    memo: `Adjustment (${adjustment.reason})`,
+  });
+  if (lines.length > 0) {
+    await posting.post(tx, context, {
+      sourceType: "adjustment",
+      sourceId: adjustment.id,
+      businessDate,
+      branchId: adjustment.branchId,
+      memo: `Adjustment ${adjustment.number ?? ""}`.trim(),
+      lines,
+    });
   }
 }
+
+/** Where the value of each kind of adjustment goes (docs/07 §12, D-098). */
+const ADJUSTMENT_ACCOUNTS: Readonly<Record<AdjustmentReason, SystemAccountKey>> = {
+  damage: "shrinkage",
+  theft: "shrinkage",
+  expiry: "shrinkage",
+  transit_loss: "shrinkage",
+  other: "shrinkage",
+  found: "shrinkage",
+  own_use: "drawings",
+  sample: "general_expenses",
+};
 
 /**
  * Submits a draft: it gets its number and its value at the average cost. It posts at once unless

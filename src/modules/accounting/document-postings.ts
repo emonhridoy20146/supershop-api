@@ -78,3 +78,99 @@ export function saleLines(sale: {
   }
   return lines;
 }
+
+/**
+ * A sale return: sales returns and output VAT are debited with the value of what came back; the
+ * refund is credited where it went (cash in the till, store credit, the customer's balance,
+ * points given back), with the cash rounding on its own account; the goods go back into
+ * inventory at the cost they left with.
+ */
+export function returnLines(ret: {
+  readonly amountPaisa: number;
+  readonly vatPaisa: number;
+  readonly cashPaisa: number;
+  readonly cashRoundingPaisa: number;
+  readonly storeCreditPaisa: number;
+  readonly creditReductionPaisa: number;
+  readonly pointsRestoredValuePaisa: number;
+  readonly stockValuePaisa: number;
+}): PostingLine[] {
+  const lines: PostingLine[] = [
+    {
+      account: "sales_returns",
+      debitPaisa: subtractPaisa(paisa(ret.amountPaisa), paisa(ret.vatPaisa)),
+    },
+    { account: "output_vat", debitPaisa: ret.vatPaisa },
+    { account: "cash_tills", creditPaisa: ret.cashPaisa },
+    { account: "store_credit", creditPaisa: ret.storeCreditPaisa },
+    { account: "accounts_receivable", creditPaisa: ret.creditReductionPaisa },
+    { account: "loyalty_expense", creditPaisa: ret.pointsRestoredValuePaisa },
+  ];
+  if (ret.cashRoundingPaisa < 0)
+    lines.push({ account: "cash_rounding", creditPaisa: -ret.cashRoundingPaisa });
+  if (ret.cashRoundingPaisa > 0)
+    lines.push({ account: "cash_rounding", debitPaisa: ret.cashRoundingPaisa });
+  if (ret.stockValuePaisa > 0) {
+    lines.push({ account: "inventory", debitPaisa: ret.stockValuePaisa, memo: "Goods returned" });
+    lines.push({ account: "cogs", creditPaisa: ret.stockValuePaisa, memo: "Goods returned" });
+  }
+  return lines;
+}
+
+/** A goods receipt: inventory at its landed cost, input VAT for the rest, the bill owed. */
+export function goodsReceiptLines(receipt: {
+  readonly totalPaisa: number;
+  readonly stockValuePaisa: number;
+}): PostingLine[] {
+  return [
+    { account: "inventory", debitPaisa: receipt.stockValuePaisa },
+    {
+      account: "input_vat",
+      debitPaisa: subtractPaisa(paisa(receipt.totalPaisa), paisa(receipt.stockValuePaisa)),
+    },
+    { account: "accounts_payable", creditPaisa: receipt.totalPaisa },
+  ];
+}
+
+/**
+ * A purchase return: the supplier owes back the bill price; the goods leave inventory at the cost
+ * they were carried at; the difference is a purchase price variance in COGS (D-098).
+ */
+export function purchaseReturnLines(ret: {
+  readonly totalPaisa: number;
+  readonly stockValuePaisa: number;
+}): PostingLine[] {
+  const variance = subtractPaisa(paisa(ret.totalPaisa), paisa(ret.stockValuePaisa));
+  return [
+    { account: "accounts_payable", debitPaisa: ret.totalPaisa },
+    { account: "inventory", creditPaisa: ret.stockValuePaisa },
+    variance >= 0
+      ? { account: "cogs", creditPaisa: variance, memo: "Purchase price variance" }
+      : { account: "cogs", debitPaisa: -variance, memo: "Purchase price variance" },
+  ];
+}
+
+/**
+ * Stock that leaves or enters the books without a sale or a bill (adjustments, destructions, stock
+ * counts, opening stock): the net value moves between inventory and `counterAccount` — shrinkage
+ * for losses and finds, drawings for the owner's own use, capital for opening stock.
+ */
+export function stockValueLines(input: {
+  readonly valueOutPaisa: number;
+  readonly valueInPaisa: number;
+  readonly counterAccount: SystemAccountKey;
+  readonly memo?: string;
+}): PostingLine[] {
+  const net = subtractPaisa(paisa(input.valueInPaisa), paisa(input.valueOutPaisa));
+  if (net === 0) return [];
+  const memo = input.memo ?? null;
+  return net > 0
+    ? [
+        { account: "inventory", debitPaisa: net, memo },
+        { account: input.counterAccount, creditPaisa: net, memo },
+      ]
+    : [
+        { account: input.counterAccount, debitPaisa: -net, memo },
+        { account: "inventory", creditPaisa: -net, memo },
+      ];
+}

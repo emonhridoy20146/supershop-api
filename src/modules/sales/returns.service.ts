@@ -33,6 +33,8 @@ import { db, type Tx } from "../../db/client";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { returnLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as creditLedgerRepository from "../credit/credit-ledger.repository";
@@ -383,6 +385,7 @@ export async function createReturn(
       throw new AppError("INTERNAL", `branch ${branchId} lacks its locations`);
     const ref = { refType: "sale_return", refId: body.id, businessDate: today };
     const itemRows = [];
+    let stockValuePaisa = paisa(0);
     for (const [index, { line, item, refund, stock }] of lines.entries()) {
       const locationId = line.restock ? floor.id : damaged.id;
       for (const [variantId, part] of stock.parts) {
@@ -390,13 +393,15 @@ export async function createReturn(
           ? Math.round((part.qtyMilli * line.qtyMilli) / item.qtyMilli)
           : line.qtyMilli;
         if (qtyMilli <= 0) continue;
+        const valuePaisa = lineAmount(paisa(part.unitCostPaisa), milliQty(qtyMilli));
+        stockValuePaisa = addPaisa(stockValuePaisa, valuePaisa);
         await stockLedger.receive(tx, context, {
           branchId,
           locationId,
           variantId,
           type: "sale_return",
           qtyMilli,
-          valuePaisa: lineAmount(paisa(part.unitCostPaisa), milliQty(qtyMilli)),
+          valuePaisa,
           batchId: branchId === sale.branchId ? part.batchId : null,
           ref,
         });
@@ -443,6 +448,24 @@ export async function createReturn(
       createdBy: context.actor.id,
     });
     await returnsRepository.insertReturnItems(tx, itemRows);
+    // ACC-02: the return's journal entry (docs/07 §12).
+    await posting.post(tx, context, {
+      sourceType: "sale_return",
+      sourceId: body.id,
+      businessDate: today,
+      branchId,
+      memo: `Return ${number}`,
+      lines: returnLines({
+        amountPaisa: amount,
+        vatPaisa: vat,
+        cashPaisa: plan.cashPaisa,
+        cashRoundingPaisa: plan.cashRoundingPaisa,
+        storeCreditPaisa: plan.storeCreditPaisa,
+        creditReductionPaisa: plan.creditReductionPaisa,
+        pointsRestoredValuePaisa: plan.pointsRestoredValuePaisa,
+        stockValuePaisa,
+      }),
+    });
     await returnsRepository.insertReturnRefunds(
       tx,
       plan.refunds.map((refund) => ({
@@ -609,6 +632,13 @@ export async function voidSale(
       });
     }
     await returnsRepository.uncountPromotions(tx, saleId);
+    // ACC-02: a void reverses the sale's whole journal entry on its own business date.
+    await posting.reverse(tx, context, {
+      sourceType: "sale",
+      sourceId: saleId,
+      businessDate: sale.businessDate,
+      memo: `Void of ${sale.invoiceNo}`,
+    });
     await returnsRepository.voidSale(tx, saleId, anchor.soldAt, {
       voidedAt: now,
       voidedBy: context.actor.id,

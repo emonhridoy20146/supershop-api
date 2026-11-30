@@ -32,6 +32,8 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
+import { goodsReceiptLines } from "../accounting/document-postings";
+import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { fileUrl } from "../files/files.service";
 import * as filesService from "../files/files.service";
@@ -953,6 +955,15 @@ export async function post(
       branchId: current.branchId,
       docType: "goods_receipt",
       businessDate: current.businessDate,
+    });
+    // ACC-02: inventory and input VAT against the supplier's bill (docs/07 §12).
+    await posting.post(tx, context, {
+      sourceType: "goods_receipt",
+      sourceId: id,
+      businessDate: current.businessDate,
+      branchId: current.branchId,
+      memo: `Goods receipt ${number}`,
+      lines: goodsReceiptLines({ totalPaisa: totals.totalPaisa, stockValuePaisa }),
     });
     const posted = await receiptsRepository.updateReceipt(tx, id, {
       ...totals,
