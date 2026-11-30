@@ -12,6 +12,8 @@ import { authedCtx } from "../../lib/request-context";
 import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import { sendPdf } from "../../lib/pdf";
+import { challan, challanFileName, renderChallanPdf } from "./transfer-challan";
 import * as transfersService from "./transfers.service";
 
 /**
@@ -57,6 +59,31 @@ transfersRouter.get(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await transfersService.get(authedCtx(req), params.id) });
+  },
+);
+
+// VAT-10: the Mushak-6.5 challan, for whoever sends, receives or keeps the VAT books.
+const CHALLAN_PERMISSIONS = ["transfer.dispatch", "transfer.receive", "vat.view"] as const;
+transfersRouter.get(
+  "/:id/challan",
+  requireAuth(),
+  requireAnyPermission(...CHALLAN_PERMISSIONS),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await challan(authedCtx(req), params.id) });
+  },
+);
+
+transfersRouter.get(
+  "/:id/challan.pdf",
+  requireAuth(),
+  requireAnyPermission(...CHALLAN_PERMISSIONS),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const document = await challan(authedCtx(req), params.id);
+    sendPdf(res, await renderChallanPdf(document), challanFileName(document));
   },
 );
 

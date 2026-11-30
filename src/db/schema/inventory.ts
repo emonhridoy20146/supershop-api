@@ -466,6 +466,10 @@ export const transfers = pgTable(
     dispatchDate: date({ mode: "string" }),
     receiveDate: date({ mode: "string" }),
     receiveNote: text(),
+    /** VAT-10: Mushak-6.5 challan, numbered at dispatch. */
+    challanNo: text().unique("transfers_challan_no_uq"),
+    vehicleNo: text(),
+    carrierName: text(),
     shortageAdjustmentId: uuid().references((): AnyPgColumn => adjustments.id, restrict),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

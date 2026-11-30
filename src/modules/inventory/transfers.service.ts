@@ -156,6 +156,9 @@ async function toDtos(context: AuthedContext, rows: readonly TransferRow[]) {
       cancelledBy: user(row.cancelledBy),
       cancelledAt: row.cancelledAt?.toISOString() ?? null,
       cancelReason: row.cancelReason,
+      challanNo: row.challanNo,
+      vehicleNo: row.vehicleNo,
+      carrierName: row.carrierName,
       updatedAt: row.updatedAt.toISOString(),
     };
   });
@@ -320,6 +323,8 @@ export async function dispatch(
   id: string,
   body: {
     fromLocationId: string | null;
+    vehicleNo?: string | null | undefined;
+    carrierName?: string | null | undefined;
     lines: readonly { itemId: string; qtyMilli: number; batchId: string | null }[];
   },
 ): Promise<TransferDto> {
@@ -403,8 +408,17 @@ export async function dispatch(
         ],
       });
     }
+    // VAT-10: the Mushak-6.5 challan that travels with the goods, numbered by the sender.
+    const challanNo = await issueNumber(tx, {
+      branchId: transfer.fromBranchId,
+      docType: "vat_transfer_challan",
+      businessDate,
+    });
     await transfersRepository.updateTransfer(tx, id, {
       status: "dispatched",
+      challanNo,
+      vehicleNo: body.vehicleNo ?? null,
+      carrierName: body.carrierName ?? null,
       fromLocationId: location.id,
       dispatchDate: businessDate,
       dispatchedBy: context.actor.id,
@@ -419,6 +433,7 @@ export async function dispatch(
       after: {
         status: "dispatched",
         number: transfer.number,
+        challanNo,
         location: location.code,
         valuePaisa,
         lines: body.lines.filter((line) => line.qtyMilli > 0).length,

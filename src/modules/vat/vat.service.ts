@@ -38,6 +38,7 @@ import { CONTENT_TYPES, writeCsv, writeXlsx } from "../imports/tabular";
 import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
 import { listBranchScope } from "../purchasing/common";
+import { statutoryValue } from "../statutory/statutory.service";
 import * as vatRepository from "./vat.repository";
 import type { VatNoteView } from "./vat.repository";
 
@@ -340,6 +341,7 @@ function noteDto(view: VatNoteView): VatNoteDto {
     businessDate: note.businessDate,
     partyName: note.partyName,
     partyBin: note.partyBin,
+    partyAddress: note.partyAddress,
     originalDocumentNo: note.originalDocumentNo,
     originalDocumentDate: note.originalDocumentDate,
     reason: note.reason,
@@ -408,6 +410,7 @@ interface NoteContent {
   readonly branchId: string;
   readonly partyName: string | null;
   readonly partyBin: string | null;
+  readonly partyAddress: string | null;
   readonly originalDocumentNo: string | null;
   readonly originalDocumentDate: string | null;
   readonly reason: string;
@@ -430,6 +433,7 @@ async function contentOf(sourceType: VatNoteSource, sourceId: string): Promise<N
       branchId: first.branch_id,
       partyName: first.buyer_name ?? first.customer_name,
       partyBin: first.buyer_bin,
+      partyAddress: first.buyer_address ?? first.customer_address,
       originalDocumentNo: first.invoice_no,
       originalDocumentDate: first.sale_date,
       reason: first.reason,
@@ -446,6 +450,7 @@ async function contentOf(sourceType: VatNoteSource, sourceId: string): Promise<N
     branchId: row.branch_id,
     partyName: row.supplier_name,
     partyBin: row.supplier_bin,
+    partyAddress: row.supplier_address,
     originalDocumentNo: row.supplier_invoice_no,
     originalDocumentDate: row.receipt_date,
     reason: row.reason,
@@ -474,6 +479,9 @@ export async function createNote(
     readonly sourceType: VatNoteSource;
     readonly sourceId: string;
     readonly reason?: string | undefined;
+    readonly partyName?: string | undefined;
+    readonly partyAddress?: string | undefined;
+    readonly partyBin?: string | undefined;
   },
 ): Promise<{ note: VatNoteDto; created: boolean }> {
   const existing =
@@ -506,6 +514,25 @@ export async function createNote(
   const taxablePaisa = addPaisa(...content.lines.map((line) => paisa(line.taxablePaisa)));
   const kind = VAT_NOTE_KIND_OF[body.sourceType];
   const businessDate = businessDateOf(new Date());
+  // VAT-14: what the caller gives takes the place of what the return carries.
+  const party = {
+    partyName: body.partyName ?? content.partyName,
+    partyAddress: body.partyAddress ?? content.partyAddress,
+    partyBin: body.partyBin ?? content.partyBin,
+  };
+  const threshold = await statutoryValue("vat.noteRecipientThresholdPaisa", businessDate);
+  if (vatPaisa > threshold) {
+    const missing = (["partyName", "partyAddress", "partyBin"] as const).filter(
+      (field) => !party[field],
+    );
+    if (missing.length > 0) {
+      throw ruleError(
+        BUSINESS_RULES.VAT_NOTE_RECIPIENT_REQUIRED,
+        `A note with VAT above ${formatTakaPlain(paisa(threshold))} needs the recipient's name, address and BIN`,
+        { missing, thresholdPaisa: threshold },
+      );
+    }
+  }
   try {
     await db.transaction(async (tx) => {
       const number = await issueNumber(tx, {
@@ -521,8 +548,7 @@ export async function createNote(
         sourceId: body.sourceId,
         branchId: content.branchId,
         businessDate,
-        partyName: content.partyName,
-        partyBin: content.partyBin,
+        ...party,
         originalDocumentNo: content.originalDocumentNo,
         originalDocumentDate: content.originalDocumentDate,
         reason: body.reason ?? content.reason,

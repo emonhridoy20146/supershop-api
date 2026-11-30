@@ -36,6 +36,8 @@ export const vatNotes = pgTable(
     businessDate: date({ mode: "string" }).notNull(),
     partyName: text(),
     partyBin: text(),
+    /** VAT-14 */
+    partyAddress: text(),
     originalDocumentNo: text(),
     originalDocumentDate: date({ mode: "string" }),
     reason: text().notNull(),

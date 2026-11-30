@@ -1,7 +1,7 @@
 import type { TransferStatus } from "@supershop/shared";
 import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, transferItemBatches, transferItems, transfers } from "../../db/schema";
+import { branches, business, transferItemBatches, transferItems, transfers } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
 
 export type TransferRow = typeof transfers.$inferSelect;
@@ -164,4 +164,23 @@ export async function listTransfers(
     database.$count(transfers, where),
   ]);
   return { rows, total };
+}
+
+/** VAT-10: the business and the two branches as printed on the Mushak-6.5 challan. */
+export async function challanParties(database: DbOrTx, branchIds: readonly string[]) {
+  const [owner] = await database
+    .select({ name: business.legalName, tradeName: business.name, bin: business.bin })
+    .from(business)
+    .limit(1);
+  const rows = await database
+    .select({
+      id: branches.id,
+      code: branches.code,
+      name: branches.name,
+      address: branches.address,
+      bin: branches.bin,
+    })
+    .from(branches)
+    .where(inArray(branches.id, [...branchIds]));
+  return { business: owner, branches: new Map(rows.map((row) => [row.id, row])) };
 }

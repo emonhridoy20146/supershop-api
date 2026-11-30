@@ -288,3 +288,72 @@ describe("VAT registers, summary and notes (VAT-03, VAT-04, VAT-05)", () => {
     ).toBe(403);
   });
 });
+
+describe("note recipient details (VAT-14)", () => {
+  it("needs the recipient's name, address and BIN on a note above the threshold", async () => {
+    const { owner, supplier } = await scene();
+    await db
+      .update(suppliers)
+      .set({ bin: "000555666", address: null })
+      .where(eq(suppliers.id, supplier.id));
+    const item = await insertTestVariant(db, { pricePaisa: 20_000 });
+    const receiptId = newId();
+    // ৳100,000 + ৳15,000 VAT; all of it goes back: the note's VAT is ৳15,000 (above ৳5,000).
+    await api.createReceipt(owner.headers, {
+      id: receiptId,
+      supplierId: supplier.id,
+      supplierInvoiceNo: `INV-${receiptId.slice(-6)}`,
+      lines: [
+        {
+          variantId: item.variantId,
+          qtyMilli: 100_000,
+          lineTotalPaisa: 11_500_000,
+          vatPaisa: 1_500_000,
+        },
+      ],
+    });
+    expect((await api.postReceipt(owner.headers, receiptId, true)).status).toBe(200);
+    const returnId = newId();
+    const draft = await api.createReturn(owner.headers, {
+      id: returnId,
+      supplierId: supplier.id,
+      goodsReceiptId: receiptId,
+      reason: "damaged",
+      lines: [{ variantId: item.variantId, qtyMilli: 100_000 }],
+    });
+    expect(draft.status, JSON.stringify(draft.body)).toBe(201);
+    expect((await api.postReturn(owner.headers, returnId)).status).toBe(200);
+
+    const id = newId();
+    const missing = await request(app)
+      .post("/api/v1/vat/notes")
+      .set(owner.headers)
+      .send({ id, sourceType: "purchase_return", sourceId: returnId });
+    expect(missing.status).toBe(422);
+    expect(missing.body.error.details).toMatchObject({
+      rule: "VAT_NOTE_RECIPIENT_REQUIRED",
+      missing: ["partyAddress"],
+      thresholdPaisa: 500_000,
+    });
+    const badBin = await request(app)
+      .post("/api/v1/vat/notes")
+      .set(owner.headers)
+      .send({ id, sourceType: "purchase_return", sourceId: returnId, partyBin: "12" });
+    expect(badBin.status).toBe(400);
+
+    const issued = await request(app).post("/api/v1/vat/notes").set(owner.headers).send({
+      id,
+      sourceType: "purchase_return",
+      sourceId: returnId,
+      partyAddress: "12 Station Road, Gaibandha",
+    });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    expect(issued.body.data).toMatchObject({
+      kind: "debit",
+      vatPaisa: 1_500_000,
+      partyName: supplier.name,
+      partyBin: "000555666",
+      partyAddress: "12 Station Road, Gaibandha",
+    });
+  });
+});

@@ -302,6 +302,13 @@
       "when": 1796029998047,
       "tag": "0042_credit_auto_hold_provisions",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796030987312,
+      "tag": "0043_vat_challan_note_recipient",
+      "breakpoints": true
     }
   ]
 }

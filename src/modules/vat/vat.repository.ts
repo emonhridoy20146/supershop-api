@@ -307,13 +307,18 @@ export async function saleReturnForNote(database: DbOrTx, id: string) {
     sale_date: string;
     buyer_name: string | null;
     buyer_bin: string | null;
+    buyer_address: string | null;
     customer_name: string | null;
+    customer_address: string | null;
     vat_rate_bp: number;
     taxable: string;
     vat: string;
   }>(sql`
     select r.id, r.number, r.branch_id, r.business_date::text, r.reason, s.invoice_no,
-      s.business_date::text as sale_date, s.buyer_name, s.buyer_bin, c.name as customer_name,
+      s.business_date::text as sale_date, s.buyer_name, s.buyer_bin, s.buyer_address,
+      c.name as customer_name,
+      (select a.line from customer_addresses a where a.customer_id = c.id
+        order by a.is_default desc, a.created_at limit 1) as customer_address,
       i.vat_rate_bp, sum(ri.amount_paisa - ri.vat_paisa)::text as taxable, sum(ri.vat_paisa)::text as vat
     from sale_returns r
     join sales s on s.id = r.original_sale_id and s.sold_at = r.original_sold_at
@@ -321,7 +326,7 @@ export async function saleReturnForNote(database: DbOrTx, id: string) {
     join sale_return_items ri on ri.sale_return_id = r.id
     join sale_items i on i.id = ri.sale_item_id and i.sold_at = ri.sale_item_sold_at
     where r.id = ${id}
-    group by r.id, s.id, s.sold_at, c.name, i.vat_rate_bp
+    group by r.id, s.id, s.sold_at, c.id, c.name, i.vat_rate_bp
     order by i.vat_rate_bp desc`);
   return result.rows;
 }
@@ -337,6 +342,7 @@ export async function purchaseReturnForNote(database: DbOrTx, id: string) {
     reason: string;
     supplier_name: string;
     supplier_bin: string | null;
+    supplier_address: string | null;
     supplier_invoice_no: string | null;
     receipt_date: string | null;
     total: string;
@@ -344,6 +350,7 @@ export async function purchaseReturnForNote(database: DbOrTx, id: string) {
   }>(sql`
     select p.id, p.number, p.status, p.branch_id, p.business_date::text, p.reason::text,
       sp.name as supplier_name, coalesce(g.mushak_bin, g.supplier_bin, sp.bin) as supplier_bin,
+      sp.address as supplier_address,
       coalesce(g.mushak_no, g.supplier_invoice_no) as supplier_invoice_no,
       coalesce(g.mushak_date, g.supplier_invoice_date, g.business_date)::text as receipt_date,
       p.total_paisa::text as total, p.vat_paisa::text as vat
