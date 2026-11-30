@@ -838,6 +838,7 @@ export async function applyProductImport(
       name: create.name,
       slug,
       description: null,
+      promotionExcluded: false,
       baseUnitId: create.baseUnitId,
       saleType: create.saleType,
       importer: null,

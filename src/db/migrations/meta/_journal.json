@@ -197,6 +197,13 @@
       "when": 1796010998612,
       "tag": "0027_tobacco_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796011551951,
+      "tag": "0028_promotion_exclusions",
+      "breakpoints": true
     }
   ]
 }

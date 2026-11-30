@@ -54,6 +54,11 @@ import { shiftsRouter } from "./modules/shifts/shifts.routes";
 import { posRouter } from "./modules/pos/pos.routes";
 import { overridesRouter } from "./modules/overrides/overrides.routes";
 import { heldCartsRouter } from "./modules/sales/held-carts.routes";
+import {
+  governmentPricesRouter,
+  priceListRouter,
+  purchaseLimitsRouter,
+} from "./modules/pricing/price-controls.routes";
 import { publicReceiptsRouter, saleReturnsRouter, salesRouter } from "./modules/sales/sales.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
@@ -139,6 +144,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/sale-returns", saleReturnsRouter);
   app.use("/api/v1/public/receipts", publicReceiptsRouter);
   app.use("/api/v1/held-carts", heldCartsRouter);
+  app.use("/api/v1/government-prices", governmentPricesRouter);
+  app.use("/api/v1/purchase-limits", purchaseLimitsRouter);
+  app.use("/api/v1/price-list", priceListRouter);
   app.use("/api/v1/suppliers", suppliersRouter);
   app.use("/api/v1/supplier-products", supplierProductsRouter);
   app.use("/api/v1/purchase-orders", purchaseOrdersRouter);

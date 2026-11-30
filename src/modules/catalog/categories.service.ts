@@ -120,6 +120,7 @@ function toDto(
     sortOrder: row.sortOrder,
     image,
     pointsExcluded: row.pointsExcluded,
+    promotionExcluded: row.promotionExcluded,
     isActive: row.isActive,
     // Products of the category and of every category below it (blocked products left out).
     productCount: subtreeOf(map, row.id).reduce(
@@ -154,6 +155,7 @@ function snapshot(row: CategoryRow) {
     sortOrder: row.sortOrder,
     imageFileId: row.imageFileId,
     pointsExcluded: row.pointsExcluded,
+    promotionExcluded: row.promotionExcluded,
     isActive: row.isActive,
   };
 }
@@ -220,6 +222,7 @@ export async function create(
     sortOrder: number;
     imageFileId: string | null;
     pointsExcluded: boolean;
+    promotionExcluded: boolean;
   },
 ): Promise<{ category: CategoryDto; created: boolean }> {
   const existing = await categoriesRepository.findCategory(db, body.id);
@@ -261,6 +264,7 @@ export async function create(
         sortOrder: body.sortOrder,
         imageFileId: body.imageFileId,
         pointsExcluded: body.pointsExcluded,
+        promotionExcluded: body.promotionExcluded,
         createdAt: now,
         updatedAt: now,
         createdBy: context.actor.id,
@@ -292,6 +296,7 @@ export async function update(
     sortOrder?: number | undefined;
     imageFileId?: string | null | undefined;
     pointsExcluded?: boolean | undefined;
+    promotionExcluded?: boolean | undefined;
     ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<CategoryDto> {

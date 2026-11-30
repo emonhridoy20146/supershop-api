@@ -103,6 +103,7 @@ async function toDto(
     bfsaNo: row.bfsaNo,
     bfsaValidUntil: row.bfsaValidUntil,
     restrictedClass: row.restrictedClass,
+    promotionExcluded: row.promotionExcluded,
     searchAliases: aliases.get(row.id) ?? [],
     variants: await variantDtos(context, variantRows, database),
     images: images.map(imageDto),
@@ -136,6 +137,7 @@ function snapshot(row: ProductRow) {
     bfsaNo: row.bfsaNo,
     bfsaValidUntil: row.bfsaValidUntil,
     restrictedClass: row.restrictedClass,
+    promotionExcluded: row.promotionExcluded,
   };
 }
 
@@ -260,6 +262,7 @@ export interface CreateProductInput {
   bfsaNo: string | null;
   bfsaValidUntil: string | null;
   restrictedClass: RestrictedClass | null;
+  promotionExcluded: boolean;
   searchAliases: string[];
   variants: VariantInput[];
 }

@@ -79,6 +79,8 @@ export const categories = pgTable(
     imageFileId: uuid().references(() => files.id, restrict),
     /** CUS-03: earns no loyalty points (applies to every category below it too). */
     pointsExcluded: boolean().notNull().default(false),
+    /** PRC-17: promotions skip items of this category and its sub-categories. */
+    promotionExcluded: boolean().notNull().default(false),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
@@ -159,6 +161,8 @@ export const products = pgTable(
     bfsaNo: text(),
     bfsaValidUntil: date({ mode: "string" }),
     restrictedClass: restrictedClass(),
+    /** PRC-17: promotions skip this product. */
+    promotionExcluded: boolean().notNull().default(false),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -113,7 +113,7 @@ export async function pricingItems(
       })),
       groupPrices: [],
       priceListPrices: [],
-      promotionExcluded: false,
+      promotionExcluded: row.promotionExcluded,
       discountRestricted: restricted,
       pointsExcluded: row.pointsExcluded,
       purchaseLimitMilli: limitBy.get(row.variantId) ?? null,
