@@ -18,6 +18,8 @@ import {
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { newId } from "../lib/ids";
+import { createDefaultCashAccounts } from "../modules/accounting/default-cash-accounts";
+import { ensureSystemAccounts } from "../modules/accounting/posting.repository";
 import { createDefaultLocations } from "../modules/inventory/default-locations";
 import { generatePassword, hashSecret } from "../lib/password";
 import { systemContext } from "../lib/request-context";
@@ -66,6 +68,8 @@ export interface SeedResult {
   readonly branchCreated: boolean;
   readonly terminalCreated: boolean;
   readonly unitsCreated: number;
+  readonly accountsCreated: number;
+  readonly cashAccountsCreated: number;
   readonly settingsCreated: number;
   readonly ownerCreated: boolean;
   readonly generatedOwnerPassword: string | null;
@@ -250,6 +254,13 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     await seedNumberSeries(tx, branch.id, terminal.id);
   }
 
+  // ACC-01: the default chart of accounts, and every branch's till and safe cash accounts.
+  const accountsCreated = await ensureSystemAccounts(tx);
+  let cashAccountsCreated = 0;
+  for (const branch of await tx.select({ id: branches.id }).from(branches)) {
+    cashAccountsCreated += await createDefaultCashAccounts(tx, branch.id, null);
+  }
+
   const unitsCreated = await tx
     .insert(units)
     .values(SEED_UNITS.map((unit) => ({ id: newId(), ...unit })))
@@ -279,6 +290,8 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     branchCreated: !anyBranch,
     terminalCreated: !anyBranch && !anyTerminal,
     unitsCreated: unitsCreated.length,
+    accountsCreated,
+    cashAccountsCreated,
     settingsCreated: settingsCreated.length,
     ownerCreated: owner.created,
     generatedOwnerPassword: owner.generatedPassword,
@@ -291,6 +304,8 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     result.branchCreated ||
     result.terminalCreated ||
     result.unitsCreated > 0 ||
+    result.accountsCreated > 0 ||
+    result.cashAccountsCreated > 0 ||
     result.settingsCreated > 0 ||
     result.ownerCreated;
   if (changed) {

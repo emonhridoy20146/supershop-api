@@ -9,6 +9,7 @@ import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middleware/error-handler";
 import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
+import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { brandsRouter } from "./modules/catalog/brands.routes";
@@ -105,6 +106,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/users", usersRouter);
   app.use("/api/v1/roles", rolesRouter);
   app.use("/api/v1/business", businessRouter);
+  app.use("/api/v1/accounting-period", accountingPeriodRouter);
+  app.use("/api/v1/accounts", accountsRouter);
   app.use("/api/v1/branches", branchesRouter);
   app.use("/api/v1/regions", regionsRouter);
   app.use("/api/v1/terminals", terminalsRouter);

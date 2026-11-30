@@ -1,3 +1,4 @@
+import { createDefaultCashAccounts } from "../accounting/default-cash-accounts";
 import {
   branchLegalIssues,
   BUSINESS_RULES,
@@ -213,6 +214,7 @@ export async function create(
       });
       await createBranchSeries(tx, branch.id);
       await createDefaultLocations(tx, branch.id, context.actor.id);
+      await createDefaultCashAccounts(tx, branch.id, context.actor.id);
       await audit.record(tx, context, {
         action: "branch.created",
         entityType: "branch",
