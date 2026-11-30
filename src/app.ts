@@ -24,6 +24,7 @@ import {
   notificationsRouter,
 } from "./modules/notifications/notifications.routes";
 import { dashboardRouter, reportsRouter } from "./modules/reports/reports.routes";
+import { statutoryRouter } from "./modules/statutory/statutory.routes";
 import { vatRouter } from "./modules/vat/vat.routes";
 import {
   expenseCategoriesRouter,
@@ -144,6 +145,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/reports", reportsRouter);
   app.use("/api/v1/dashboard", dashboardRouter);
   app.use("/api/v1/jobs", jobsRouter);
+  app.use("/api/v1/statutory-parameters", statutoryRouter);
   app.use("/api/v1/notifications", notificationsRouter);
   app.use("/api/v1/approvals", approvalsRouter);
   app.use("/api/v1/customer-duplicates", customerDuplicatesRouter);

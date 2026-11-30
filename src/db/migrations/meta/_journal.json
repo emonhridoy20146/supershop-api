@@ -281,6 +281,13 @@
       "when": 1796028100129,
       "tag": "0039_customer_merge",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796028740517,
+      "tag": "0040_statutory_values",
+      "breakpoints": true
     }
   ]
 }

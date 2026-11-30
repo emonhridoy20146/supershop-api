@@ -16,3 +16,4 @@ export * from "./suppliers";
 export * from "./tills";
 export * from "./users";
 export * from "./vat";
+export * from "./statutory";
