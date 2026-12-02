@@ -1,5 +1,6 @@
 import {
   BANNER_PLACEMENTS,
+  SUBSTITUTION_PREFERENCES,
   ORDER_FULFILMENTS,
   ORDER_ITEM_STATUSES,
   ORDER_PAYMENT_METHODS,
@@ -47,6 +48,8 @@ export const orderSource = pgEnum("order_source", ORDER_SOURCES);
 export const orderPaymentMethod = pgEnum("order_payment_method", ORDER_PAYMENT_METHODS);
 export const orderItemStatus = pgEnum("order_item_status", ORDER_ITEM_STATUSES);
 export const bannerPlacement = pgEnum("banner_placement", BANNER_PLACEMENTS);
+/** ONL-19 */
+export const substitutionPreference = pgEnum("substitution_preference", SUBSTITUTION_PREFERENCES);
 
 /** ONL-03: the areas a branch delivers to, with the fee and the minimum order. */
 export const deliveryZones = pgTable(
@@ -153,6 +156,8 @@ export const cartItems = pgTable(
       .notNull()
       .references(() => variants.id, restrict),
     qtyMilli: milliColumn().notNull(),
+    /** ONL-19: this product's own choice; null = the order's. */
+    substitution: substitutionPreference(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -191,6 +196,8 @@ export const orders = pgTable(
     status: orderStatus().notNull().default("placed"),
     source: orderSource().notNull(),
     paymentMethod: orderPaymentMethod().notNull(),
+    /** ONL-19: what to do when a product is out at picking. */
+    substitutionPreference: substitutionPreference().notNull().default("call_me"),
     subtotalPaisa: paisaColumn().notNull(),
     discountPaisa: paisaColumn().notNull().default(0),
     deliveryFeePaisa: paisaColumn().notNull().default(0),
@@ -272,6 +279,8 @@ export const orderItems = pgTable(
     substituteVariantId: uuid().references(() => variants.id, restrict),
     status: orderItemStatus().notNull().default("pending"),
     note: text(),
+    /** ONL-19: this line's own choice; null = the order's. */
+    substitution: substitutionPreference(),
   },
   (t) => [
     unique("order_items_line_uq").on(t.orderId, t.lineNo),

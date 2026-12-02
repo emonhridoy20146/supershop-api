@@ -49,6 +49,7 @@ import * as creditLedger from "../credit/credit-ledger.service";
 import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
+import { getSetting } from "../org/settings.service";
 import { deliveryCharge } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
 import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory/scope";
@@ -130,6 +131,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
       : null,
     source: order.source,
     paymentMethod: order.paymentMethod,
+    substitutionPreference: order.substitutionPreference,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -163,6 +165,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
           : null,
         status: item.status,
         note: item.note,
+        substitution: item.substitution ?? order.substitutionPreference,
       };
     }),
     events: events.map((event) => ({
@@ -340,6 +343,7 @@ export async function pick(
       itemId: string;
       pickedMilli: number;
       substituteVariantId: string | null;
+      customerApproved?: boolean | undefined;
       note?: string | undefined;
     }[];
   },
@@ -352,10 +356,11 @@ export async function pick(
       });
     }
     const items = await ordersRepository.itemsOf(tx, id);
-    const substitutes = await storeRepository.variantFacts(
-      tx,
-      body.lines.flatMap((line) => (line.substituteVariantId ? [line.substituteVariantId] : [])),
-    );
+    const facts = await storeRepository.variantFacts(tx, [
+      ...items.map((item) => item.variantId),
+      ...body.lines.flatMap((line) => (line.substituteVariantId ? [line.substituteVariantId] : [])),
+    ]);
+    const overPickBp = await getSetting("online.weighedOverPickBp", order.branchId, tx);
     for (const [index, line] of body.lines.entries()) {
       const item = items.find((candidate) => candidate.id === line.itemId);
       const invalid = (message: string) =>
@@ -366,12 +371,39 @@ export async function pick(
       if (line.substituteVariantId) {
         if (line.substituteVariantId === item.variantId)
           throw invalid("A substitute must be another product");
-        if (!substitutes.get(line.substituteVariantId)?.isOnline) {
+        if (!facts.get(line.substituteVariantId)?.isOnline) {
           throw invalid("The substitute is not sold online");
         }
         if (line.pickedMilli <= 0) throw invalid("Pick some of the substitute, or remove the line");
+        // ONL-19: the customer's choice for this product, else for the order.
+        const preference = item.substitution ?? order.substitutionPreference;
+        if (preference === "skip") {
+          throw ruleError(
+            BUSINESS_RULES.SUBSTITUTION_NOT_ALLOWED,
+            "The customer asked to leave this product out if it is not available",
+            { itemId: item.id, preference },
+          );
+        }
+        if (preference === "call_me" && !line.customerApproved) {
+          throw ruleError(
+            BUSINESS_RULES.SUBSTITUTION_NOT_ALLOWED,
+            "Call the customer and record that they agreed to the substitute",
+            { itemId: item.id, preference },
+          );
+        }
       } else if (line.pickedMilli > item.qtyMilli) {
-        throw invalid("More than was ordered");
+        // ONL-22: a weighed product may weigh a little over; the customer pays what is weighed.
+        const weighed = facts.get(item.variantId)?.saleType === "weight";
+        const allowed = weighed
+          ? item.qtyMilli + Number((BigInt(item.qtyMilli) * BigInt(overPickBp)) / 10_000n)
+          : item.qtyMilli;
+        if (line.pickedMilli > allowed) {
+          throw invalid(
+            weighed
+              ? "More than the allowed extra weight over what was ordered"
+              : "More than was ordered",
+          );
+        }
       }
       await ordersRepository.updateItem(tx, item.id, {
         pickedMilli: line.pickedMilli,
@@ -397,6 +429,7 @@ export async function pick(
           itemId: line.itemId,
           pickedMilli: line.pickedMilli,
           substituteVariantId: line.substituteVariantId,
+          customerApproved: line.customerApproved ?? false,
         })),
       },
     });
@@ -1017,6 +1050,11 @@ export async function createStaffOrder(
       now,
       enteredBy: context.actor.id,
       source: body.source,
+      substitutions: new Map(
+        body.lines.flatMap((line) =>
+          line.substitution ? [[line.variantId, line.substitution] as const] : [],
+        ),
+      ),
     });
     await audit.record(tx, context, {
       action: "order.placed",

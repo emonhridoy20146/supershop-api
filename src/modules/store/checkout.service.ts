@@ -9,6 +9,7 @@
  * The order becomes a sale when it is packed (5.5).
  */
 import {
+  type SubstitutionPreference,
   addPaisa,
   BUSINESS_RULES,
   businessDateOf,
@@ -95,6 +96,7 @@ async function cartDto(customerId: string): Promise<StoreCartDto> {
       available:
         Boolean(item && fact?.isOnline && !item.saleBlockedReason) &&
         (stock?.availableQty ?? 0) >= line.qtyMilli,
+      substitution: line.substitution,
     };
   });
   return {
@@ -111,7 +113,14 @@ export async function getCart(context: AuthedContext): Promise<StoreCartDto> {
 
 export async function putCart(
   context: AuthedContext,
-  body: { branchId: string; lines: readonly { variantId: string; qtyMilli: number }[] },
+  body: {
+    branchId: string;
+    lines: readonly {
+      variantId: string;
+      qtyMilli: number;
+      substitution?: SubstitutionPreference | undefined;
+    }[];
+  },
 ): Promise<StoreCartDto> {
   const customerId = await customerOf(context);
   if (!(await isOnline(body.branchId))) throw notFound("Branch");
@@ -152,7 +161,13 @@ export interface CheckoutInput {
   readonly note?: string | undefined;
   readonly contactName?: string | undefined;
   /** Staff orders (ONL-12) give their lines; a customer's checkout uses the cart. */
-  readonly lines?: readonly { readonly variantId: string; readonly qtyMilli: number }[];
+  readonly lines?: readonly {
+    readonly variantId: string;
+    readonly qtyMilli: number;
+    readonly substitution?: SubstitutionPreference | undefined;
+  }[];
+  /** ONL-19 */
+  readonly substitutionPreference?: SubstitutionPreference | undefined;
 }
 
 interface Evaluation {
@@ -393,7 +408,9 @@ function orderDto(
       qtyMilli: item.qtyMilli,
       unitPricePaisa: item.unitPricePaisa,
       lineTotalPaisa: item.lineTotalPaisa,
+      substitution: item.substitution ?? order.substitutionPreference,
     })),
+    substitutionPreference: order.substitutionPreference,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -479,6 +496,11 @@ export async function checkout(
       now,
       enteredBy: null,
       source,
+      substitutions: new Map(
+        ((await storeRepository.findCart(tx, customerId))?.lines ?? []).flatMap((line) =>
+          line.substitution ? [[line.variantId, line.substitution] as const] : [],
+        ),
+      ),
     });
     await storeRepository.clearCart(tx, customerId);
     await audit.record(tx, context, {
@@ -513,6 +535,8 @@ export async function placeOrder(
     now: Date;
     enteredBy: string | null;
     source?: "web" | "app" | "phone" | "whatsapp" | "facebook";
+    /** ONL-19: the products' own choices, by variant (from the cart or the staff lines). */
+    substitutions?: ReadonlyMap<string, SubstitutionPreference>;
   },
 ): Promise<void> {
   const { priced, quote: result } = input;
@@ -533,6 +557,7 @@ export async function placeOrder(
       status: "placed",
       source: input.source ?? "web",
       paymentMethod: input.input.paymentMethod,
+      substitutionPreference: input.input.substitutionPreference ?? "call_me",
       subtotalPaisa: priced.totals.subtotalPaisa,
       discountPaisa: priced.totals.discountPaisa,
       deliveryFeePaisa: priced.totals.chargesPaisa,
@@ -552,6 +577,7 @@ export async function placeOrder(
       qtyMilli: line.qtyMilli,
       unitPricePaisa: line.unitPricePaisa,
       lineTotalPaisa: line.grossPaisa,
+      substitution: input.substitutions?.get(line.variantId) ?? null,
     })),
     { id: newId(), orderId: input.id, status: "placed", actorId: input.enteredBy, at: input.now },
   );

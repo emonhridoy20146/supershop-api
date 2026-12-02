@@ -1,3 +1,4 @@
+import type { SubstitutionPreference } from "@supershop/shared";
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
@@ -212,6 +213,7 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
         productName: string;
         restrictedClass: string | null;
         imageKey: string | null;
+        saleType: string;
       }
     >();
   }
@@ -222,8 +224,9 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
     product_name: string;
     restricted_class: string | null;
     image_key: string | null;
+    sale_type: string;
   }>(sql`
-    select v.id, v.attributes, p.is_online and p.status = 'active' and v.status = 'active' as is_online,
+    select v.id, v.attributes, p.sale_type::text as sale_type, p.is_online and p.status = 'active' and v.status = 'active' as is_online,
       p.name as product_name, p.restricted_class::text as restricted_class,
       (select f.storage_key from product_images pi join files f on f.id = pi.file_id
         where pi.product_id = p.id and f.visibility = 'public'
@@ -242,6 +245,7 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
         productName: row.product_name,
         restrictedClass: row.restricted_class,
         imageKey: row.image_key,
+        saleType: row.sale_type,
       },
     ]),
   );
@@ -292,7 +296,11 @@ export async function replaceCart(
   input: {
     customerId: string;
     branchId: string;
-    lines: readonly { variantId: string; qtyMilli: number }[];
+    lines: readonly {
+      variantId: string;
+      qtyMilli: number;
+      substitution?: SubstitutionPreference | undefined;
+    }[];
     newId: () => string;
     expiresAt: Date;
   },
@@ -325,6 +333,7 @@ export async function replaceCart(
         cartId,
         variantId: line.variantId,
         qtyMilli: line.qtyMilli,
+        substitution: line.substitution ?? null,
       })),
     );
   }

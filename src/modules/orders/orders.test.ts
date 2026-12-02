@@ -17,8 +17,8 @@ import {
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildBranch, buildTerminal, systemRole } from "../../test/builders";
-import { actor, onHand } from "../inventory/doc-test-helpers";
+import { buildBranch, buildProduct, buildTerminal, systemRole } from "../../test/builders";
+import { actor, onHand, openStock } from "../inventory/doc-test-helpers";
 import { devOutbox } from "../sms/provider";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
 
@@ -379,5 +379,106 @@ describe("riders for assignment (ONL-08)", () => {
           .set(picker.headers)
       ).status,
     ).toBe(403);
+  });
+});
+
+describe("substitution choices and weighed items (ONL-19, ONL-22)", () => {
+  it("follows the customer's choice per product and bills what was weighed", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    const rice = await buildProduct(db, {
+      name: "Loose rice",
+      isOnline: true,
+      saleType: "weight",
+      variant: { pricePaisa: 8_000 },
+    });
+    const similar = await buildProduct(db, {
+      name: "Another oil",
+      isOnline: true,
+      variant: { pricePaisa: 24_000 },
+    });
+    await openStock(app, owner.headers, [
+      { variantId: rice.variant.id, qtyMilli: 50_000, unitCostPaisa: 6_000 },
+      { variantId: similar.variant.id, qtyMilli: 5_000, unitCostPaisa: 20_000 },
+    ]);
+    const id = newId();
+    const keyed = await request(app)
+      .post("/api/v1/orders")
+      .set(owner.headers)
+      .send({
+        id,
+        branchId: w.shop.branch.id,
+        source: "phone",
+        customer: { phone: `018${String(Date.now()).slice(-8)}`, name: "Rahima" },
+        fulfilment: "pickup",
+        substitutionPreference: "call_me",
+        lines: [
+          { variantId: w.shop.oil.variant.id, qtyMilli: 1_000, substitution: "skip" },
+          { variantId: rice.variant.id, qtyMilli: 2_000 },
+        ],
+      });
+    expect(keyed.status, JSON.stringify(keyed.body)).toBe(201);
+    expect(keyed.body.data.substitutionPreference).toBe("call_me");
+    const [oilLine, riceLine] = keyed.body.data.items as { id: string; substitution: string }[];
+    expect(oilLine?.substitution).toBe("skip");
+    expect(riceLine?.substitution).toBe("call_me");
+    await w.move(owner.headers, id, "confirm").expect(200);
+    await w.move(w.picker.headers, id, "start-picking").expect(200);
+
+    // "Leave it out": no substitute, whatever the picker says.
+    const skipped = await w.move(w.picker.headers, id, "pick", {
+      lines: [
+        {
+          itemId: oilLine?.id,
+          pickedMilli: 1_000,
+          substituteVariantId: similar.variant.id,
+          customerApproved: true,
+        },
+      ],
+    });
+    expect(skipped.status).toBe(422);
+    expect(skipped.body.error.details.rule).toBe("SUBSTITUTION_NOT_ALLOWED");
+
+    // ONL-22: up to 10 % over the ordered weight; the customer pays what is weighed.
+    const heavy = await w.move(w.picker.headers, id, "pick", {
+      lines: [{ itemId: riceLine?.id, pickedMilli: 2_300 }],
+    });
+    expect(heavy.status).toBe(400);
+    const picked = await w.move(w.picker.headers, id, "pick", {
+      lines: [
+        { itemId: oilLine?.id, pickedMilli: 0 },
+        { itemId: riceLine?.id, pickedMilli: 2_150 },
+      ],
+    });
+    expect(picked.status, JSON.stringify(picked.body)).toBe(200);
+    const packed = await w.move(w.picker.headers, id, "pack");
+    expect(packed.status, JSON.stringify(packed.body)).toBe(200);
+    // 2.150 kg × ৳80.00 = ৳172.00.
+    expect(packed.body.data).toMatchObject({ totalPaisa: 17_200, codDuePaisa: 17_200 });
+  });
+
+  it("asks for the customer's agreement before a substitute when they asked to be called", async () => {
+    const w = await world();
+    const similar = await buildProduct(db, {
+      name: "Similar oil",
+      isOnline: true,
+      variant: { pricePaisa: 23_500 },
+    });
+    await openStock(app, w.shop.owner.headers, [
+      { variantId: similar.variant.id, qtyMilli: 5_000, unitCostPaisa: 20_000 },
+    ]);
+    const order = await w.place(1_000, false);
+    const confirmed = await w.move(w.shop.owner.headers, order.id, "confirm");
+    expect(confirmed.body.data.substitutionPreference).toBe("call_me");
+    await w.move(w.picker.headers, order.id, "start-picking").expect(200);
+    const itemId = confirmed.body.data.items[0].id as string;
+    const line = { itemId, pickedMilli: 1_000, substituteVariantId: similar.variant.id };
+    const notCalled = await w.move(w.picker.headers, order.id, "pick", { lines: [line] });
+    expect(notCalled.body.error.details.rule).toBe("SUBSTITUTION_NOT_ALLOWED");
+    const agreed = await w.move(w.picker.headers, order.id, "pick", {
+      lines: [{ ...line, customerApproved: true }],
+    });
+    expect(agreed.status, JSON.stringify(agreed.body)).toBe(200);
+    expect(agreed.body.data.items[0]).toMatchObject({ status: "substituted" });
   });
 });
