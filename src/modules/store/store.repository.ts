@@ -345,3 +345,19 @@ export async function insertOrder(
   await tx.insert(orderItems).values([...items]);
   await tx.insert(orderEvents).values(event);
 }
+
+export async function ordersOfCustomer(
+  database: DbOrTx,
+  customerId: string,
+  page: { limit: number; offset: number },
+): Promise<{ ids: string[]; total: number }> {
+  const rows = await database
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.customerId, customerId))
+    .orderBy(sql`${orders.placedAt} desc`, sql`${orders.id} desc`)
+    .limit(page.limit)
+    .offset(page.offset);
+  const total = await database.$count(orders, eq(orders.customerId, customerId));
+  return { ids: rows.map((row) => row.id), total };
+}

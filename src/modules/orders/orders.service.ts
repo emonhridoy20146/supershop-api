@@ -19,6 +19,7 @@ import {
   canMoveOrder,
   CONFLICT_REASONS,
   lineAmount,
+  maskPhone,
   milliQty,
   paisa,
   priceCart,
@@ -41,7 +42,10 @@ import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as authRepository from "../auth/auth.repository";
 import * as creditLedger from "../credit/credit-ledger.service";
+import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
+import { issueNumber } from "../org/number-series.service";
+import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
 import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory/scope";
 import * as snapshot from "../pos/snapshot.service";
 import * as returnsRepository from "../sales/returns.repository";
@@ -889,5 +893,145 @@ export async function settleCod(
       });
     }
     return { id: body.id, shiftId: shift.id, orders: settled, totalPaisa: total };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// ONL-12: orders keyed by staff
+
+/** The customer a staff order is for: the one chosen, or the caller by phone (made if new). */
+async function customerForStaffOrder(
+  tx: Tx,
+  context: AuthedContext,
+  body: { customerId?: string | undefined; customer?: { phone: string; name: string } | undefined },
+) {
+  if (body.customerId) {
+    let customer = await findCustomer(tx, body.customerId);
+    for (let hop = 0; customer?.mergedIntoId && hop < 5; hop += 1) {
+      customer = await findCustomer(tx, customer.mergedIntoId);
+    }
+    if (!customer || !customer.isActive) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: "customerId", message: "This customer does not exist or is deactivated" },
+      ]);
+    }
+    return customer;
+  }
+  const caller = body.customer;
+  if (!caller) throw new AppError("INTERNAL", "a staff order without a customer");
+  const known = await customersRepository.findByPhone(tx, caller.phone);
+  if (known) {
+    if (!known.isActive && !known.mergedIntoId) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: "customer.phone", message: "This customer is deactivated" },
+      ]);
+    }
+    return customerForStaffOrder(tx, context, { customerId: known.mergedIntoId ?? known.id });
+  }
+  const code = await customersRepository.nextCode(tx);
+  const created = await customersRepository.insertCustomer(tx, {
+    id: newId(),
+    code,
+    name: caller.name,
+    phone: caller.phone,
+    createdBy: context.actor.id,
+    updatedBy: context.actor.id,
+  });
+  await audit.record(tx, context, {
+    action: "customer.created",
+    entityType: "customer",
+    entityId: created.id,
+    after: { code, name: caller.name, phone: maskPhone(caller.phone), via: "phone_order" },
+  });
+  return created;
+}
+
+export async function createStaffOrder(
+  context: AuthedContext,
+  body: CheckoutInput & {
+    id: string;
+    source: "phone" | "whatsapp" | "facebook";
+    customerId?: string | undefined;
+    customer?: { phone: string; name: string } | undefined;
+    lines: readonly { variantId: string; qtyMilli: number }[];
+  },
+): Promise<{ order: OrderDto; created: boolean }> {
+  assertBranchInScope(context, body.branchId);
+  const existing = await ordersRepository.findOrder(db, body.id);
+  if (existing) {
+    if (existing.enteredBy !== context.actor.id) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "Another order has this id");
+    }
+    return { order: await orderDto(existing), created: false };
+  }
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    if (body.slotId) await storeRepository.lockSlot(tx, body.slotId);
+    const customer = await customerForStaffOrder(tx, context, body);
+    const { quote, priced, zone, slot } = await evaluate(tx, context, customer.id, body, now);
+    if (!quote.canPlace || !priced) {
+      throw ruleError(BUSINESS_RULES.CHECKOUT_BLOCKED, "This order cannot be placed as it is", {
+        problems: quote.problems,
+      });
+    }
+    const number = await issueNumber(tx, {
+      branchId: body.branchId,
+      docType: "online_order",
+      businessDate: businessDateOf(now),
+    });
+    await placeOrder(tx, {
+      id: body.id,
+      number,
+      input: body,
+      customer,
+      priced,
+      quote,
+      zone,
+      slot,
+      now,
+      enteredBy: context.actor.id,
+      source: body.source,
+    });
+    await audit.record(tx, context, {
+      action: "order.placed",
+      entityType: "order",
+      entityId: body.id,
+      branchId: body.branchId,
+      after: { number, totalPaisa: quote.totalPaisa, source: body.source, customerId: customer.id },
+    });
+  });
+  const order = await ordersRepository.findOrder(db, body.id);
+  if (!order) throw notFound("Order");
+  return { order: await orderDto(order), created: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// ONL-09: the customer's own orders
+
+export async function cancelByCustomer(
+  context: AuthedContext,
+  customerId: string,
+  id: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const order = await ordersRepository.lockOrder(tx, id);
+    if (!order || order.customerId !== customerId) throw notFound("Order");
+    // Once the shop has started on it, the customer calls the shop instead.
+    if (order.status !== "placed") {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "The shop is already preparing this order; call the shop to change it",
+        { status: order.status },
+      );
+    }
+    await moved(
+      tx,
+      context,
+      order,
+      "cancelled",
+      { cancelledAt: new Date(), cancelReason: "Cancelled by the customer" },
+      "Cancelled by the customer",
+      "order.cancelled",
+    );
   });
 }

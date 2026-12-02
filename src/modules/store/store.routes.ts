@@ -7,6 +7,7 @@ import {
   storeProductListQuerySchema,
   storeProductParamSchema,
   storeSlotQuerySchema,
+  storeOrderListQuerySchema,
   storeZoneMatchQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
@@ -16,6 +17,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as catalog from "./catalog.service";
+import { cancelByCustomer } from "../orders/orders.service";
 import * as checkout from "./checkout.service";
 
 /**
@@ -108,6 +110,19 @@ storeRouter.post(
   },
 );
 
+const myOrdersSchemas = { query: storeOrderListQuerySchema };
+storeRouter.get(
+  "/orders",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(myOrdersSchemas),
+  async (req, res) => {
+    const { query } = input(req, myOrdersSchemas);
+    const { rows, total } = await checkout.myOrders(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
 const orderSchemas = { params: idParamSchema };
 storeRouter.get(
   "/orders/:id",
@@ -118,5 +133,30 @@ storeRouter.get(
     const { params } = input(req, orderSchemas);
     const context = authedCtx(req);
     res.json({ data: await checkout.orderOf(await checkout.customerOf(context), params.id) });
+  },
+);
+
+storeRouter.post(
+  "/orders/:id/cancel",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(orderSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderSchemas);
+    const context = authedCtx(req);
+    const customerId = await checkout.customerOf(context);
+    await cancelByCustomer(context, customerId, params.id);
+    res.json({ data: await checkout.orderOf(customerId, params.id) });
+  },
+);
+
+storeRouter.post(
+  "/orders/:id/reorder",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(orderSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderSchemas);
+    res.json({ data: await checkout.reorder(authedCtx(req), params.id) });
   },
 );

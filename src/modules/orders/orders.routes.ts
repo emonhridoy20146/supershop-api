@@ -3,6 +3,7 @@ import {
   cancelOrderBodySchema,
   codDueQuerySchema,
   codSettlementBodySchema,
+  createStaffOrderBodySchema,
   deliverOrderBodySchema,
   idParamSchema,
   orderListQuerySchema,
@@ -33,6 +34,19 @@ ordersRouter.get(
     const { query } = input(req, listSchemas);
     const { rows, total } = await ordersService.list(authedCtx(req), query);
     res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const createSchemas = { body: createStaffOrderBodySchema };
+ordersRouter.post(
+  "/",
+  requireAuth(),
+  requirePermission("order.create"),
+  validate(createSchemas),
+  async (req, res) => {
+    const { body } = input(req, createSchemas);
+    const { order, created } = await ordersService.createStaffOrder(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: order });
   },
 );
 

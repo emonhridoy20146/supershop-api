@@ -266,3 +266,71 @@ describe("online order workflow (ONL-05…10)", () => {
     ).toBe(404);
   });
 });
+
+describe("phone orders and the customer's own orders (ONL-09, ONL-12)", () => {
+  it("lets staff key an order for a caller and the customer follow, cancel and reorder", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    const id = newId();
+    const phone = `017${String(Date.now()).slice(-8)}`;
+    const body = {
+      id,
+      branchId: w.shop.branch.id,
+      source: "phone",
+      customer: { phone, name: "Caller Begum" },
+      fulfilment: "pickup",
+      lines: [{ variantId: w.shop.oil.variant.id, qtyMilli: 1_000 }],
+      note: "Will collect after Asr",
+    };
+    const keyed = await request(app).post("/api/v1/orders").set(owner.headers).send(body);
+    expect(keyed.status, JSON.stringify(keyed.body)).toBe(201);
+    expect(keyed.body.data).toMatchObject({
+      status: "placed",
+      source: "phone",
+      contactName: "Caller Begum",
+      contactPhone: phone,
+      totalPaisa: 23_000,
+      enteredBy: { id: owner.id },
+    });
+    expect((await request(app).post("/api/v1/orders").set(owner.headers).send(body)).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await request(app)
+          .post("/api/v1/orders")
+          .set(w.picker.headers)
+          .send({ ...body, id: newId() })
+      ).status,
+    ).toBe(403);
+
+    // The shopper's own orders.
+    const mine = await w.place(1_000, false);
+    const history = await request(app).get("/api/v1/store/orders").set(w.customer);
+    expect(history.status).toBe(200);
+    expect(history.body.data.map((row: { id: string }) => row.id)).toEqual([mine.id]);
+    const cancelled = await request(app)
+      .post(`/api/v1/store/orders/${mine.id}/cancel`)
+      .set(w.customer)
+      .send({});
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+    expect(cancelled.body.data.status).toBe("cancelled");
+    expect(
+      (await request(app).post(`/api/v1/store/orders/${mine.id}/cancel`).set(w.customer).send({}))
+        .status,
+    ).toBe(409);
+    // The caller's order is not this shopper's.
+    expect(
+      (await request(app).post(`/api/v1/store/orders/${id}/cancel`).set(w.customer).send({}))
+        .status,
+    ).toBe(404);
+    const again = await request(app)
+      .post(`/api/v1/store/orders/${mine.id}/reorder`)
+      .set(w.customer)
+      .send({});
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.data.lines).toEqual([
+      expect.objectContaining({ variantId: w.shop.oil.variant.id, qtyMilli: 1_000 }),
+    ]);
+  });
+});

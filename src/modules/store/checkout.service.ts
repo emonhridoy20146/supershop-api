@@ -149,6 +149,8 @@ export interface CheckoutInput {
   readonly pointsToRedeem: number;
   readonly note?: string | undefined;
   readonly contactName?: string | undefined;
+  /** Staff orders (ONL-12) give their lines; a customer's checkout uses the cart. */
+  readonly lines?: readonly { readonly variantId: string; readonly qtyMilli: number }[];
 }
 
 interface Evaluation {
@@ -160,7 +162,7 @@ interface Evaluation {
 
 type Problem = StoreQuoteDto["problems"][number];
 
-async function evaluate(
+export async function evaluate(
   database: DbOrTx,
   context: AuthedContext,
   customerId: string,
@@ -197,8 +199,10 @@ async function evaluate(
     add("branch_offline", "This branch does not take online orders");
     return empty();
   }
-  const cart = await storeRepository.findCart(database, customerId);
-  const lines = cart?.lines ?? [];
+  const lines =
+    input.lines?.map((line) => ({ id: newId(), ...line })) ??
+    (await storeRepository.findCart(database, customerId))?.lines ??
+    [];
   if (lines.length === 0) {
     add("empty_cart", "Your cart is empty");
     return empty();
@@ -270,7 +274,8 @@ async function evaluate(
   const coupons = await snapshot.pricingCoupons(database, input.couponCodes, customerId);
   const rules = await snapshot.pricingRules(database, {
     branchId: input.branchId,
-    userId: context.actor.id,
+    // Orders take no manual discounts, whoever keys them.
+    userId: context.actor.type === "customer" ? context.actor.id : null,
   });
   const priceWith = (payments: CartPayment[]): PricingResult =>
     priceCart(
@@ -553,4 +558,41 @@ export async function placeOrder(
     })),
     { id: newId(), orderId: input.id, status: "placed", actorId: input.enteredBy, at: input.now },
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// ONL-09: order history and reorder
+
+export async function myOrders(
+  context: AuthedContext,
+  query: { page: number; pageSize: number },
+): Promise<{ rows: StoreOrderDto[]; total: number }> {
+  const customerId = await customerOf(context);
+  const { ids, total } = await storeRepository.ordersOfCustomer(db, customerId, {
+    limit: query.pageSize,
+    offset: (query.page - 1) * query.pageSize,
+  });
+  const rows: StoreOrderDto[] = [];
+  for (const id of ids) rows.push(await orderOf(customerId, id));
+  return { rows, total };
+}
+
+/** Puts an earlier order's products back in the cart (what is still sold online). */
+export async function reorder(context: AuthedContext, orderId: string): Promise<StoreCartDto> {
+  const customerId = await customerOf(context);
+  const found = await storeRepository.findOrder(db, orderId);
+  if (!found || found.order.customerId !== customerId) throw notFound("Order");
+  const facts = await storeRepository.variantFacts(
+    db,
+    found.items.map((item) => item.variantId),
+  );
+  const lines = new Map<string, number>();
+  for (const item of found.items) {
+    if (!facts.get(item.variantId)?.isOnline) continue;
+    lines.set(item.variantId, (lines.get(item.variantId) ?? 0) + item.qtyMilli);
+  }
+  return putCart(context, {
+    branchId: found.order.branchId,
+    lines: [...lines].map(([variantId, qtyMilli]) => ({ variantId, qtyMilli })),
+  });
 }
