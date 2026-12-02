@@ -1,5 +1,6 @@
 import {
   BRANCH_FORMATS,
+  BRANCH_TYPES,
   BRANCH_SIZE_CLASSES,
   SENSITIVE_SITES,
   DOCUMENT_TYPES,
@@ -119,6 +120,9 @@ export const regions = pgTable(
   ],
 );
 
+/** WMS-01 */
+export const branchType = pgEnum("branch_type", BRANCH_TYPES);
+
 export const branches = pgTable(
   "branches",
   {
@@ -149,6 +153,8 @@ export const branches = pgTable(
     closingRuleExemptUntil: date({ mode: "string" }),
     // Tobacco rule (CAT-21): near a school, hospital or playground, no tobacco is sold.
     nearSensitiveSite: sensitiveSite(),
+    /** WMS-01: a warehouse (DC) holds stock but has no tills. */
+    type: branchType().notNull().default("store"),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

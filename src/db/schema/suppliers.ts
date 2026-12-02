@@ -47,6 +47,8 @@ export const suppliers = pgTable(
     paymentTermsDays: integer().notNull().default(0),
     notes: text(),
     portalShowStock: boolean().notNull().default(false),
+    /** SRM-09: supplies on consignment (its goods stay its own until sold). */
+    isConsignment: boolean().notNull().default(false),
     isActive: boolean().notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

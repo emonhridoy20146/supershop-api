@@ -1,5 +1,6 @@
 import {
   GOODS_RECEIPT_STATUSES,
+  PO_SUPPLIER_RESPONSES,
   PURCHASE_ORDER_STATUSES,
   PURCHASE_RETURN_REASONS,
   PURCHASE_RETURN_STATUSES,
@@ -43,6 +44,9 @@ export const purchaseReturnReason = pgEnum("purchase_return_reason", PURCHASE_RE
 export const supplierBinStatus = pgEnum("supplier_bin_status", SUPPLIER_BIN_STATUSES);
 
 /** Purchase orders (PUR-03). Numbered at approval (D-042); drafts can be deleted. */
+/** SRM-08 */
+export const poSupplierResponse = pgEnum("po_supplier_response", PO_SUPPLIER_RESPONSES);
+
 export const purchaseOrders = pgTable(
   "purchase_orders",
   {
@@ -74,6 +78,11 @@ export const purchaseOrders = pgTable(
     closedBy: uuid().references(() => users.id, restrict),
     closedAt: timestamptz(),
     closeReason: text(),
+    /** SRM-08: the supplier's answer in the portal. */
+    supplierResponse: poSupplierResponse(),
+    supplierResponseNote: text(),
+    supplierRespondedAt: timestamptz(),
+    supplierRespondedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
     index("purchase_orders_branch_idx").on(t.branchId, t.createdAt),

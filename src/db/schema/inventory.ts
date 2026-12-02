@@ -1,5 +1,6 @@
 import {
   ADJUSTMENT_REASONS,
+  STOCK_OWNERSHIPS,
   ADJUSTMENT_STATUSES,
   DESTRUCTION_METHODS,
   DESTRUCTION_REASONS,
@@ -96,6 +97,9 @@ export const locations = pgTable(
 );
 
 /** One row per received batch of an expiry- or batch-tracked SKU (INV-03, CAT-18). */
+/** SRM-09 */
+export const stockOwnership = pgEnum("stock_ownership", STOCK_OWNERSHIPS);
+
 export const stockBatches = pgTable(
   "stock_batches",
   {
@@ -115,10 +119,18 @@ export const stockBatches = pgTable(
     /** The document that brought the batch in (`goods_receipt`, `opening`, `transfer`, `repack` …). */
     sourceType: text().notNull(),
     sourceId: uuid().notNull(),
+    /** SRM-09: a consignment supplier's goods until sold. */
+    ownership: stockOwnership().notNull().default("own"),
+    consignmentSupplierId: uuid(),
     createdAt: createdAt(),
     createdBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
+    index("stock_batches_consignment_supplier_idx").on(t.consignmentSupplierId),
+    check(
+      "stock_batches_ownership_ck",
+      sql`(${t.ownership} = 'consignment') = (${t.consignmentSupplierId} is not null)`,
+    ),
     index("stock_batches_variant_branch_idx").on(t.variantId, t.branchId, t.expiryDate),
     index("stock_batches_branch_expiry_idx").on(t.branchId, t.expiryDate),
     index("stock_batches_source_idx").on(t.sourceType, t.sourceId),

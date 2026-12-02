@@ -19,3 +19,7 @@ export * from "./vat";
 export * from "./statutory";
 export * from "./orders";
 export * from "./sms";
+export * from "./warehouse";
+export * from "./procurement";
+export * from "./finance";
+export * from "./hr";

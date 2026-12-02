@@ -219,9 +219,12 @@ export const journalLines = pgTable(
     debitPaisa: paisaColumn().notNull().default(0),
     creditPaisa: paisaColumn().notNull().default(0),
     memo: text(),
+    /** FIN-05: the cost centre (department) the line belongs to. */
+    costCentreId: uuid(),
   },
   (t) => [
     primaryKey({ columns: [t.id, t.createdAt] }),
+    index("journal_lines_cost_centre_idx").on(t.costCentreId, t.businessDate),
     index("journal_lines_entry_idx").on(t.journalEntryId),
     index("journal_lines_account_date_idx").on(t.accountId, t.businessDate),
     index("journal_lines_branch_date_idx").on(t.branchId, t.businessDate),

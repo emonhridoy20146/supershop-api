@@ -414,6 +414,34 @@
       "when": 1796225291695,
       "tag": "0058_sms_routes",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796226885897,
+      "tag": "0059_warehouse",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796226983030,
+      "tag": "0060_procurement",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796227080878,
+      "tag": "0061_finance",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796227168179,
+      "tag": "0062_hr_payroll",
+      "breakpoints": true
     }
   ]
 }
