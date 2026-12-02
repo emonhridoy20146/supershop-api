@@ -281,6 +281,10 @@ export const pickLists = pgTable(
     branchId: uuid()
       .notNull()
       .references(() => branches.id, restrict),
+    /** Where the goods are picked from (task 6.4). */
+    locationId: uuid()
+      .notNull()
+      .references(() => locations.id, restrict),
     waveNo: integer(),
     refType: pickListRefType().notNull(),
     refId: uuid().notNull(),
@@ -295,6 +299,11 @@ export const pickLists = pgTable(
     index("pick_lists_branch_status_idx").on(t.branchId, t.status),
     index("pick_lists_wave_idx").on(t.branchId, t.waveNo),
     index("pick_lists_ref_idx").on(t.refType, t.refId),
+    index("pick_lists_location_id_idx").on(t.locationId),
+    /** One live pick list per document (task 6.4). */
+    uniqueIndex("pick_lists_live_ref_uq")
+      .on(t.refType, t.refId)
+      .where(sql`${t.status} <> 'cancelled'`),
     index("pick_lists_assigned_to_idx").on(t.assignedTo),
     index("pick_lists_created_by_idx").on(t.createdBy),
   ],
@@ -384,7 +393,8 @@ export const shipments = pgTable(
   (t) => [
     index("shipments_to_status_idx").on(t.toBranchId, t.status),
     index("shipments_from_status_idx").on(t.fromBranchId, t.status),
-    index("shipments_transfer_id_idx").on(t.transferId),
+    /** A transfer ships once (task 6.4). */
+    uniqueIndex("shipments_transfer_uq").on(t.transferId),
     index("shipments_vehicle_id_idx").on(t.vehicleId),
     index("shipments_driver_id_idx").on(t.driverId),
     index("shipments_dispatched_by_idx").on(t.dispatchedBy),

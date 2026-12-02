@@ -21,6 +21,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
 
 export interface JobData {
@@ -155,6 +156,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "15 * * * *",
     retryLimit: 3,
     run: async () => ({ ...(await checkGuidelineTimers()) }),
+  },
+  {
+    name: "replenishment-auto",
+    label: "Branch replenishment",
+    description:
+      "Each night, drafts a replenishment request for every store that names its warehouse, from its min/max and sales (WMS-04).",
+    schedule: "40 2 * * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await generateAll(systemContext(`job:replenishment-auto:${newId()}`))),
+    }),
   },
   {
     name: "points-expiry",

@@ -40,6 +40,7 @@ import {
 import { resolveLocation } from "./locations.service";
 import { branchRefs, isBranchVisible, lineVariants, requireLineVariant } from "./scope";
 import * as ledger from "./stock-ledger.service";
+import * as links from "../warehouse/transfer-links.repository";
 import * as transfersRepository from "./transfers.repository";
 import type { TransferItemBatchRow, TransferItemRow, TransferRow } from "./transfers.repository";
 
@@ -179,6 +180,18 @@ async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<
   return row;
 }
 
+/** WMS-06/07: a transfer travelling with a shipment is dispatched and received there. */
+async function assertNoShipment(transferId: string, action: "dispatch" | "receive" | "cancel") {
+  const shipment = await links.shipmentOfTransfer(db, transferId);
+  if (shipment) {
+    throw ruleError(
+      BUSINESS_RULES.TRANSFER_HAS_SHIPMENT,
+      `This transfer travels with shipment ${shipment.number}; ${action} it there`,
+      { shipmentId: shipment.id },
+    );
+  }
+}
+
 async function requireActiveBranches(database: Tx | typeof db, ids: readonly string[]) {
   const states = await transfersRepository.branchStates(database, ids);
   return ids.map((id) => {
@@ -221,15 +234,17 @@ export function get(context: AuthedContext, id: string): Promise<TransferDto> {
  * Requests a transfer. Either side may raise it — the branch that needs the stock or the branch
  * that sends it — so the requester must work in one of the two branches. Idempotent on `id`.
  */
+export interface CreateTransferInput {
+  id: string;
+  fromBranchId: string;
+  toBranchId: string;
+  notes: string | null;
+  lines: readonly { variantId: string; qtyMilli: number }[];
+}
+
 export async function create(
   context: AuthedContext,
-  body: {
-    id: string;
-    fromBranchId: string;
-    toBranchId: string;
-    notes: string | null;
-    lines: readonly { variantId: string; qtyMilli: number }[];
-  },
+  body: CreateTransferInput,
 ): Promise<{ transfer: TransferDto; created: boolean }> {
   const existing = await transfersRepository.findTransfer(db, body.id);
   if (existing) {
@@ -239,53 +254,61 @@ export async function create(
   if (!isBranchVisible(context, body.fromBranchId) && !isBranchVisible(context, body.toBranchId)) {
     throw forbidden("You can only request transfers from or to your own branches");
   }
-  await requireActiveBranches(db, [body.fromBranchId, body.toBranchId]);
+  await db.transaction((tx) => createIn(tx, context, body));
+  return { transfer: await reload(context, body.id), created: true };
+}
+
+/** Requests a transfer inside the caller's transaction (replenishment, cross-dock). */
+export async function createIn(
+  tx: Tx,
+  context: AuthedContext,
+  body: CreateTransferInput,
+): Promise<{ number: string }> {
+  await requireActiveBranches(tx, [body.fromBranchId, body.toBranchId]);
   const variants = await stockVariants(
-    db,
+    tx,
     body.lines.map((line) => line.variantId),
   );
   for (const line of body.lines) {
     assertWholeQty(requireStockVariant(variants, line.variantId), line.qtyMilli);
   }
-  await db.transaction(async (tx) => {
-    const number = await issueNumber(tx, {
-      branchId: body.fromBranchId,
-      docType: "transfer",
-      businessDate: today(),
-    });
-    await transfersRepository.insertTransfer(
-      tx,
-      {
-        id: body.id,
-        number,
-        fromBranchId: body.fromBranchId,
-        toBranchId: body.toBranchId,
-        status: "requested",
-        notes: body.notes,
-        requestedBy: context.actor.id,
-      },
-      body.lines.map((line, index) => ({
-        id: newId(),
-        transferId: body.id,
-        lineNo: index + 1,
-        variantId: line.variantId,
-        qtyMilli: line.qtyMilli,
-      })),
-    );
-    await audit.record(tx, context, {
-      action: "transfer.requested",
-      entityType: "transfer",
-      entityId: body.id,
-      branchId: body.fromBranchId,
-      after: {
-        number,
-        fromBranchId: body.fromBranchId,
-        toBranchId: body.toBranchId,
-        lines: body.lines.length,
-      },
-    });
+  const number = await issueNumber(tx, {
+    branchId: body.fromBranchId,
+    docType: "transfer",
+    businessDate: today(),
   });
-  return { transfer: await reload(context, body.id), created: true };
+  await transfersRepository.insertTransfer(
+    tx,
+    {
+      id: body.id,
+      number,
+      fromBranchId: body.fromBranchId,
+      toBranchId: body.toBranchId,
+      status: "requested",
+      notes: body.notes,
+      requestedBy: context.actor.id,
+    },
+    body.lines.map((line, index) => ({
+      id: newId(),
+      transferId: body.id,
+      lineNo: index + 1,
+      variantId: line.variantId,
+      qtyMilli: line.qtyMilli,
+    })),
+  );
+  await audit.record(tx, context, {
+    action: "transfer.requested",
+    entityType: "transfer",
+    entityId: body.id,
+    branchId: body.fromBranchId,
+    after: {
+      number,
+      fromBranchId: body.fromBranchId,
+      toBranchId: body.toBranchId,
+      lines: body.lines.length,
+    },
+  });
+  return { number };
 }
 
 /** Matches the body's lines to the transfer's lines; every expected line must be listed once. */
@@ -318,129 +341,142 @@ function matchLines<L extends { itemId: string }>(
  * Dispatches a requested transfer from the sending branch: each line leaves at the sender's
  * average cost (`transfer_out`), from the batch named or first-expiry-first-out.
  */
+export interface DispatchTransferInput {
+  fromLocationId: string | null;
+  vehicleNo?: string | null | undefined;
+  carrierName?: string | null | undefined;
+  lines: readonly { itemId: string; qtyMilli: number; batchId: string | null }[];
+}
+
 export async function dispatch(
   context: AuthedContext,
   id: string,
-  body: {
-    fromLocationId: string | null;
-    vehicleNo?: string | null | undefined;
-    carrierName?: string | null | undefined;
-    lines: readonly { itemId: string; qtyMilli: number; batchId: string | null }[];
-  },
+  body: DispatchTransferInput,
 ): Promise<TransferDto> {
-  await db.transaction(async (tx) => {
-    const transfer = await lockVisible(tx, context, id);
-    if (!isBranchVisible(context, transfer.fromBranchId)) {
-      throw forbidden("Only the sending branch can dispatch this transfer");
+  await assertNoShipment(id, "dispatch");
+  await db.transaction((tx) => dispatchIn(tx, context, id, body));
+  return reload(context, id);
+}
+
+/** Dispatches inside the caller's transaction (a shipment dispatches its transfer). */
+export async function dispatchIn(
+  tx: Tx,
+  context: AuthedContext,
+  id: string,
+  body: DispatchTransferInput,
+): Promise<{ challanNo: string }> {
+  const transfer = await lockVisible(tx, context, id);
+  if (!isBranchVisible(context, transfer.fromBranchId)) {
+    throw forbidden("Only the sending branch can dispatch this transfer");
+  }
+  if (transfer.status !== "requested") {
+    throw invalidState("Only a requested transfer can be dispatched", transfer.status);
+  }
+  const [, toBranch] = await requireActiveBranches(tx, [
+    transfer.fromBranchId,
+    transfer.toBranchId,
+  ]);
+  const items = await transfersRepository.itemsOf(tx, [id]);
+  const lines = matchLines(items, body.lines, () => true);
+  for (const [index, line] of body.lines.entries()) {
+    const item = items.find((candidate) => candidate.id === line.itemId);
+    if (item && line.qtyMilli > item.qtyMilli) {
+      throw invalid(`lines.${index}.qtyMilli`, "More than was requested");
     }
-    if (transfer.status !== "requested") {
-      throw invalidState("Only a requested transfer can be dispatched", transfer.status);
+  }
+  if (body.lines.every((line) => line.qtyMilli === 0)) {
+    throw invalid("lines", "Nothing is being sent; cancel the transfer instead");
+  }
+  const location = await resolveLocation(tx, transfer.fromBranchId, body.fromLocationId);
+  const businessDate = today();
+  await ledger.lockVariants(
+    tx,
+    transfer.fromBranchId,
+    items.map((item) => item.variantId),
+  );
+  let valuePaisa = paisa(0);
+  for (const item of items) {
+    const line = lines.get(item.id);
+    if (!line || line.qtyMilli === 0) {
+      await transfersRepository.updateItem(tx, item.id, { dispatchedMilli: 0 });
+      continue;
     }
-    const [, toBranch] = await requireActiveBranches(tx, [
-      transfer.fromBranchId,
-      transfer.toBranchId,
-    ]);
-    const items = await transfersRepository.itemsOf(tx, [id]);
-    const lines = matchLines(items, body.lines, () => true);
-    for (const [index, line] of body.lines.entries()) {
-      const item = items.find((candidate) => candidate.id === line.itemId);
-      if (item && line.qtyMilli > item.qtyMilli) {
-        throw invalid(`lines.${index}.qtyMilli`, "More than was requested");
-      }
-    }
-    if (body.lines.every((line) => line.qtyMilli === 0)) {
-      throw invalid("lines", "Nothing is being sent; cancel the transfer instead");
-    }
-    const location = await resolveLocation(tx, transfer.fromBranchId, body.fromLocationId);
-    const businessDate = today();
-    await ledger.lockVariants(
-      tx,
-      transfer.fromBranchId,
-      items.map((item) => item.variantId),
-    );
-    let valuePaisa = paisa(0);
-    for (const item of items) {
-      const line = lines.get(item.id);
-      if (!line || line.qtyMilli === 0) {
-        await transfersRepository.updateItem(tx, item.id, { dispatchedMilli: 0 });
-        continue;
-      }
-      const issued = await ledger.issue(tx, context, {
-        branchId: transfer.fromBranchId,
-        locationId: location.id,
-        variantId: item.variantId,
-        type: "transfer_out",
-        qtyMilli: line.qtyMilli,
-        batchId: line.batchId,
-        ref: {
-          refType: REF_TYPE,
-          refId: id,
-          businessDate,
-          note: `To ${toBranch?.code ?? "branch"}`,
-        },
-      });
-      await transfersRepository.updateItem(tx, item.id, {
-        dispatchedMilli: line.qtyMilli,
-        unitCostPaisa: issued.unitCostPaisa,
-      });
-      await transfersRepository.insertItemBatches(
-        tx,
-        issued.parts.map((part) => ({
-          id: newId(),
-          transferItemId: item.id,
-          batchId: part.batchId,
-          qtyMilli: part.qtyMilli,
-        })),
-      );
-      valuePaisa = addPaisa(valuePaisa, issued.valuePaisa as Paisa);
-    }
-    // ACC-02: the goods leave the sender's inventory and are in transit (no branch) at cost.
-    if (valuePaisa > 0) {
-      await posting.post(tx, context, {
-        sourceType: "transfer_dispatch",
-        sourceId: id,
+    const issued = await ledger.issue(tx, context, {
+      branchId: transfer.fromBranchId,
+      locationId: location.id,
+      variantId: item.variantId,
+      type: "transfer_out",
+      qtyMilli: line.qtyMilli,
+      batchId: line.batchId,
+      ref: {
+        refType: REF_TYPE,
+        refId: id,
         businessDate,
-        branchId: transfer.fromBranchId,
-        memo: `Transfer ${transfer.number} dispatched`,
-        lines: [
-          { account: "inventory", debitPaisa: valuePaisa, branchId: null, memo: "In transit" },
-          { account: "inventory", creditPaisa: valuePaisa },
-        ],
-      });
-    }
-    // VAT-10: the Mushak-6.5 challan that travels with the goods, numbered by the sender.
-    const challanNo = await issueNumber(tx, {
-      branchId: transfer.fromBranchId,
-      docType: "vat_transfer_challan",
-      businessDate,
-    });
-    await transfersRepository.updateTransfer(tx, id, {
-      status: "dispatched",
-      challanNo,
-      vehicleNo: body.vehicleNo ?? null,
-      carrierName: body.carrierName ?? null,
-      fromLocationId: location.id,
-      dispatchDate: businessDate,
-      dispatchedBy: context.actor.id,
-      dispatchedAt: new Date(),
-    });
-    await audit.record(tx, context, {
-      action: "transfer.dispatched",
-      entityType: "transfer",
-      entityId: id,
-      branchId: transfer.fromBranchId,
-      before: { status: transfer.status },
-      after: {
-        status: "dispatched",
-        number: transfer.number,
-        challanNo,
-        location: location.code,
-        valuePaisa,
-        lines: body.lines.filter((line) => line.qtyMilli > 0).length,
+        note: `To ${toBranch?.code ?? "branch"}`,
       },
     });
+    await transfersRepository.updateItem(tx, item.id, {
+      dispatchedMilli: line.qtyMilli,
+      unitCostPaisa: issued.unitCostPaisa,
+    });
+    await transfersRepository.insertItemBatches(
+      tx,
+      issued.parts.map((part) => ({
+        id: newId(),
+        transferItemId: item.id,
+        batchId: part.batchId,
+        qtyMilli: part.qtyMilli,
+      })),
+    );
+    valuePaisa = addPaisa(valuePaisa, issued.valuePaisa as Paisa);
+  }
+  // ACC-02: the goods leave the sender's inventory and are in transit (no branch) at cost.
+  if (valuePaisa > 0) {
+    await posting.post(tx, context, {
+      sourceType: "transfer_dispatch",
+      sourceId: id,
+      businessDate,
+      branchId: transfer.fromBranchId,
+      memo: `Transfer ${transfer.number} dispatched`,
+      lines: [
+        { account: "inventory", debitPaisa: valuePaisa, branchId: null, memo: "In transit" },
+        { account: "inventory", creditPaisa: valuePaisa },
+      ],
+    });
+  }
+  // VAT-10: the Mushak-6.5 challan that travels with the goods, numbered by the sender.
+  const challanNo = await issueNumber(tx, {
+    branchId: transfer.fromBranchId,
+    docType: "vat_transfer_challan",
+    businessDate,
   });
-  return reload(context, id);
+  await transfersRepository.updateTransfer(tx, id, {
+    status: "dispatched",
+    challanNo,
+    vehicleNo: body.vehicleNo ?? null,
+    carrierName: body.carrierName ?? null,
+    fromLocationId: location.id,
+    dispatchDate: businessDate,
+    dispatchedBy: context.actor.id,
+    dispatchedAt: new Date(),
+  });
+  await audit.record(tx, context, {
+    action: "transfer.dispatched",
+    entityType: "transfer",
+    entityId: id,
+    branchId: transfer.fromBranchId,
+    before: { status: transfer.status },
+    after: {
+      status: "dispatched",
+      number: transfer.number,
+      challanNo,
+      location: location.code,
+      valuePaisa,
+      lines: body.lines.filter((line) => line.qtyMilli > 0).length,
+    },
+  });
+  await links.syncReplenishment(tx, id, "dispatched");
+  return { challanNo };
 }
 
 /**
@@ -449,163 +485,176 @@ export async function dispatch(
  * is raised as ONE pending `transit_loss` adjustment at the receiving branch; approving it writes
  * the missing units off, rejecting it leaves them on the books to be looked for.
  */
+export interface ReceiveTransferInput {
+  toLocationId: string | null;
+  lines: readonly { itemId: string; receivedMilli: number }[];
+  note: string | null;
+}
+
 export async function receive(
   context: AuthedContext,
   id: string,
-  body: {
-    toLocationId: string | null;
-    lines: readonly { itemId: string; receivedMilli: number }[];
-    note: string | null;
-  },
+  body: ReceiveTransferInput,
 ): Promise<TransferDto> {
-  await db.transaction(async (tx) => {
-    const transfer = await lockVisible(tx, context, id);
-    if (!isBranchVisible(context, transfer.toBranchId)) {
-      throw forbidden("Only the receiving branch can receive this transfer");
+  await assertNoShipment(id, "receive");
+  await db.transaction((tx) => receiveIn(tx, context, id, body));
+  return reload(context, id);
+}
+
+/** Receives inside the caller's transaction (a shipment receives its transfer). */
+export async function receiveIn(
+  tx: Tx,
+  context: AuthedContext,
+  id: string,
+  body: ReceiveTransferInput,
+): Promise<{ locationId: string }> {
+  const transfer = await lockVisible(tx, context, id);
+  if (!isBranchVisible(context, transfer.toBranchId)) {
+    throw forbidden("Only the receiving branch can receive this transfer");
+  }
+  if (transfer.status !== "dispatched") {
+    throw invalidState("Only a dispatched transfer can be received", transfer.status);
+  }
+  const items = await transfersRepository.itemsOf(tx, [id]);
+  const lines = matchLines(items, body.lines, (item) => (item.dispatchedMilli ?? 0) > 0);
+  const variants = await stockVariants(
+    tx,
+    items.map((item) => item.variantId),
+  );
+  for (const [index, line] of body.lines.entries()) {
+    const item = items.find((candidate) => candidate.id === line.itemId);
+    if (!item) continue;
+    if (line.receivedMilli > (item.dispatchedMilli ?? 0)) {
+      throw invalid(`lines.${index}.receivedMilli`, "More than was dispatched");
     }
-    if (transfer.status !== "dispatched") {
-      throw invalidState("Only a dispatched transfer can be received", transfer.status);
-    }
-    const items = await transfersRepository.itemsOf(tx, [id]);
-    const lines = matchLines(items, body.lines, (item) => (item.dispatchedMilli ?? 0) > 0);
-    const variants = await stockVariants(
-      tx,
-      items.map((item) => item.variantId),
-    );
-    for (const [index, line] of body.lines.entries()) {
-      const item = items.find((candidate) => candidate.id === line.itemId);
-      if (!item) continue;
-      if (line.receivedMilli > (item.dispatchedMilli ?? 0)) {
-        throw invalid(`lines.${index}.receivedMilli`, "More than was dispatched");
-      }
-      assertWholeQty(requireStockVariant(variants, item.variantId), line.receivedMilli);
-    }
-    const location = await resolveLocation(tx, transfer.toBranchId, body.toLocationId);
-    const businessDate = today();
-    const parts = await transfersRepository.itemBatchesOf(
-      tx,
-      items.map((item) => item.id),
-    );
-    const senderBatches = await batchInfos(
-      tx,
-      parts.map((part) => part.batchId),
-    );
-    await ledger.lockVariants(
-      tx,
-      transfer.toBranchId,
-      items.map((item) => item.variantId),
-    );
-    const shortages: TransitLossLine[] = [];
-    let shortMilli = 0;
-    let receivedValuePaisa = paisa(0);
-    for (const item of items) {
-      const dispatched = item.dispatchedMilli ?? 0;
-      const received = lines.get(item.id)?.receivedMilli ?? 0;
-      const arrived: { batchId: string | null; qtyMilli: number; expiryDate: string | null }[] = [];
-      for (const part of parts.filter((candidate) => candidate.transferItemId === item.id)) {
-        const senderBatch = part.batchId ? senderBatches.get(part.batchId) : undefined;
-        const result = await ledger.receive(tx, context, {
-          branchId: transfer.toBranchId,
-          locationId: location.id,
-          variantId: item.variantId,
-          type: "transfer_in",
-          qtyMilli: part.qtyMilli,
-          valuePaisa: partValue(item.unitCostPaisa, part.qtyMilli),
-          newBatch: senderBatch
-            ? {
-                batchNo: senderBatch.batchNo,
-                expiryDate: senderBatch.expiryDate,
-                manufactureDate: senderBatch.manufactureDate,
-                mrpPaisa: senderBatch.mrpPaisa,
-              }
-            : null,
-          ref: { refType: REF_TYPE, refId: id, businessDate, note: body.note },
-        });
-        receivedValuePaisa = addPaisa(receivedValuePaisa, paisa(result.valuePaisa));
-        if (result.batchId) {
-          await transfersRepository.setReceivedBatch(tx, part.id, result.batchId);
-        }
-        arrived.push({
-          batchId: result.batchId,
-          qtyMilli: part.qtyMilli,
-          expiryDate: senderBatch?.expiryDate ?? null,
-        });
-      }
-      await transfersRepository.updateItem(tx, item.id, { receivedMilli: received });
-      // The receiver reports one quantity per line; a shortage is taken from the batches that
-      // expire last, so the stock that stays on the books is the stock to sell first.
-      let missing = dispatched - received;
-      shortMilli += missing;
-      for (const part of arrived.sort(latestExpiryFirst)) {
-        if (missing === 0) break;
-        const take = Math.min(missing, part.qtyMilli);
-        shortages.push({
-          variantId: item.variantId,
-          locationId: location.id,
-          batchId: part.batchId,
-          shortMilli: take,
-        });
-        missing -= take;
-      }
-    }
-    const shortage =
-      shortages.length > 0
-        ? await raiseTransitLoss(tx, context, {
-            branchId: transfer.toBranchId,
-            transferId: id,
-            transferNumber: transfer.number,
-            businessDate,
-            lines: shortages,
-          })
-        : null;
-    // ACC-02: the goods in transit join the receiver's inventory; a paisa of rounding between the
-    // dispatched and received values goes to COGS. Shortages are written off by their adjustment.
-    const inTransit = await posting.postedAmount(tx, "transfer_dispatch", id);
-    if (inTransit > 0 || receivedValuePaisa > 0) {
-      const rounding = subtractPaisa(receivedValuePaisa, paisa(inTransit));
-      await posting.post(tx, context, {
-        sourceType: "transfer_receipt",
-        sourceId: id,
-        businessDate,
+    assertWholeQty(requireStockVariant(variants, item.variantId), line.receivedMilli);
+  }
+  const location = await resolveLocation(tx, transfer.toBranchId, body.toLocationId);
+  const businessDate = today();
+  const parts = await transfersRepository.itemBatchesOf(
+    tx,
+    items.map((item) => item.id),
+  );
+  const senderBatches = await batchInfos(
+    tx,
+    parts.map((part) => part.batchId),
+  );
+  await ledger.lockVariants(
+    tx,
+    transfer.toBranchId,
+    items.map((item) => item.variantId),
+  );
+  const shortages: TransitLossLine[] = [];
+  let shortMilli = 0;
+  let receivedValuePaisa = paisa(0);
+  for (const item of items) {
+    const dispatched = item.dispatchedMilli ?? 0;
+    const received = lines.get(item.id)?.receivedMilli ?? 0;
+    const arrived: { batchId: string | null; qtyMilli: number; expiryDate: string | null }[] = [];
+    for (const part of parts.filter((candidate) => candidate.transferItemId === item.id)) {
+      const senderBatch = part.batchId ? senderBatches.get(part.batchId) : undefined;
+      const result = await ledger.receive(tx, context, {
         branchId: transfer.toBranchId,
-        memo: `Transfer ${transfer.number} received`,
-        lines: [
-          { account: "inventory", debitPaisa: receivedValuePaisa },
-          { account: "inventory", creditPaisa: inTransit, branchId: null, memo: "In transit" },
-          rounding > 0
-            ? { account: "cogs", creditPaisa: rounding, memo: "Transfer rounding" }
-            : { account: "cogs", debitPaisa: -rounding, memo: "Transfer rounding" },
-        ],
+        locationId: location.id,
+        variantId: item.variantId,
+        type: "transfer_in",
+        qtyMilli: part.qtyMilli,
+        valuePaisa: partValue(item.unitCostPaisa, part.qtyMilli),
+        newBatch: senderBatch
+          ? {
+              batchNo: senderBatch.batchNo,
+              expiryDate: senderBatch.expiryDate,
+              manufactureDate: senderBatch.manufactureDate,
+              mrpPaisa: senderBatch.mrpPaisa,
+            }
+          : null,
+        ref: { refType: REF_TYPE, refId: id, businessDate, note: body.note },
+      });
+      receivedValuePaisa = addPaisa(receivedValuePaisa, paisa(result.valuePaisa));
+      if (result.batchId) {
+        await transfersRepository.setReceivedBatch(tx, part.id, result.batchId);
+      }
+      arrived.push({
+        batchId: result.batchId,
+        qtyMilli: part.qtyMilli,
+        expiryDate: senderBatch?.expiryDate ?? null,
       });
     }
-    await transfersRepository.updateTransfer(tx, id, {
-      status: "received",
-      toLocationId: location.id,
-      receiveDate: businessDate,
-      receiveNote: body.note,
-      shortageAdjustmentId: shortage?.id ?? null,
-      receivedBy: context.actor.id,
-      receivedAt: new Date(),
-    });
-    await audit.record(tx, context, {
-      action: "transfer.received",
-      entityType: "transfer",
-      entityId: id,
+    await transfersRepository.updateItem(tx, item.id, { receivedMilli: received });
+    // The receiver reports one quantity per line; a shortage is taken from the batches that
+    // expire last, so the stock that stays on the books is the stock to sell first.
+    let missing = dispatched - received;
+    shortMilli += missing;
+    for (const part of arrived.sort(latestExpiryFirst)) {
+      if (missing === 0) break;
+      const take = Math.min(missing, part.qtyMilli);
+      shortages.push({
+        variantId: item.variantId,
+        locationId: location.id,
+        batchId: part.batchId,
+        shortMilli: take,
+      });
+      missing -= take;
+    }
+  }
+  const shortage =
+    shortages.length > 0
+      ? await raiseTransitLoss(tx, context, {
+          branchId: transfer.toBranchId,
+          transferId: id,
+          transferNumber: transfer.number,
+          businessDate,
+          lines: shortages,
+        })
+      : null;
+  // ACC-02: the goods in transit join the receiver's inventory; a paisa of rounding between the
+  // dispatched and received values goes to COGS. Shortages are written off by their adjustment.
+  const inTransit = await posting.postedAmount(tx, "transfer_dispatch", id);
+  if (inTransit > 0 || receivedValuePaisa > 0) {
+    const rounding = subtractPaisa(receivedValuePaisa, paisa(inTransit));
+    await posting.post(tx, context, {
+      sourceType: "transfer_receipt",
+      sourceId: id,
+      businessDate,
       branchId: transfer.toBranchId,
-      before: { status: transfer.status },
-      after: {
-        status: "received",
-        number: transfer.number,
-        location: location.code,
-        shortMilli,
-        shortageAdjustmentId: shortage?.id ?? null,
-        shortageAdjustmentNumber: shortage?.number ?? null,
-        shortageValuePaisa: shortage?.valuePaisa ?? 0,
-      },
-      reason: body.note,
+      memo: `Transfer ${transfer.number} received`,
+      lines: [
+        { account: "inventory", debitPaisa: receivedValuePaisa },
+        { account: "inventory", creditPaisa: inTransit, branchId: null, memo: "In transit" },
+        rounding > 0
+          ? { account: "cogs", creditPaisa: rounding, memo: "Transfer rounding" }
+          : { account: "cogs", debitPaisa: -rounding, memo: "Transfer rounding" },
+      ],
     });
+  }
+  await transfersRepository.updateTransfer(tx, id, {
+    status: "received",
+    toLocationId: location.id,
+    receiveDate: businessDate,
+    receiveNote: body.note,
+    shortageAdjustmentId: shortage?.id ?? null,
+    receivedBy: context.actor.id,
+    receivedAt: new Date(),
   });
-  return reload(context, id);
+  await audit.record(tx, context, {
+    action: "transfer.received",
+    entityType: "transfer",
+    entityId: id,
+    branchId: transfer.toBranchId,
+    before: { status: transfer.status },
+    after: {
+      status: "received",
+      number: transfer.number,
+      location: location.code,
+      shortMilli,
+      shortageAdjustmentId: shortage?.id ?? null,
+      shortageAdjustmentNumber: shortage?.number ?? null,
+      shortageValuePaisa: shortage?.valuePaisa ?? 0,
+    },
+    reason: body.note,
+  });
+  await links.syncReplenishment(tx, id, "received");
+  return { locationId: location.id };
 }
 
 /** Cancels a transfer nobody has dispatched yet; either branch may. */
@@ -614,10 +663,15 @@ export async function cancel(
   id: string,
   reason: string,
 ): Promise<TransferDto> {
+  await assertNoShipment(id, "cancel");
   await db.transaction(async (tx) => {
     const transfer = await lockVisible(tx, context, id);
     if (transfer.status !== "requested") {
       throw invalidState("Only a requested transfer can be cancelled", transfer.status);
+    }
+    const pickList = await links.livePickListOfTransfer(tx, id);
+    if (pickList) {
+      throw invalidState(`Cancel pick list ${pickList.number} first`, transfer.status);
     }
     await transfersRepository.updateTransfer(tx, id, {
       status: "cancelled",
@@ -634,6 +688,7 @@ export async function cancel(
       after: { status: "cancelled", number: transfer.number },
       reason,
     });
+    await links.syncReplenishment(tx, id, "cancelled");
   });
   return reload(context, id);
 }
