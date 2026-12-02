@@ -255,16 +255,13 @@ export async function create(
   }
   const row = await db.transaction(async (tx) => {
     await lockVariants(tx, location.branchId, [body.variantId]);
+    // Units already on open tasks are spoken for: a manual task takes only what is left.
+    const key = { locationId: location.id, variantId: body.variantId, batchId: body.batchId };
     await binLedger.assertUnbinned(tx, {
-      locationId: location.id,
-      variantId: body.variantId,
-      batchId: body.batchId,
+      ...key,
       qtyMilli: body.qtyMilli,
-      locationLevelMilli: await repository.locationLevel(tx, {
-        locationId: location.id,
-        variantId: body.variantId,
-        batchId: body.batchId,
-      }),
+      locationLevelMilli:
+        (await repository.locationLevel(tx, key)) - (await repository.openTaskQty(tx, key)),
     });
     const task = await openTask(tx, context, {
       id: body.id,

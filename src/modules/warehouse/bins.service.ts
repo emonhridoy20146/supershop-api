@@ -445,7 +445,7 @@ export async function unbinned(
     { locationId: location.id, variantId: query.variantId, q: query.q },
     { page: query.page, pageSize: query.pageSize, direction: query.sort.direction },
   );
-  const [variantMap, batchMap] = await Promise.all([
+  const [variantMap, batchMap, tasks] = await Promise.all([
     lineVariants(
       db,
       result.rows.map((row) => row.variantId),
@@ -454,6 +454,7 @@ export async function unbinned(
       db,
       result.rows.map((row) => row.batchId),
     ),
+    repository.openTaskQtys(db, location.id),
   ]);
   return {
     rows: result.rows.map((row) => ({
@@ -463,6 +464,7 @@ export async function unbinned(
       onHandMilli: row.onHandMilli,
       binnedMilli: row.binnedMilli,
       unbinnedMilli: row.onHandMilli - row.binnedMilli,
+      openTaskMilli: tasks.get(`${row.variantId}:${row.batchId ?? "-"}`) ?? 0,
     })),
     total: result.total,
   };

@@ -758,3 +758,36 @@ export async function findLocationByCode(database: DbOrTx, branchId: string, cod
     .where(and(eq(locations.branchId, branchId), eq(locations.code, code)));
   return row;
 }
+
+/** Units of a SKU and batch already on open put-away tasks of a location. */
+export async function openTaskQty(
+  database: DbOrTx,
+  key: { locationId: string; variantId: string; batchId: string | null },
+): Promise<number> {
+  const [row] = await database
+    .select({ qty: sql<string>`coalesce(sum(${putawayTasks.qtyMilli}), 0)` })
+    .from(putawayTasks)
+    .where(
+      and(
+        eq(putawayTasks.locationId, key.locationId),
+        eq(putawayTasks.variantId, key.variantId),
+        sql`${putawayTasks.batchId} is not distinct from ${key.batchId}`,
+        eq(putawayTasks.status, "open"),
+      ),
+    );
+  return Number(row?.qty ?? 0);
+}
+
+/** Open put-away units per SKU and batch of a location. */
+export async function openTaskQtys(database: DbOrTx, locationId: string) {
+  const rows = await database
+    .select({
+      variantId: putawayTasks.variantId,
+      batchId: putawayTasks.batchId,
+      qty: sql<string>`sum(${putawayTasks.qtyMilli})`,
+    })
+    .from(putawayTasks)
+    .where(and(eq(putawayTasks.locationId, locationId), eq(putawayTasks.status, "open")))
+    .groupBy(putawayTasks.variantId, putawayTasks.batchId);
+  return new Map(rows.map((row) => [`${row.variantId}:${row.batchId ?? "-"}`, Number(row.qty)]));
+}

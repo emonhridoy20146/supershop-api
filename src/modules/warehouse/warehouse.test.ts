@@ -338,6 +338,35 @@ describe("put-away (WMS-03)", () => {
     await expectLevelsMatchMovements(a.variantId);
   });
 
+  it("does not promise the same unbinned units to two tasks", async () => {
+    const { owner, a, receive, floor } = await warehouse();
+    const receipt = await receive(10_000);
+    const manual = (qtyMilli: number) =>
+      request(app)
+        .post("/api/v1/putaway-tasks")
+        .set(owner.headers)
+        .send({ id: newId(), locationId: floor, variantId: a.variantId, qtyMilli });
+    // The receipt's own task already covers all 10.
+    expect((await manual(1000)).body.error.details.rule).toBe("BIN_STOCK_SHORT");
+    const [task] = (await tasks(owner.headers, `goodsReceiptId=${receipt.id}`)).body.data;
+    await request(app)
+      .post(`/api/v1/putaway-tasks/${task.id}/cancel`)
+      .set(owner.headers)
+      .send({ reason: "Re-planned by hand" });
+    expect((await manual(6000)).status).toBe(201);
+    const over = await manual(5000);
+    expect(over.body.error.details).toMatchObject({
+      rule: "BIN_STOCK_SHORT",
+      availableMilli: 4000,
+    });
+    const unbinned = await request(app)
+      .get(`/api/v1/bins/unbinned?locationId=${floor}`)
+      .set(owner.headers);
+    expect(unbinned.body.data).toEqual([
+      expect.objectContaining({ unbinnedMilli: 10_000, openTaskMilli: 6000 }),
+    ]);
+  });
+
   it("suggests a bin in the zone of the product's category", async () => {
     const { owner, branch, a, receive } = await warehouse();
     const [product] = await db
