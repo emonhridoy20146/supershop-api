@@ -13,6 +13,8 @@
  * is a return of that sale: cash on delivery not yet taken is simply no longer due.
  */
 import {
+  formatBdAddress,
+  type StoreAddress,
   type CodHeldDto,
   type OrderRiderDto,
   addPaisa,
@@ -525,7 +527,7 @@ export async function pack(context: AuthedContext, id: string): Promise<OrderDto
     }
     const terminalId = await ordersRepository.onlineTerminalOf(tx, order.branchId, newId);
     const saleId = newId();
-    const address = order.address as { line?: string; area?: string } | null;
+    const address = order.address as Partial<StoreAddress> | null;
     await writeSale(tx, context, {
       branchId: order.branchId,
       terminalId,
@@ -539,7 +541,13 @@ export async function pack(context: AuthedContext, id: string): Promise<OrderDto
         buyer: address?.line
           ? {
               name: order.contactName,
-              address: [address.line, address.area].filter(Boolean).join(", "),
+              address: formatBdAddress({
+                line: address.line,
+                area: address.area ?? "",
+                upazila: address.upazila,
+                district: address.district,
+                postcode: address.postcode,
+              }),
               bin: null,
             }
           : null,

@@ -28,6 +28,7 @@ import {
   type StoreZoneDto,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
+import { findSession } from "../auth/session.repository";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
@@ -443,6 +444,9 @@ export async function checkout(
     return { order: await orderOf(customerId, body.id), created: false };
   }
   const now = new Date();
+  // ONL-25: the customer's own orders come from the web storefront or the app (mobile session).
+  const session = await findSession(db, context.actor.sessionId);
+  const source = session?.client === "mobile" ? "app" : "web";
   await db.transaction(async (tx) => {
     if (body.slotId) await storeRepository.lockSlot(tx, body.slotId);
     const {
@@ -474,6 +478,7 @@ export async function checkout(
       slot,
       now,
       enteredBy: null,
+      source,
     });
     await storeRepository.clearCart(tx, customerId);
     await audit.record(tx, context, {

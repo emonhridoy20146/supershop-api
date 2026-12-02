@@ -21,6 +21,7 @@ async function toDto(row: BusinessRow): Promise<BusinessDto> {
     bin: row.bin,
     tin: row.tin,
     tradeLicenceNo: row.tradeLicenceNo,
+    dbid: row.dbid,
     vatRegistered: row.vatRegistered,
     defaultVatRateBp: row.defaultVatRateBp,
     pricesIncludeVat: true,

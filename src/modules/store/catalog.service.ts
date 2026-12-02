@@ -108,15 +108,23 @@ export async function zones(branchId: string): Promise<StoreZoneDto[]> {
 
 const norm = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** The zone that serves an address: by area name, else by postcode (ONL-03). */
+/**
+ * The zone that serves an address (ONL-03, ONL-35): by area (union/ward/area) name, else by
+ * upazila/thana name, else by postcode.
+ */
 export function zoneServing(
   zoneRows: readonly StoreZoneDto[],
-  address: { area?: string | undefined; postcode?: string | undefined },
+  address: {
+    area?: string | undefined;
+    upazila?: string | undefined;
+    postcode?: string | undefined;
+  },
 ): StoreZoneDto | null {
-  if (address.area) {
-    const area = norm(address.area);
-    const byArea = zoneRows.find((zone) => zone.areas.some((name) => norm(name) === area));
-    if (byArea) return byArea;
+  for (const place of [address.area, address.upazila]) {
+    if (!place) continue;
+    const wanted = norm(place);
+    const byName = zoneRows.find((zone) => zone.areas.some((name) => norm(name) === wanted));
+    if (byName) return byName;
   }
   if (address.postcode) {
     const byPostcode = zoneRows.find((zone) => zone.postcodes.includes(address.postcode ?? ""));
@@ -128,6 +136,7 @@ export function zoneServing(
 /** Which online branch's zone serves an address (the order is routed there). */
 export async function matchZone(query: {
   area?: string | undefined;
+  upazila?: string | undefined;
   postcode?: string | undefined;
 }): Promise<StoreZoneDto | null> {
   const online = (await branches()).map((branch) => branch.id);

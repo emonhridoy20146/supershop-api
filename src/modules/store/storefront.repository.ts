@@ -354,6 +354,12 @@ export async function businessInfo(database: DbOrTx) {
       phone: business.phone,
       email: business.email,
       website: business.website,
+      legalName: business.legalName,
+      tradeLicenceNo: business.tradeLicenceNo,
+      vatRegistered: business.vatRegistered,
+      bin: business.bin,
+      tin: business.tin,
+      dbid: business.dbid,
     })
     .from(business);
   return row;

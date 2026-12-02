@@ -774,8 +774,15 @@ export async function putFeatured(
 // ---------------------------------------------------------------------------------------------
 // Public storefront
 
+/** The shop and, ONL-34, its legal identity and published terms. */
 export async function storeInfo(): Promise<StoreInfoDto> {
-  const row = await repository.businessInfo(db);
+  const [row, refundPolicy, returnPolicy, deliveryTerms] = await Promise.all([
+    repository.businessInfo(db),
+    getSetting("online.refundPolicy"),
+    getSetting("online.returnPolicy"),
+    getSetting("online.deliveryTerms"),
+  ]);
+  const terms = { refundPolicy, returnPolicy, deliveryTerms };
   if (!row) {
     return {
       name: "SuperShop",
@@ -784,6 +791,15 @@ export async function storeInfo(): Promise<StoreInfoDto> {
       phone: null,
       email: null,
       website: null,
+      legal: {
+        legalName: null,
+        tradeLicenceNo: null,
+        vatRegistered: false,
+        bin: null,
+        tin: null,
+        dbid: null,
+        ...terms,
+      },
     };
   }
   const logo = await fileRef(row.logoFileId);
@@ -794,6 +810,15 @@ export async function storeInfo(): Promise<StoreInfoDto> {
     phone: row.phone,
     email: row.email,
     website: row.website,
+    legal: {
+      legalName: row.legalName,
+      tradeLicenceNo: row.tradeLicenceNo,
+      vatRegistered: row.vatRegistered,
+      bin: row.vatRegistered ? row.bin : null,
+      tin: row.tin,
+      dbid: row.dbid,
+      ...terms,
+    },
   };
 }
 

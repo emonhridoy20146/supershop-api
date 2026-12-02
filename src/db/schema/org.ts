@@ -54,6 +54,8 @@ export const business = pgTable(
     bin: text(),
     tin: text(),
     tradeLicenceNo: text(),
+    /** ONL-34: Digital Business Identity number (online sellers). */
+    dbid: text(),
     vatRegistered: boolean().notNull().default(false),
     defaultVatRateBp: integer().notNull().default(1500),
     fiscalYearStartMonth: smallint().notNull().default(7),

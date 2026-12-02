@@ -4,7 +4,8 @@ import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { auditLog, files } from "../../db/schema";
+import { auditLog, files, orders } from "../../db/schema";
+import { devOutbox } from "../sms/provider";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, buildProduct, buildRole, systemRole } from "../../test/builders";
@@ -377,6 +378,14 @@ describe("shop details and the customer's account", () => {
     expect(info.status).toBe(200);
     expect(info.body.data).toHaveProperty("name");
     expect(info.body.data).toHaveProperty("logoUrl");
+    // ONL-34: legal identity and published terms.
+    expect(info.body.data.legal).toMatchObject({
+      vatRegistered: expect.any(Boolean),
+      refundPolicy: expect.any(String),
+      returnPolicy: expect.any(String),
+      deliveryTerms: expect.any(String),
+    });
+    expect(info.body.data.legal).toHaveProperty("dbid");
 
     expect((await request(app).get("/api/v1/store/account")).status).toBe(401);
     const customer = await shopper();
@@ -387,5 +396,82 @@ describe("shop details and the customer's account", () => {
       points: { balance: 0, expiringSoon: 0, redeemValuePaisa: expect.any(Number) },
       credit: null,
     });
+  });
+});
+
+describe("structured address (ONL-35)", () => {
+  it("checks the district against its division and finds the zone by upazila", async () => {
+    const shop = await onlineShop();
+    const customer = await shopper();
+    await request(app)
+      .put("/api/v1/store/cart")
+      .set(customer)
+      .send({
+        branchId: shop.branch.id,
+        lines: [{ variantId: shop.oil.variant.id, qtyMilli: 1_000 }],
+      })
+      .expect(200);
+    const quote = (address: object) =>
+      request(app).post("/api/v1/store/checkout/quote").set(customer).send({
+        branchId: shop.branch.id,
+        fulfilment: "delivery",
+        address,
+        slotId: shop.slotId,
+        slotDate: shop.tomorrow,
+      });
+    const wrong = await quote({
+      line: "House 4",
+      area: "Ward 3",
+      division: "Sylhet",
+      district: "Tangail",
+    });
+    expect(wrong.status).toBe(400);
+    // "Sadar" is a zone area name: an unknown area falls back to the upazila.
+    const byUpazila = await quote({
+      line: "House 4",
+      area: "Ward 3",
+      upazila: "Sadar",
+      district: "Tangail",
+      division: "Dhaka",
+      postcode: "1900",
+      landmark: "Near the school",
+    });
+    expect(byUpazila.status, JSON.stringify(byUpazila.body)).toBe(200);
+    expect(byUpazila.body.data.zone).toMatchObject({ id: shop.zoneId });
+    const match = await request(app).get("/api/v1/store/zones/match?upazila=Sadar");
+    expect(match.status).toBe(200);
+  });
+});
+
+describe("order source (ONL-25)", () => {
+  it("records app for orders placed from a mobile session", async () => {
+    const shop = await onlineShop();
+    const phone = `017${String(Date.now()).slice(-8)}`;
+    await request(app).post("/api/v1/auth/otp/request").send({ phone }).expect(202);
+    const code = [...devOutbox()]
+      .reverse()
+      .find((sent) => sent.to === phone)
+      ?.text.match(/\b(\d{6})\b/)?.[1];
+    const signedIn = await request(app)
+      .post("/api/v1/auth/otp/verify")
+      .send({ phone, code, client: "mobile", name: "App user" });
+    expect(signedIn.status, JSON.stringify(signedIn.body)).toBe(200);
+    const auth = { Authorization: `Bearer ${signedIn.body.data.token as string}` };
+    await request(app)
+      .put("/api/v1/store/cart")
+      .set(auth)
+      .send({
+        branchId: shop.branch.id,
+        lines: [{ variantId: shop.oil.variant.id, qtyMilli: 1_000 }],
+      })
+      .expect(200);
+    const id = newId();
+    const placed = await request(app)
+      .post("/api/v1/store/checkout")
+      .set(auth)
+      .send({ id, branchId: shop.branch.id, fulfilment: "pickup" });
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    const [row] = await db.select().from(orders).where(eq(orders.id, id));
+    expect(row?.source).toBe("app");
   });
 });
