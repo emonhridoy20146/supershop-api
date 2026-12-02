@@ -1,0 +1,178 @@
+import {
+  assignOrderBodySchema,
+  cancelOrderBodySchema,
+  codDueQuerySchema,
+  codSettlementBodySchema,
+  deliverOrderBodySchema,
+  idParamSchema,
+  orderListQuerySchema,
+  orderNoteBodySchema,
+  pickOrderBodySchema,
+  returnOrderBodySchema,
+} from "@supershop/shared";
+import { Router } from "express";
+import { listMeta } from "../../lib/pagination";
+import { authedCtx } from "../../lib/request-context";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
+import { input, validate } from "../../middleware/validate";
+import * as ordersService from "./orders.service";
+
+/**
+ * /api/v1/orders — the staff side of online orders (ONL-05…10): the board, each move of the
+ * workflow, delivery and the cash on delivery. Branch-scoped like every document.
+ */
+export const ordersRouter: Router = Router();
+
+const listSchemas = { query: orderListQuerySchema };
+ordersRouter.get(
+  "/",
+  requireAuth(),
+  requirePermission("order.view"),
+  validate(listSchemas),
+  async (req, res) => {
+    const { query } = input(req, listSchemas);
+    const { rows, total } = await ordersService.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const codDueSchemas = { query: codDueQuerySchema };
+ordersRouter.get(
+  "/cod-held",
+  requireAuth(),
+  requireAnyPermission("order.deliver", "order.manage", "pos.access"),
+  validate(codDueSchemas),
+  async (req, res) => {
+    const { query } = input(req, codDueSchemas);
+    res.json({ data: await ordersService.codHeld(authedCtx(req), query) });
+  },
+);
+
+const settleSchemas = { body: codSettlementBodySchema };
+ordersRouter.post(
+  "/cod-settlements",
+  requireAuth(),
+  requirePermission("pos.access"),
+  validate(settleSchemas),
+  async (req, res) => {
+    const { body } = input(req, settleSchemas);
+    res.status(201).json({ data: await ordersService.settleCod(authedCtx(req), body) });
+  },
+);
+
+const idSchemas = { params: idParamSchema };
+ordersRouter.get(
+  "/:id",
+  requireAuth(),
+  requirePermission("order.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await ordersService.get(authedCtx(req), params.id) });
+  },
+);
+
+const noteSchemas = { params: idParamSchema, body: orderNoteBodySchema };
+ordersRouter.post(
+  "/:id/confirm",
+  requireAuth(),
+  requirePermission("order.manage"),
+  validate(noteSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, noteSchemas);
+    res.json({ data: await ordersService.confirm(authedCtx(req), params.id, body.note) });
+  },
+);
+
+ordersRouter.post(
+  "/:id/start-picking",
+  requireAuth(),
+  requirePermission("order.pick"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await ordersService.startPicking(authedCtx(req), params.id) });
+  },
+);
+
+const pickSchemas = { params: idParamSchema, body: pickOrderBodySchema };
+ordersRouter.post(
+  "/:id/pick",
+  requireAuth(),
+  requirePermission("order.pick"),
+  validate(pickSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, pickSchemas);
+    res.json({ data: await ordersService.pick(authedCtx(req), params.id, body) });
+  },
+);
+
+ordersRouter.post(
+  "/:id/pack",
+  requireAuth(),
+  requirePermission("order.pick"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await ordersService.pack(authedCtx(req), params.id) });
+  },
+);
+
+const assignSchemas = { params: idParamSchema, body: assignOrderBodySchema };
+ordersRouter.post(
+  "/:id/assign",
+  requireAuth(),
+  requirePermission("order.assign"),
+  validate(assignSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, assignSchemas);
+    res.json({ data: await ordersService.assign(authedCtx(req), params.id, body.userId) });
+  },
+);
+
+ordersRouter.post(
+  "/:id/dispatch",
+  requireAuth(),
+  requireAnyPermission("order.assign", "order.deliver"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await ordersService.dispatch(authedCtx(req), params.id) });
+  },
+);
+
+const deliverSchemas = { params: idParamSchema, body: deliverOrderBodySchema };
+ordersRouter.post(
+  "/:id/deliver",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  validate(deliverSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, deliverSchemas);
+    res.json({ data: await ordersService.deliver(authedCtx(req), params.id, body) });
+  },
+);
+
+const cancelSchemas = { params: idParamSchema, body: cancelOrderBodySchema };
+ordersRouter.post(
+  "/:id/cancel",
+  requireAuth(),
+  requirePermission("order.manage"),
+  validate(cancelSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, cancelSchemas);
+    res.json({ data: await ordersService.cancel(authedCtx(req), params.id, body.reason) });
+  },
+);
+
+const returnSchemas = { params: idParamSchema, body: returnOrderBodySchema };
+ordersRouter.post(
+  "/:id/return",
+  requireAuth(),
+  requirePermission("order.manage"),
+  validate(returnSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, returnSchemas);
+    res.json({ data: await ordersService.takeBack(authedCtx(req), params.id, body) });
+  },
+);

@@ -1,0 +1,893 @@
+/**
+ * The online-order workflow (ONL-05…10; task 5.5): placed → confirmed → picking → packed → out for
+ * delivery → delivered, or cancelled before packing, or returned after it. Every move follows
+ * shared `ORDER_TRANSITIONS`, is written to `order_events`, and is audited.
+ *
+ * Packing makes the order a normal sale (ONL-07, D-122) through the same `writeSale()` as the
+ * counter: billed on the branch's online-orders counter (its own invoice series and hash chain),
+ * without a shift; the lines are what was picked, at the price the order was placed at (a
+ * substitute at its own shelf price), with the promotions and coupon of the moment it was placed,
+ * the delivery fee as a charge, points as placed, and the rest as cash on delivery (`cod`, posted
+ * to "Cash on delivery to collect") or on the customer's credit account. The rider's cash is
+ * handed in later to a cashier's open shift (`settleCod`). An order that comes back after packing
+ * is a return of that sale: cash on delivery not yet taken is simply no longer due.
+ */
+import {
+  addPaisa,
+  BUSINESS_RULES,
+  businessDateOf,
+  canMoveOrder,
+  CONFLICT_REASONS,
+  lineAmount,
+  milliQty,
+  paisa,
+  priceCart,
+  subtractPaisa,
+  type CartPayment,
+  type CodSettlementDto,
+  type OrderDto,
+  type OrderStatus,
+  type PricingCart,
+  type PricingResult,
+  type SmsTemplateKey,
+  type SortSpec,
+} from "@supershop/shared";
+import { db, type Tx } from "../../db/client";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import { pageWindow } from "../../lib/pagination";
+import type { AuthedContext } from "../../lib/request-context";
+import * as posting from "../accounting/posting.service";
+import * as audit from "../audit/audit.service";
+import * as authRepository from "../auth/auth.repository";
+import * as creditLedger from "../credit/credit-ledger.service";
+import { findCustomer } from "../customers/customers.repository";
+import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory/scope";
+import * as snapshot from "../pos/snapshot.service";
+import * as returnsRepository from "../sales/returns.repository";
+import { writeReturn } from "../sales/returns.service";
+import { rewardVariantIds, writeSale } from "../sales/sales.service";
+import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
+import { sendSms, smsMoney } from "../sms/sms.service";
+import * as storeRepository from "../store/store.repository";
+import { loadAccess } from "../users/access.service";
+import * as ordersRepository from "./orders.repository";
+import type { OrderRow } from "./orders.repository";
+
+// ---------------------------------------------------------------------------------------------
+// Views
+
+async function codDue(database: typeof db | Tx, order: OrderRow): Promise<number> {
+  if (!order.saleId) return 0;
+  const due = await ordersRepository.codDueOf(database, order);
+  const reduced = await ordersRepository.codReducedOf(database, order.saleId);
+  return Math.max(0, Number(subtractPaisa(paisa(due), paisa(reduced))));
+}
+
+async function orderDto(order: OrderRow): Promise<OrderDto> {
+  const items = await ordersRepository.itemsOf(db, order.id);
+  const variantIds = items.flatMap((item) =>
+    item.substituteVariantId ? [item.variantId, item.substituteVariantId] : [item.variantId],
+  );
+  const [variants, events, branch, customer, zone, slot, people, sale] = await Promise.all([
+    lineVariants(db, variantIds),
+    ordersRepository.eventsOf(db, order.id),
+    storeRepository
+      .activeBranches(db)
+      .then((rows) => rows.find((row) => row.id === order.branchId)),
+    findCustomer(db, order.customerId),
+    order.zoneId ? storeRepository.findZone(db, order.zoneId) : undefined,
+    order.slotId ? storeRepository.findSlot(db, order.slotId) : undefined,
+    Promise.all(
+      [order.assignedTo, order.enteredBy].map((id) =>
+        id ? authRepository.findUser(db, id) : Promise.resolve(undefined),
+      ),
+    ),
+    order.saleId && order.saleSoldAt
+      ? ordersRepository.saleInvoiceNo(db, { id: order.saleId, soldAt: order.saleSoldAt })
+      : Promise.resolve(null),
+  ]);
+  const [assigned, entered] = people;
+  const variantOf = (id: string) => {
+    const variant = variants.get(id);
+    return variant
+      ? {
+          id: variant.id,
+          sku: variant.sku,
+          name: variant.name,
+          productName: variant.productName,
+          unitCode: variant.unitCode,
+        }
+      : { id, sku: "", name: "", productName: "", unitCode: "" };
+  };
+  return {
+    id: order.id,
+    number: order.number,
+    status: order.status,
+    branch: branch
+      ? { id: branch.id, code: branch.code, name: branch.name }
+      : { id: order.branchId, code: "", name: "" },
+    customer: customer
+      ? { id: customer.id, code: customer.code, name: customer.name }
+      : { id: order.customerId, code: "", name: "" },
+    contactName: order.contactName,
+    contactPhone: order.contactPhone,
+    fulfilment: order.fulfilment,
+    address: order.address,
+    zone: zone ? { id: zone.id, name: zone.name } : null,
+    slotDate: order.slotDate,
+    slot: slot
+      ? { startTime: slot.startTime.slice(0, 5), endTime: slot.endTime.slice(0, 5) }
+      : null,
+    source: order.source,
+    paymentMethod: order.paymentMethod,
+    subtotalPaisa: order.subtotalPaisa,
+    discountPaisa: order.discountPaisa,
+    deliveryFeePaisa: order.deliveryFeePaisa,
+    pointsRedeemed: order.pointsRedeemed,
+    pointsValuePaisa: order.pointsValuePaisa,
+    totalPaisa: order.totalPaisa,
+    couponCode: order.couponCode,
+    note: order.note,
+    sale: order.saleId && sale ? { id: order.saleId, invoiceNo: sale } : null,
+    assignedTo: assigned ? { id: assigned.id, name: assigned.name } : null,
+    codDuePaisa: await codDue(db, order),
+    codCollectedPaisa: order.codCollectedPaisa,
+    codSettledAt: order.codSettledAt?.toISOString() ?? null,
+    items: items.map((item) => {
+      const variant = variantOf(item.variantId);
+      const substitute = item.substituteVariantId ? variantOf(item.substituteVariantId) : null;
+      return {
+        id: item.id,
+        lineNo: item.lineNo,
+        variant,
+        qtyMilli: item.qtyMilli,
+        pickedMilli: item.pickedMilli,
+        unitPricePaisa: item.unitPricePaisa,
+        lineTotalPaisa: item.lineTotalPaisa,
+        substitute: substitute
+          ? {
+              id: substitute.id,
+              sku: substitute.sku,
+              name: `${substitute.productName} — ${substitute.name}`,
+            }
+          : null,
+        status: item.status,
+        note: item.note,
+      };
+    }),
+    events: events.map((event) => ({
+      status: event.status,
+      note: event.note,
+      actor: event.actor_id ? { id: event.actor_id, name: event.actor_name ?? "" } : null,
+      at: new Date(event.at).toISOString(),
+    })),
+    placedAt: order.placedAt.toISOString(),
+    confirmedAt: order.confirmedAt?.toISOString() ?? null,
+    packedAt: order.packedAt?.toISOString() ?? null,
+    deliveredAt: order.deliveredAt?.toISOString() ?? null,
+    cancelledAt: order.cancelledAt?.toISOString() ?? null,
+    cancelReason: order.cancelReason,
+    enteredBy: entered ? { id: entered.id, name: entered.name } : null,
+  };
+}
+
+/** An order of one of the caller's branches; anything else is "not found". */
+async function visible(context: AuthedContext, id: string): Promise<OrderRow> {
+  const order = await ordersRepository.findOrder(db, id);
+  if (!order || !isBranchVisible(context, order.branchId)) throw notFound("Order");
+  return order;
+}
+
+async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<OrderRow> {
+  const order = await ordersRepository.lockOrder(tx, id);
+  if (!order || !isBranchVisible(context, order.branchId)) throw notFound("Order");
+  return order;
+}
+
+export async function get(context: AuthedContext, id: string): Promise<OrderDto> {
+  return orderDto(await visible(context, id));
+}
+
+export async function list(
+  context: AuthedContext,
+  query: {
+    page: number;
+    pageSize: number;
+    sort: SortSpec<"placedAt" | "slotDate">;
+    branchId?: string | undefined;
+    status?: OrderStatus | "open" | undefined;
+    fulfilment?: "delivery" | "pickup" | undefined;
+    source?: string | undefined;
+    assignedTo?: string | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+    q?: string | undefined;
+  },
+): Promise<{ rows: OrderDto[]; total: number }> {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const scope = context.actor.branchIds;
+  const { ids, total } = await ordersRepository.listOrders(
+    db,
+    {
+      ...query,
+      branchIds: query.branchId ? [query.branchId] : scope === "all" ? "all" : [...scope],
+    },
+    { ...pageWindow(query), field: query.sort.field, descending: query.sort.direction === "desc" },
+  );
+  const rows: OrderDto[] = [];
+  for (const id of ids) {
+    const order = await ordersRepository.findOrder(db, id);
+    if (order) rows.push(await orderDto(order));
+  }
+  return { rows, total };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Moves
+
+function assertMove(order: OrderRow, to: OrderStatus): void {
+  if (!canMoveOrder(order.status, to)) {
+    throw conflictError(
+      CONFLICT_REASONS.INVALID_STATE,
+      `An order that is ${order.status.replace(/_/g, " ")} cannot be ${to.replace(/_/g, " ")}`,
+      { status: order.status },
+    );
+  }
+}
+
+async function moved(
+  tx: Tx,
+  context: AuthedContext,
+  order: OrderRow,
+  to: OrderStatus,
+  values: Parameters<typeof ordersRepository.updateOrder>[2],
+  note: string | null,
+  action: Parameters<typeof audit.record>[2]["action"],
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  await ordersRepository.updateOrder(tx, order.id, { ...values, status: to });
+  await ordersRepository.addEvent(tx, {
+    id: newId(),
+    orderId: order.id,
+    status: to,
+    note,
+    actorId: context.actor.id,
+  });
+  await audit.record(tx, context, {
+    action,
+    entityType: "order",
+    entityId: order.id,
+    branchId: order.branchId,
+    before: { status: order.status },
+    after: { status: to, number: order.number, ...extra },
+    ...(note ? { reason: note } : {}),
+  });
+}
+
+/** ONL-10: tells the customer; a failed or skipped SMS never stops the order. */
+async function tellCustomer(
+  order: OrderRow,
+  template: SmsTemplateKey,
+  values: Record<string, string>,
+) {
+  await sendSms({
+    to: order.contactPhone,
+    template,
+    values: { name: order.contactName, order: order.number, ...values },
+    branchId: order.branchId,
+    related: { type: "order", id: order.id },
+  });
+}
+
+function slotText(order: OrderRow, slot: { startTime: string; endTime: string } | undefined) {
+  if (order.fulfilment === "pickup") return "pickup at the shop";
+  if (!order.slotDate || !slot) return "as soon as possible";
+  return `${order.slotDate} ${slot.startTime.slice(0, 5)}-${slot.endTime.slice(0, 5)}`;
+}
+
+export async function confirm(
+  context: AuthedContext,
+  id: string,
+  note: string | undefined,
+): Promise<OrderDto> {
+  const order = await db.transaction(async (tx) => {
+    const current = await lockVisible(tx, context, id);
+    assertMove(current, "confirmed");
+    await moved(
+      tx,
+      context,
+      current,
+      "confirmed",
+      { confirmedAt: new Date() },
+      note ?? null,
+      "order.confirmed",
+    );
+    return current;
+  });
+  const slot = order.slotId ? await storeRepository.findSlot(db, order.slotId) : undefined;
+  await tellCustomer(order, "order_confirmed", {
+    total: smsMoney(order.totalPaisa),
+    slot: slotText(order, slot),
+  });
+  return get(context, id);
+}
+
+export async function startPicking(context: AuthedContext, id: string): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    assertMove(order, "picking");
+    await moved(tx, context, order, "picking", {}, null, "order.picking");
+  });
+  return get(context, id);
+}
+
+/** ONL-06: records what was picked, line by line (several calls may complete the picking). */
+export async function pick(
+  context: AuthedContext,
+  id: string,
+  body: {
+    lines: readonly {
+      itemId: string;
+      pickedMilli: number;
+      substituteVariantId: string | null;
+      note?: string | undefined;
+    }[];
+  },
+): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    if (order.status !== "picking") {
+      throw conflictError(CONFLICT_REASONS.INVALID_STATE, "Start picking the order first", {
+        status: order.status,
+      });
+    }
+    const items = await ordersRepository.itemsOf(tx, id);
+    const substitutes = await storeRepository.variantFacts(
+      tx,
+      body.lines.flatMap((line) => (line.substituteVariantId ? [line.substituteVariantId] : [])),
+    );
+    for (const [index, line] of body.lines.entries()) {
+      const item = items.find((candidate) => candidate.id === line.itemId);
+      const invalid = (message: string) =>
+        new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+          { path: `lines.${index}`, message },
+        ]);
+      if (!item) throw invalid("This line is not on the order");
+      if (line.substituteVariantId) {
+        if (line.substituteVariantId === item.variantId)
+          throw invalid("A substitute must be another product");
+        if (!substitutes.get(line.substituteVariantId)?.isOnline) {
+          throw invalid("The substitute is not sold online");
+        }
+        if (line.pickedMilli <= 0) throw invalid("Pick some of the substitute, or remove the line");
+      } else if (line.pickedMilli > item.qtyMilli) {
+        throw invalid("More than was ordered");
+      }
+      await ordersRepository.updateItem(tx, item.id, {
+        pickedMilli: line.pickedMilli,
+        substituteVariantId: line.substituteVariantId,
+        status: line.substituteVariantId
+          ? "substituted"
+          : line.pickedMilli === 0
+            ? "removed"
+            : line.pickedMilli < item.qtyMilli
+              ? "short"
+              : "picked",
+        note: line.note ?? null,
+      });
+    }
+    await audit.record(tx, context, {
+      action: "order.picked",
+      entityType: "order",
+      entityId: id,
+      branchId: order.branchId,
+      after: {
+        number: order.number,
+        lines: body.lines.map((line) => ({
+          itemId: line.itemId,
+          pickedMilli: line.pickedMilli,
+          substituteVariantId: line.substituteVariantId,
+        })),
+      },
+    });
+  });
+  return get(context, id);
+}
+
+/** The order as the engine bills it now: picked lines at the placed prices (ONL-07). */
+async function billOrder(tx: Tx, order: OrderRow, now: Date) {
+  const items = await ordersRepository.itemsOf(tx, order.id);
+  const pending = items.filter((item) => item.status === "pending");
+  if (pending.length > 0) {
+    throw ruleError(BUSINESS_RULES.ORDER_NOT_PICKED, "Pick every line before packing", {
+      lines: pending.map((item) => item.lineNo),
+    });
+  }
+  const lines = items
+    .filter((item) => (item.pickedMilli ?? 0) > 0)
+    .map((item) => ({
+      id: newId(),
+      variantId: item.substituteVariantId ?? item.variantId,
+      qtyMilli: item.pickedMilli ?? 0,
+      // The price the customer was promised, for what was picked of it.
+      ...(item.substituteVariantId
+        ? {}
+        : {
+            labelPricePaisa: lineAmount(
+              paisa(item.unitPricePaisa),
+              milliQty(item.pickedMilli ?? 0),
+            ),
+          }),
+    }));
+  if (lines.length === 0) {
+    throw ruleError(
+      BUSINESS_RULES.ORDER_NOT_PICKED,
+      "Nothing was picked: cancel the order instead",
+    );
+  }
+  const placedAt = order.placedAt;
+  const promotions = await snapshot.pricingPromotions(tx, {
+    branchId: order.branchId,
+    now: placedAt,
+    until: placedAt,
+    customerId: order.customerId,
+  });
+  const { items: catalog, limitPeriods } = await snapshot.pricingItems(tx, {
+    branchId: order.branchId,
+    variantIds: [
+      ...new Set([...lines.map((line) => line.variantId), ...rewardVariantIds(promotions)]),
+    ],
+    today: businessDateOf(now),
+    withStock: false,
+  });
+  const customer = await snapshot.pricingCustomer(tx, {
+    customerId: order.customerId,
+    branchId: order.branchId,
+    today: businessDateOf(now),
+    limitPeriods,
+  });
+  if (!customer) throw ruleError(BUSINESS_RULES.ORDER_NOT_BILLABLE, "The customer is deactivated");
+  const coupons = await snapshot.pricingCoupons(
+    tx,
+    order.couponCode ? [order.couponCode] : [],
+    order.customerId,
+  );
+  const rules = await snapshot.pricingRules(tx, { branchId: order.branchId, userId: null });
+  const cart = (payments: CartPayment[]): PricingCart => ({
+    branchId: order.branchId,
+    channel: "online",
+    at: placedAt.toISOString(),
+    customerId: order.customerId,
+    lines,
+    charges:
+      order.deliveryFeePaisa > 0
+        ? [
+            {
+              id: newId(),
+              type: "delivery",
+              name: "Home delivery",
+              amountPaisa: order.deliveryFeePaisa,
+              vatRateBp: 0,
+            },
+          ]
+        : [],
+    couponCodes: order.couponCode ? [order.couponCode] : [],
+    payments,
+  });
+  const points: CartPayment[] =
+    order.pointsRedeemed > 0 ? [{ method: "points", points: order.pointsRedeemed }] : [];
+  const price = (payments: CartPayment[]): PricingResult => {
+    try {
+      return priceCart(cart(payments), { items: catalog, promotions, coupons, customer }, rules);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw ruleError(BUSINESS_RULES.ORDER_NOT_BILLABLE, error.message);
+      }
+      throw error;
+    }
+  };
+  const first = price(points);
+  const due = first.totals.balanceDuePaisa;
+  const payments: CartPayment[] =
+    due > 0
+      ? [
+          ...points,
+          { method: order.paymentMethod === "credit" ? "credit" : "cod", amountPaisa: due },
+        ]
+      : points;
+  const result = price(payments);
+  const blocking = result.issues.filter((issue) => issue.severity !== "warning");
+  if (blocking.length > 0) {
+    throw ruleError(
+      BUSINESS_RULES.ORDER_NOT_BILLABLE,
+      blocking[0]?.message ?? "The order cannot be billed",
+      { issues: blocking.map((issue) => ({ code: issue.code, message: issue.message })) },
+    );
+  }
+  return { result, catalog, payments, vatRegistered: rules.vatRegistered };
+}
+
+/** ONL-07: packed — the order becomes a sale. */
+export async function pack(context: AuthedContext, id: string): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    assertMove(order, "packed");
+    const now = new Date();
+    const businessDate = businessDateOf(now);
+    const { result, catalog, payments, vatRegistered } = await billOrder(tx, order, now);
+    if (result.totals.creditPaisa > 0) {
+      await creditLedger.assertCanBuy(tx, {
+        customerId: order.customerId,
+        amountPaisa: result.totals.creditPaisa,
+        businessDate,
+        overrideApproved: false,
+        place: { branchId: order.branchId, channel: "online" },
+      });
+    }
+    const terminalId = await ordersRepository.onlineTerminalOf(tx, order.branchId, newId);
+    const saleId = newId();
+    const address = order.address as { line?: string; area?: string } | null;
+    await writeSale(tx, context, {
+      branchId: order.branchId,
+      terminalId,
+      shift: null,
+      channel: "online",
+      body: {
+        id: saleId,
+        customerId: order.customerId,
+        origin: "online",
+        notes: `Online order ${order.number}`,
+        buyer: address?.line
+          ? {
+              name: order.contactName,
+              address: [address.line, address.area].filter(Boolean).join(", "),
+              bin: null,
+            }
+          : null,
+      },
+      campaignCodes: payments.map(() => null),
+      soldAt: now,
+      businessDate,
+      result,
+      items: catalog,
+      vatRegistered,
+      offline: false,
+      offlineNotes: {},
+      approvals: [],
+    });
+    const pointsValue = result.totals.pointsRedeemedValuePaisa;
+    await moved(
+      tx,
+      context,
+      order,
+      "packed",
+      {
+        packedAt: now,
+        saleId,
+        saleSoldAt: now,
+        subtotalPaisa: result.totals.subtotalPaisa,
+        discountPaisa: result.totals.discountPaisa,
+        deliveryFeePaisa: result.totals.chargesPaisa,
+        pointsRedeemed: result.totals.pointsRedeemed,
+        pointsValuePaisa: pointsValue,
+        totalPaisa: subtractPaisa(paisa(result.totals.netPaisa), paisa(pointsValue)),
+      },
+      null,
+      "order.packed",
+      { saleId, totalPaisa: result.totals.totalPaisa },
+    );
+  });
+  return get(context, id);
+}
+
+/** ONL-08: who delivers it — staff of the branch who may deliver. */
+export async function assign(
+  context: AuthedContext,
+  id: string,
+  userId: string,
+): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    if (
+      !["confirmed", "picking", "packed"].includes(order.status) ||
+      order.fulfilment !== "delivery"
+    ) {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "Only a delivery order not yet sent out can be assigned",
+        {
+          status: order.status,
+        },
+      );
+    }
+    const rider = await authRepository.findUser(tx, userId);
+    const access =
+      rider && rider.type === "staff" && rider.isActive ? await loadAccess(rider, tx) : null;
+    if (
+      !rider ||
+      !access ||
+      !access.permissions.has("order.deliver") ||
+      (access.branchIds !== "all" && !access.branchIds.has(order.branchId))
+    ) {
+      throw ruleError(BUSINESS_RULES.RIDER_INVALID, "This person cannot deliver for this branch");
+    }
+    await ordersRepository.updateOrder(tx, id, { assignedTo: userId });
+    await audit.record(tx, context, {
+      action: "order.assigned",
+      entityType: "order",
+      entityId: id,
+      branchId: order.branchId,
+      before: { assignedTo: order.assignedTo },
+      after: { assignedTo: userId, number: order.number },
+    });
+  });
+  return get(context, id);
+}
+
+export async function dispatch(context: AuthedContext, id: string): Promise<OrderDto> {
+  const { order, rider } = await db.transaction(async (tx) => {
+    const current = await lockVisible(tx, context, id);
+    assertMove(current, "out_for_delivery");
+    if (current.fulfilment !== "delivery") {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "A pickup order is handed over, not sent out",
+        {
+          status: current.status,
+        },
+      );
+    }
+    if (!current.assignedTo) {
+      throw ruleError(
+        BUSINESS_RULES.RIDER_INVALID,
+        "Assign the order to someone who delivers first",
+      );
+    }
+    await moved(tx, context, current, "out_for_delivery", {}, null, "order.dispatched");
+    return { order: current, rider: await authRepository.findUser(tx, current.assignedTo) };
+  });
+  await tellCustomer(order, "order_out_for_delivery", {
+    total: smsMoney(await codDue(db, order)),
+    rider: rider?.name ?? "our rider",
+  });
+  return get(context, id);
+}
+
+/** ONL-08: delivered (or collected at the shop), with the cash taken. */
+export async function deliver(
+  context: AuthedContext,
+  id: string,
+  body: { codCollectedPaisa: number; note?: string | undefined },
+): Promise<OrderDto> {
+  const order = await db.transaction(async (tx) => {
+    const current = await lockVisible(tx, context, id);
+    assertMove(current, "delivered");
+    if (current.fulfilment === "delivery" && current.status !== "out_for_delivery") {
+      throw conflictError(CONFLICT_REASONS.INVALID_STATE, "Send the order out for delivery first", {
+        status: current.status,
+      });
+    }
+    const due = await codDue(tx, current);
+    if (body.codCollectedPaisa !== due) {
+      throw ruleError(BUSINESS_RULES.COD_MISMATCH, `The cash to collect is ${smsMoney(due)}`, {
+        codDuePaisa: due,
+        codCollectedPaisa: body.codCollectedPaisa,
+      });
+    }
+    await moved(
+      tx,
+      context,
+      current,
+      "delivered",
+      { deliveredAt: new Date(), codCollectedPaisa: body.codCollectedPaisa },
+      body.note ?? null,
+      "order.delivered",
+      { codCollectedPaisa: body.codCollectedPaisa },
+    );
+    return current;
+  });
+  await tellCustomer(order, "order_delivered", { total: smsMoney(order.totalPaisa) });
+  return get(context, id);
+}
+
+/** Before packing: nothing was billed, so the order just stops (its stock is offered again). */
+export async function cancel(
+  context: AuthedContext,
+  id: string,
+  reason: string,
+): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    assertMove(order, "cancelled");
+    if (order.saleId) {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "A packed order is returned, not cancelled",
+        {
+          status: order.status,
+        },
+      );
+    }
+    await moved(
+      tx,
+      context,
+      order,
+      "cancelled",
+      { cancelledAt: new Date(), cancelReason: reason },
+      reason,
+      "order.cancelled",
+    );
+  });
+  return get(context, id);
+}
+
+/**
+ * After packing: the sale is returned in full. Cash on delivery not yet taken is no longer due;
+ * cash already taken goes back from the returning cashier's open shift.
+ */
+export async function takeBack(
+  context: AuthedContext,
+  id: string,
+  body: { reason: string; restock: boolean },
+): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    assertMove(order, "returned");
+    if (!order.saleId || !order.saleSoldAt) {
+      throw new AppError("INTERNAL", "a packed order without its sale");
+    }
+    const items = await returnsRepository.lockItems(tx, order.saleId, order.saleSoldAt);
+    const lines = items
+      .filter((item) => item.qtyMilli > item.returnedMilli)
+      .map((item) => ({
+        saleItemId: item.id,
+        qtyMilli: item.qtyMilli - item.returnedMilli,
+        restock: body.restock,
+      }));
+    const collected = order.codCollectedPaisa !== null && order.codCollectedPaisa > 0;
+    let shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null = null;
+    if (collected) shift = await lockOpenShiftOf(tx, context.actor.id);
+    if (lines.length > 0) {
+      await writeReturn(tx, context, {
+        branchId: order.branchId,
+        saleId: order.saleId,
+        soldAt: order.saleSoldAt,
+        body: {
+          id: newId(),
+          lines,
+          reason: `Online order ${order.number} back: ${body.reason}`,
+          nonCashRefundTo: "cash",
+          approvalId: null,
+        },
+        counter: {
+          terminalId:
+            shift?.terminalId ??
+            (await ordersRepository.onlineTerminalOf(tx, order.branchId, newId)),
+          shift,
+        },
+        codDuePaisa: collected ? 0 : await codDue(tx, order),
+      });
+    }
+    await moved(tx, context, order, "returned", {}, body.reason, "order.returned");
+  });
+  return get(context, id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cash on delivery
+
+export async function codHeld(
+  context: AuthedContext,
+  query: { branchId?: string | undefined; assignedTo?: string | undefined },
+) {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const scope = context.actor.branchIds;
+  const rows = await ordersRepository.codHeld(db, {
+    branchIds: query.branchId ? [query.branchId] : scope === "all" ? "all" : [...scope],
+    assignedTo: query.assignedTo,
+  });
+  return rows.map((row) => ({
+    orderId: row.id,
+    number: row.number,
+    branchId: row.branch_id,
+    assignedTo: row.assigned_to ? { id: row.assigned_to, name: row.assigned_name ?? "" } : null,
+    codCollectedPaisa: Number(row.cod),
+    deliveredAt: row.delivered_at ? new Date(row.delivered_at).toISOString() : null,
+  }));
+}
+
+/** ONL-08: the rider's cash goes into the cashier's open shift; "to collect" is cleared. */
+export async function settleCod(
+  context: AuthedContext,
+  body: { id: string; orderIds: readonly string[] },
+): Promise<CodSettlementDto> {
+  return db.transaction(async (tx) => {
+    const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
+    const settled: { id: string; number: string; codCollectedPaisa: number }[] = [];
+    for (const orderId of body.orderIds) {
+      const order = await ordersRepository.lockOrder(tx, orderId);
+      if (!order || !isBranchVisible(context, order.branchId)) throw notFound("Order");
+      if (order.codSettledShiftId) {
+        if (order.codSettledShiftId === shift.id) {
+          settled.push({
+            id: order.id,
+            number: order.number,
+            codCollectedPaisa: order.codCollectedPaisa ?? 0,
+          });
+          continue;
+        }
+        throw conflictError(
+          CONFLICT_REASONS.INVALID_STATE,
+          `Order ${order.number} was handed in already`,
+          {
+            status: order.status,
+          },
+        );
+      }
+      if (order.branchId !== shift.branchId) {
+        throw ruleError(
+          BUSINESS_RULES.SHIFT_NOT_OPEN,
+          `Order ${order.number} belongs to another branch`,
+        );
+      }
+      if (order.status !== "delivered" || (order.codCollectedPaisa ?? 0) <= 0) {
+        throw conflictError(
+          CONFLICT_REASONS.INVALID_STATE,
+          `Order ${order.number} has no cash to hand in`,
+          {
+            status: order.status,
+          },
+        );
+      }
+      await ordersRepository.updateOrder(tx, order.id, {
+        codSettledShiftId: shift.id,
+        codSettledAt: new Date(),
+      });
+      settled.push({
+        id: order.id,
+        number: order.number,
+        codCollectedPaisa: order.codCollectedPaisa ?? 0,
+      });
+    }
+    const fresh = settled.filter((row) => row.codCollectedPaisa > 0);
+    const total = addPaisa(...fresh.map((row) => paisa(row.codCollectedPaisa)));
+    if (!(await ordersRepository.settlementRecorded(tx, body.id)) && total > 0) {
+      await recordCash(tx, {
+        shift,
+        type: "cod",
+        amountPaisa: total,
+        refType: "cod_settlement",
+        refId: body.id,
+        createdBy: context.actor.id,
+      });
+      await posting.post(tx, context, {
+        sourceType: "cod_settlement",
+        sourceId: body.id,
+        businessDate: businessDateOf(new Date()),
+        branchId: shift.branchId,
+        memo: `Cash on delivery handed in: ${settled.map((row) => row.number).join(", ")}`.slice(
+          0,
+          500,
+        ),
+        lines: [
+          { account: "cash_tills", debitPaisa: total },
+          { account: "cod_receivable", creditPaisa: total },
+        ],
+      });
+      await audit.record(tx, context, {
+        action: "order.cod_settled",
+        entityType: "order",
+        entityId: null,
+        branchId: shift.branchId,
+        after: {
+          settlementId: body.id,
+          shiftId: shift.id,
+          totalPaisa: total,
+          orders: settled.map((row) => row.number),
+        },
+      });
+    }
+    return { id: body.id, shiftId: shift.id, orders: settled, totalPaisa: total };
+  });
+}

@@ -83,6 +83,7 @@ import { couponsRouter, promotionsRouter } from "./modules/promotions/promotions
 import { customerGroupsRouter, customersRouter } from "./modules/customers/customers.routes";
 import { smsRouter } from "./modules/sms/sms.routes";
 import { storeRouter } from "./modules/store/store.routes";
+import { ordersRouter } from "./modules/orders/orders.routes";
 import {
   creditAccountsRouter,
   creditProvisionsRouter,
@@ -205,6 +206,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/credit-provisions", creditProvisionsRouter);
   app.use("/api/v1/sms", smsRouter);
   app.use("/api/v1/store", storeRouter);
+  app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
   app.use("/api/v1/pos", posRouter);

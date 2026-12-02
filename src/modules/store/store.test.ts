@@ -1,90 +1,20 @@
-import { addBusinessDays, businessDateOf } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { deliverySlots, deliveryZones, orderEvents, orders } from "../../db/schema";
+import { orderEvents, orders } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildBranch, buildProduct, systemRole, uniquePhone } from "../../test/builders";
-import { actor, openStock } from "../inventory/doc-test-helpers";
-import { devOutbox } from "../sms/provider";
+import { buildBranch, systemRole } from "../../test/builders";
+import { onlineShop, shopper } from "./test-support";
 
 const app = createApp();
-type Headers = Record<string, string>;
 
 beforeAll(async () => {
   await systemRole(db, "customer");
 });
 beforeEach(() => resetRateLimits());
-
-/** A customer signed in by SMS code; returns the cookie header. */
-async function shopper(): Promise<Headers> {
-  const phone = uniquePhone();
-  await request(app).post("/api/v1/auth/otp/request").send({ phone }).expect(202);
-  const code = [...devOutbox()]
-    .reverse()
-    .find((sent) => sent.to === phone)
-    ?.text.match(/\b(\d{6})\b/)?.[1];
-  const res = await request(app)
-    .post("/api/v1/auth/otp/verify")
-    .send({ phone, code, name: "Shopper" });
-  expect(res.status, JSON.stringify(res.body)).toBe(200);
-  const cookie = String(res.headers["set-cookie"]).split(";")[0] ?? "";
-  // A browser sends its Origin with every state-changing request (CSRF check, docs/06 §5).
-  return { Cookie: cookie, Origin: "http://localhost:3000" };
-}
-
-async function onlineShop() {
-  const branch = await buildBranch(db);
-  const owner = await actor({ roles: ["owner"] }, branch.id);
-  for (const [key, value] of [
-    ["online.enabled", true],
-    ["online.stockBufferMilli", 1_000],
-    ["online.lowStockMilli", 5_000],
-  ] as const) {
-    const res = await request(app)
-      .put(`/api/v1/settings/${key}`)
-      .set(owner.headers)
-      .send({ value, branchId: branch.id });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-  }
-  const zoneId = newId();
-  await db.insert(deliveryZones).values({
-    id: zoneId,
-    branchId: branch.id,
-    name: "Sadar",
-    areas: ["Sadar", "College Road"],
-    postcodes: ["5700"],
-    feePaisa: 5_000,
-    minOrderPaisa: 10_000,
-  });
-  const tomorrow = addBusinessDays(businessDateOf(new Date()), 1);
-  const slotId = newId();
-  await db.insert(deliverySlots).values({
-    id: slotId,
-    branchId: branch.id,
-    weekday: new Date(`${tomorrow}T00:00:00Z`).getUTCDay(),
-    startTime: "18:00",
-    endTime: "20:00",
-    capacity: 1,
-  });
-  const slug = `oil-${newId().slice(-8)}`;
-  const oil = await buildProduct(db, {
-    name: "Soybean Oil 1L",
-    slug,
-    isOnline: true,
-    vatRateBp: 1500,
-    variant: { pricePaisa: 23_000 },
-  });
-  const hidden = await buildProduct(db, { isOnline: false, variant: { pricePaisa: 10_000 } });
-  await openStock(app, owner.headers, [
-    { variantId: oil.variant.id, qtyMilli: 6_000, unitCostPaisa: 18_000 },
-    { variantId: hidden.variant.id, qtyMilli: 6_000, unitCostPaisa: 8_000 },
-  ]);
-  return { branch, owner, zoneId, slotId, tomorrow, oil, hidden, slug };
-}
 
 describe("storefront catalog (ONL-01, ONL-03, ONL-04)", () => {
   it("shows online branches, zones, slots and products with buffered stock", async () => {

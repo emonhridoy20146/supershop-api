@@ -12,9 +12,6 @@ import {
 } from "../../db/schema";
 import { likePattern } from "../../lib/pagination";
 
-/** Statuses of an order that still holds its goods back from the storefront (ONL-04). */
-export const OPEN_ORDER_STATUSES = ["placed", "confirmed", "picking"] as const;
-
 export async function activeBranches(database: DbOrTx) {
   const result = await database.execute<{
     id: string;

@@ -617,6 +617,9 @@ async function createInTransaction(
     offline,
     offlineNotes,
     approvals: [...used],
+    campaignCodes: body.payments.map((payment) =>
+      "campaignCode" in payment ? (payment.campaignCode ?? null) : null,
+    ),
   });
   return soldAt;
 }
@@ -635,8 +638,9 @@ export interface SaleWrite {
     readonly origin: SaleBody["origin"];
     readonly notes: string | null;
     readonly buyer: SaleBody["buyer"];
-    readonly payments: SaleBody["payments"];
   };
+  /** The wallet campaign code entered with each payment, in payment order (PRC-14). */
+  readonly campaignCodes: readonly (string | null)[];
   readonly soldAt: Date;
   readonly businessDate: string;
   readonly result: PricingResult;
@@ -827,7 +831,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   await salesRepository.insertPayments(
     tx,
     result.payments.map((payment, index) => {
-      const input = body.payments[index];
+      const campaignCode = input.campaignCodes[index] ?? null;
       return {
         id: newId(),
         soldAt,
@@ -837,7 +841,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
         amountPaisa: payment.amountPaisa,
         reference: payment.reference,
         cardBin: payment.cardBin,
-        campaignCode: input && "campaignCode" in input ? input.campaignCode : null,
+        campaignCode,
       };
     }),
   );

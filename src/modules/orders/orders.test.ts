@@ -1,0 +1,268 @@
+import { and, eq } from "drizzle-orm";
+import request from "supertest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../../app";
+import { db } from "../../db/client";
+import {
+  accounts,
+  cashMovements,
+  journalEntries,
+  journalLines,
+  salePayments,
+  sales,
+  terminals,
+} from "../../db/schema";
+import { newId } from "../../lib/ids";
+import { resetRateLimits } from "../../middleware/rate-limit";
+import { buildTerminal, systemRole } from "../../test/builders";
+import { actor, onHand } from "../inventory/doc-test-helpers";
+import { devOutbox } from "../sms/provider";
+import { onlineShop, shopper, type Headers } from "../store/test-support";
+
+const app = createApp();
+
+beforeAll(async () => {
+  for (const role of ["customer", "picker", "delivery"] as const) await systemRole(db, role);
+});
+beforeEach(() => resetRateLimits());
+
+async function journalOf(sourceType: string, sourceId: string) {
+  const [entry] = await db
+    .select()
+    .from(journalEntries)
+    .where(and(eq(journalEntries.sourceType, sourceType), eq(journalEntries.sourceId, sourceId)));
+  if (!entry) return {};
+  const rows = await db
+    .select({
+      key: accounts.systemKey,
+      debit: journalLines.debitPaisa,
+      credit: journalLines.creditPaisa,
+    })
+    .from(journalLines)
+    .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+    .where(eq(journalLines.journalEntryId, entry.id));
+  const net: Record<string, number> = {};
+  for (const row of rows) net[row.key ?? "?"] = (net[row.key ?? "?"] ?? 0) + row.debit - row.credit;
+  return net;
+}
+
+async function world() {
+  const shop = await onlineShop();
+  const customer = await shopper();
+  const picker = await actor({ roles: ["picker"], branchIds: [shop.branch.id] }, shop.branch.id);
+  const rider = await actor({ roles: ["delivery"], branchIds: [shop.branch.id] }, shop.branch.id);
+  const cashier = await actor({ roles: ["cashier"], branchIds: [shop.branch.id] }, shop.branch.id);
+  const place = async (qtyMilli: number, slot = true) => {
+    await request(app)
+      .put("/api/v1/store/cart")
+      .set(customer)
+      .send({ branchId: shop.branch.id, lines: [{ variantId: shop.oil.variant.id, qtyMilli }] })
+      .expect(200);
+    const id = newId();
+    const res = await request(app)
+      .post("/api/v1/store/checkout")
+      .set(customer)
+      .send({
+        id,
+        branchId: shop.branch.id,
+        fulfilment: slot ? "delivery" : "pickup",
+        ...(slot
+          ? {
+              address: { line: "12 College Road", area: "Sadar" },
+              slotId: shop.slotId,
+              slotDate: shop.tomorrow,
+            }
+          : {}),
+      });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    return res.body.data as { id: string; number: string; totalPaisa: number };
+  };
+  const move = (headers: Headers, id: string, action: string, body: object = {}) =>
+    request(app).post(`/api/v1/orders/${id}/${action}`).set(headers).send(body);
+  return { shop, customer, picker, rider, cashier, place, move };
+}
+
+describe("online order workflow (ONL-05…10)", () => {
+  it("confirms, picks, packs into a sale, delivers with cash and hands the cash in", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    const order = await w.place(2_000);
+    const smsTo = (template: string) =>
+      devOutbox().filter((sent) => sent.template === template).length;
+
+    // The board shows it; another branch's staff cannot see it.
+    const board = await request(app)
+      .get("/api/v1/orders")
+      .query({ branchId: w.shop.branch.id, status: "open" })
+      .set(owner.headers);
+    expect(board.status).toBe(200);
+    expect(board.body.data.map((row: { id: string }) => row.id)).toContain(order.id);
+
+    // Picking before confirming is refused.
+    expect((await w.move(w.picker.headers, order.id, "start-picking")).status).toBe(409);
+    const confirmed = smsTo("order_confirmed");
+    const confirm = await w.move(owner.headers, order.id, "confirm", {
+      note: "Called the customer",
+    });
+    expect(confirm.status, JSON.stringify(confirm.body)).toBe(200);
+    expect(confirm.body.data.status).toBe("confirmed");
+    expect(smsTo("order_confirmed")).toBe(confirmed + 1);
+
+    await w.move(w.picker.headers, order.id, "start-picking").expect(200);
+    expect((await w.move(w.picker.headers, order.id, "pack")).body.error.details.rule).toBe(
+      "ORDER_NOT_PICKED",
+    );
+    const itemId = confirm.body.data.items[0].id as string;
+    const tooMany = await w.move(w.picker.headers, order.id, "pick", {
+      lines: [{ itemId, pickedMilli: 3_000 }],
+    });
+    expect(tooMany.status).toBe(400);
+    const picked = await w.move(w.picker.headers, order.id, "pick", {
+      lines: [{ itemId, pickedMilli: 2_000 }],
+    });
+    expect(picked.body.data.items[0]).toMatchObject({ status: "picked", pickedMilli: 2_000 });
+
+    const before = await onHand(w.shop.oil.variant.id, w.shop.branch.id);
+    const packed = await w.move(w.picker.headers, order.id, "pack");
+    expect(packed.status, JSON.stringify(packed.body)).toBe(200);
+    expect(packed.body.data).toMatchObject({
+      status: "packed",
+      codDuePaisa: 51_000,
+      totalPaisa: 51_000,
+    });
+    expect(packed.body.data.sale.invoiceNo).toBeTruthy();
+    expect(await onHand(w.shop.oil.variant.id, w.shop.branch.id)).toBe(before - 2_000);
+    // One sales pipeline: a sale on the branch's online counter, paid by cash on delivery.
+    const saleId = packed.body.data.sale.id as string;
+    const [sale] = await db.select().from(sales).where(eq(sales.id, saleId));
+    expect(sale).toMatchObject({
+      channel: "online",
+      shiftId: null,
+      customerId: expect.any(String),
+    });
+    const [counter] = await db
+      .select()
+      .from(terminals)
+      .where(eq(terminals.id, sale?.terminalId ?? ""));
+    expect(counter?.type).toBe("online");
+    const payments = await db.select().from(salePayments).where(eq(salePayments.saleId, saleId));
+    expect(payments.map((p) => [p.method, p.amountPaisa])).toEqual([["cod", 51_000]]);
+    expect(await journalOf("sale", saleId)).toMatchObject({ cod_receivable: 51_000 });
+    // The counter list never shows the online counter.
+    const counters = await request(app).get("/api/v1/terminals").set(owner.headers);
+    expect(counters.body.data.map((row: { id: string }) => row.id)).not.toContain(counter?.id);
+
+    // Assign, send out, deliver.
+    expect((await w.move(owner.headers, order.id, "dispatch")).status).toBe(422);
+    const notRider = await w.move(owner.headers, order.id, "assign", { userId: w.cashier.id });
+    expect(notRider.body.error.details.rule).toBe("RIDER_INVALID");
+    await w.move(owner.headers, order.id, "assign", { userId: w.rider.id }).expect(200);
+    const sent = smsTo("order_out_for_delivery");
+    await w.move(w.rider.headers, order.id, "dispatch").expect(200);
+    expect(smsTo("order_out_for_delivery")).toBe(sent + 1);
+    const short = await w.move(w.rider.headers, order.id, "deliver", { codCollectedPaisa: 50_000 });
+    expect(short.body.error.details).toMatchObject({ rule: "COD_MISMATCH", codDuePaisa: 51_000 });
+    const delivered = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 51_000,
+    });
+    expect(delivered.status, JSON.stringify(delivered.body)).toBe(200);
+    expect(delivered.body.data).toMatchObject({ status: "delivered", codCollectedPaisa: 51_000 });
+    expect(delivered.body.data.events.map((e: { status: string }) => e.status)).toEqual([
+      "placed",
+      "confirmed",
+      "picking",
+      "packed",
+      "out_for_delivery",
+      "delivered",
+    ]);
+
+    // The rider hands the cash to the cashier's open shift.
+    const held = await request(app)
+      .get("/api/v1/orders/cod-held")
+      .query({ assignedTo: w.rider.id })
+      .set(w.rider.headers);
+    expect(held.body.data).toEqual([
+      expect.objectContaining({ orderId: order.id, codCollectedPaisa: 51_000 }),
+    ]);
+    const terminal = await buildTerminal(db, { branchId: w.shop.branch.id });
+    await request(app)
+      .post("/api/v1/shifts")
+      .set(w.cashier.headers)
+      .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
+      .expect(201);
+    const settlementId = newId();
+    const settled = await request(app)
+      .post("/api/v1/orders/cod-settlements")
+      .set(w.cashier.headers)
+      .send({ id: settlementId, orderIds: [order.id] });
+    expect(settled.status, JSON.stringify(settled.body)).toBe(201);
+    expect(settled.body.data).toMatchObject({ totalPaisa: 51_000 });
+    expect(await journalOf("cod_settlement", settlementId)).toEqual({
+      cash_tills: 51_000,
+      cod_receivable: -51_000,
+    });
+    const again = await request(app)
+      .post("/api/v1/orders/cod-settlements")
+      .set(w.cashier.headers)
+      .send({ id: settlementId, orderIds: [order.id] });
+    expect(again.status).toBe(201);
+    expect(await db.$count(cashMovements, eq(cashMovements.refId, settlementId))).toBe(1);
+    const twice = await request(app)
+      .post("/api/v1/orders/cod-settlements")
+      .set(w.cashier.headers)
+      .send({ id: newId(), orderIds: [order.id] });
+    expect(twice.status).toBe(201);
+    expect(twice.body.data.totalPaisa).toBe(51_000);
+  });
+
+  it("cancels before packing and takes a packed order back without asking for its cash", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    const first = await w.place(1_000, false);
+    const cancelled = await w.move(owner.headers, first.id, "cancel", {
+      reason: "Customer changed mind",
+    });
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+    expect(cancelled.body.data).toMatchObject({
+      status: "cancelled",
+      cancelReason: "Customer changed mind",
+    });
+    expect((await w.move(owner.headers, first.id, "confirm")).status).toBe(409);
+
+    const second = await w.place(2_000, false);
+    await w.move(owner.headers, second.id, "confirm").expect(200);
+    await w.move(w.picker.headers, second.id, "start-picking").expect(200);
+    const detail = await request(app).get(`/api/v1/orders/${second.id}`).set(owner.headers);
+    // Only one was on the shelf: a short pick.
+    await w
+      .move(w.picker.headers, second.id, "pick", {
+        lines: [{ itemId: detail.body.data.items[0].id, pickedMilli: 1_000 }],
+      })
+      .expect(200);
+    const stockBefore = await onHand(w.shop.oil.variant.id, w.shop.branch.id);
+    const packed = await w.move(w.picker.headers, second.id, "pack");
+    expect(packed.status, JSON.stringify(packed.body)).toBe(200);
+    // Pickup: no fee; one piece at the placed price.
+    expect(packed.body.data).toMatchObject({ codDuePaisa: 23_000, totalPaisa: 23_000 });
+    expect(packed.body.data.items[0]).toMatchObject({ status: "short", pickedMilli: 1_000 });
+    expect((await w.move(owner.headers, second.id, "cancel", { reason: "x" })).status).toBe(409);
+
+    const back = await w.move(owner.headers, second.id, "return", { reason: "Not collected" });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body.data).toMatchObject({ status: "returned", codDuePaisa: 0 });
+    expect(await onHand(w.shop.oil.variant.id, w.shop.branch.id)).toBe(stockBefore);
+
+    // Another branch's staff cannot see these orders.
+    const other = await onlineShop();
+    expect(
+      (await request(app).get(`/api/v1/orders/${second.id}`).set(other.owner.headers)).status,
+    ).toBe(200);
+    const stranger = await actor(
+      { roles: ["manager"], branchIds: [other.branch.id] },
+      other.branch.id,
+    );
+    expect(
+      (await request(app).get(`/api/v1/orders/${second.id}`).set(stranger.headers)).status,
+    ).toBe(404);
+  });
+});
