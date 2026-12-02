@@ -252,3 +252,19 @@ export async function deliveryCandidates(database: DbOrTx) {
     order by u.name, u.id`);
   return result.rows;
 }
+
+/**
+ * ONL-20: open orders past their expected time by more than the branch's grace, not yet
+ * announced late. Locked, so two runs never announce the same order twice.
+ */
+export async function lateOrders(tx: Tx, now: Date) {
+  const result = await tx.execute<{ id: string }>(sql`
+    select o.id from orders o
+    where o.status in ('placed', 'confirmed', 'picking', 'packed', 'out_for_delivery')
+      and o.eta_at is not null and o.delay_notified_at is null
+      and o.eta_at < ${now.toISOString()}::timestamptz
+    order by o.eta_at
+    limit 200
+    for update skip locked`);
+  return result.rows.map((row) => row.id);
+}

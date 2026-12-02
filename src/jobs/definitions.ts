@@ -20,6 +20,7 @@ import { reorderSuggestions } from "../modules/insights/reorder";
 import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
+import { notifyDelays } from "../modules/orders/orders.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
 
 export interface JobData {
@@ -136,6 +137,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "30 9 1 * *",
     retryLimit: 3,
     run: async () => ({ ...(await sendMonthlyStatements()) }),
+  },
+  {
+    name: "order-delays",
+    label: "Late online orders",
+    description:
+      "Tells customers whose order is past its expected time, with a new time, and alerts the branch (ONL-20).",
+    schedule: "*/5 * * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await notifyDelays()) }),
   },
   {
     name: "points-expiry",

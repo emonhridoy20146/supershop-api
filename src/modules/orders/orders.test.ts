@@ -10,6 +10,7 @@ import {
   cashMovements,
   journalEntries,
   journalLines,
+  orders,
   saleCharges,
   salePayments,
   sales,
@@ -20,6 +21,7 @@ import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, buildProduct, buildTerminal, systemRole } from "../../test/builders";
 import { actor, onHand, openStock } from "../inventory/doc-test-helpers";
 import { devOutbox } from "../sms/provider";
+import { notifyDelays } from "./orders.service";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
 
 const app = createApp();
@@ -480,5 +482,83 @@ describe("substitution choices and weighed items (ONL-19, ONL-22)", () => {
     });
     expect(agreed.status, JSON.stringify(agreed.body)).toBe(200);
     expect(agreed.body.data.items[0]).toMatchObject({ status: "substituted" });
+  });
+});
+
+describe("delivery speeds and delays (ONL-20, ONL-21)", () => {
+  it("offers express and next day where the zone does, and tells customers about delays once", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    await request(app)
+      .put("/api/v1/store/cart")
+      .set(w.customer)
+      .send({
+        branchId: w.shop.branch.id,
+        lines: [{ variantId: w.shop.oil.variant.id, qtyMilli: 1_000 }],
+      })
+      .expect(200);
+    const address = { line: "12 College Road", area: "Sadar" };
+    const quote = (body: object) =>
+      request(app)
+        .post("/api/v1/store/checkout/quote")
+        .set(w.customer)
+        .send({ branchId: w.shop.branch.id, fulfilment: "delivery", address, ...body });
+
+    const off = await quote({ speed: "express" });
+    expect(off.body.data.problems.map((p: { code: string }) => p.code)).toContain(
+      "speed_unavailable",
+    );
+    const zone = await request(app)
+      .patch(`/api/v1/delivery-zones/${w.shop.zoneId}`)
+      .set(owner.headers)
+      .send({ expressEnabled: true, expressSurchargePaisa: 3_000, expressMinutes: 45 });
+    expect(zone.status, JSON.stringify(zone.body)).toBe(200);
+    expect(zone.body.data).toMatchObject({ expressEnabled: true, expressMinutes: 45 });
+
+    const before = Date.now();
+    const express = await quote({ speed: "express" });
+    expect(express.body.data).toMatchObject({
+      canPlace: true,
+      speed: "express",
+      deliveryFeePaisa: 8_000,
+    });
+    const eta = Date.parse(express.body.data.etaAt as string);
+    expect(eta).toBeGreaterThanOrEqual(before + 45 * 60_000);
+    expect(eta).toBeLessThan(Date.now() + 46 * 60_000);
+    expect(
+      (await quote({ speed: "express", slotId: w.shop.slotId, slotDate: w.shop.tomorrow })).status,
+    ).toBe(400);
+    const nextDay = await quote({ speed: "next_day" });
+    expect(nextDay.body.data).toMatchObject({ canPlace: true, deliveryFeePaisa: 5_000 });
+    expect(nextDay.body.data.etaAt).toBeTruthy();
+    const scheduled = await quote({ slotId: w.shop.slotId, slotDate: w.shop.tomorrow });
+    expect(scheduled.body.data.etaAt).toBeTruthy();
+
+    const id = newId();
+    const placed = await request(app)
+      .post("/api/v1/store/checkout")
+      .set(w.customer)
+      .send({ id, branchId: w.shop.branch.id, fulfilment: "delivery", address, speed: "express" });
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    expect(placed.body.data).toMatchObject({ speed: "express", deliveryFeePaisa: 8_000 });
+
+    // Past its time (beyond the grace): one SMS with a new time, one alert, an event.
+    await db
+      .update(orders)
+      .set({ etaAt: new Date(Date.now() - 60 * 60_000) })
+      .where(eq(orders.id, id));
+    const delayedBefore = devOutbox().filter((sent) => sent.template === "order_delayed").length;
+    expect((await notifyDelays()).late).toBeGreaterThanOrEqual(1);
+    const order = await request(app).get(`/api/v1/orders/${id}`).set(owner.headers);
+    expect(order.body.data.delayNotifiedAt).toBeTruthy();
+    expect(Date.parse(order.body.data.etaAt as string)).toBeGreaterThan(Date.now());
+    expect(order.body.data.events.at(-1).note).toContain("Running late");
+    expect(devOutbox().filter((sent) => sent.template === "order_delayed").length).toBe(
+      delayedBefore + 1,
+    );
+    await notifyDelays();
+    expect(devOutbox().filter((sent) => sent.template === "order_delayed").length).toBe(
+      delayedBefore + 1,
+    );
   });
 });

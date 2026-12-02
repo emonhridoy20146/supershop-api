@@ -10,7 +10,10 @@
  */
 import {
   type SubstitutionPreference,
+  type DeliverySpeed,
+  addBusinessDays,
   addPaisa,
+  businessDateEnd,
   BUSINESS_RULES,
   businessDateOf,
   CONFLICT_REASONS,
@@ -43,6 +46,7 @@ import {
   branchOffer,
   isOnline,
   deliveryCharge,
+  slotStart,
   mediaUrl,
   shelfPrice,
   slots as openSlots,
@@ -168,6 +172,8 @@ export interface CheckoutInput {
   }[];
   /** ONL-19 */
   readonly substitutionPreference?: SubstitutionPreference | undefined;
+  /** ONL-21 (default scheduled) */
+  readonly speed?: DeliverySpeed | undefined;
 }
 
 interface Evaluation {
@@ -187,6 +193,8 @@ export async function evaluate(
   now: Date,
 ): Promise<Evaluation> {
   const problems: Problem[] = [];
+  const speed: DeliverySpeed =
+    input.fulfilment === "delivery" ? (input.speed ?? "scheduled") : "scheduled";
   const add = (code: CheckoutProblem, message: string, variantId?: string) =>
     problems.push(variantId ? { code, message, variantId } : { code, message });
   const empty = (): Evaluation => ({
@@ -264,8 +272,26 @@ export async function evaluate(
     slot = open.find((row) => row.slotId === input.slotId && row.date === input.slotDate) ?? null;
     if (!slot) add("slot_closed", "That delivery slot is closed or does not exist");
     else if (slot.remaining <= 0) add("slot_full", "That delivery slot is full");
-  } else if (input.fulfilment === "delivery" && branchSlots.length > 0) {
+  } else if (input.fulfilment === "delivery" && speed === "scheduled" && branchSlots.length > 0) {
     add("slot_required", "Choose a delivery slot");
+  }
+
+  // ONL-21: express and next-day delivery where the zone offers them; ONL-20: when to expect it.
+  let feePaisa = zone?.feePaisa ?? 0;
+  let etaAt: Date | null = null;
+  if (input.fulfilment === "delivery" && zone) {
+    if (speed === "express") {
+      if (!zone.express) add("speed_unavailable", "Express delivery is not offered in this area");
+      else {
+        feePaisa = addPaisa(paisa(zone.feePaisa), paisa(zone.express.surchargePaisa));
+        etaAt = new Date(now.getTime() + zone.express.minutes * 60_000);
+      }
+    } else if (speed === "next_day") {
+      if (!zone.nextDay) add("speed_unavailable", "Next-day delivery is not offered in this area");
+      else etaAt = businessDateEnd(addBusinessDays(businessDateOf(now), 1));
+    } else if (slot) {
+      etaAt = slotStart(slot.date, slot.endTime);
+    }
   }
 
   // Prices, offers, coupons, points, fee — the engine (channel online).
@@ -294,7 +320,7 @@ export async function evaluate(
     // Orders take no manual discounts, whoever keys them.
     userId: context.actor.type === "customer" ? context.actor.id : null,
   });
-  const charges = zone ? [await deliveryCharge(zone.id, zone.feePaisa, database)] : [];
+  const charges = zone ? [await deliveryCharge(zone.id, feePaisa, database)] : [];
   const priceWith = (payments: CartPayment[]): PricingResult =>
     priceCart(
       {
@@ -371,6 +397,8 @@ export async function evaluate(
         couponPaisa: priced.savings.couponPaisa,
       },
       pointsEarned: priced.points.earned,
+      speed,
+      etaAt: etaAt?.toISOString() ?? null,
       problems,
       canPlace: problems.length === 0,
     },
@@ -411,6 +439,8 @@ function orderDto(
       substitution: item.substitution ?? order.substitutionPreference,
     })),
     substitutionPreference: order.substitutionPreference,
+    speed: order.speed,
+    etaAt: order.etaAt?.toISOString() ?? null,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -558,6 +588,8 @@ export async function placeOrder(
       source: input.source ?? "web",
       paymentMethod: input.input.paymentMethod,
       substitutionPreference: input.input.substitutionPreference ?? "call_me",
+      speed: result.speed ?? "scheduled",
+      etaAt: result.etaAt ? new Date(result.etaAt) : null,
       subtotalPaisa: priced.totals.subtotalPaisa,
       discountPaisa: priced.totals.discountPaisa,
       deliveryFeePaisa: priced.totals.chargesPaisa,

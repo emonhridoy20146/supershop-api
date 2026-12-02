@@ -1,6 +1,7 @@
 import {
   BANNER_PLACEMENTS,
   SUBSTITUTION_PREFERENCES,
+  DELIVERY_SPEEDS,
   ORDER_FULFILMENTS,
   ORDER_ITEM_STATUSES,
   ORDER_PAYMENT_METHODS,
@@ -48,6 +49,8 @@ export const orderSource = pgEnum("order_source", ORDER_SOURCES);
 export const orderPaymentMethod = pgEnum("order_payment_method", ORDER_PAYMENT_METHODS);
 export const orderItemStatus = pgEnum("order_item_status", ORDER_ITEM_STATUSES);
 export const bannerPlacement = pgEnum("banner_placement", BANNER_PLACEMENTS);
+/** ONL-21 */
+export const deliverySpeed = pgEnum("delivery_speed", DELIVERY_SPEEDS);
 /** ONL-19 */
 export const substitutionPreference = pgEnum("substitution_preference", SUBSTITUTION_PREFERENCES);
 
@@ -71,6 +74,11 @@ export const deliveryZones = pgTable(
       .default(sql`'{}'::text[]`),
     feePaisa: paisaColumn().notNull(),
     minOrderPaisa: paisaColumn().notNull().default(0),
+    /** ONL-21: express delivery here: fee + surcharge, within the minutes. */
+    expressEnabled: boolean().notNull().default(false),
+    expressSurchargePaisa: paisaColumn().notNull().default(0),
+    expressMinutes: integer().notNull().default(60),
+    nextDayEnabled: boolean().notNull().default(true),
     isActive: boolean().notNull().default(true),
     sortOrder: integer().notNull().default(0),
     createdAt: createdAt(),
@@ -83,6 +91,10 @@ export const deliveryZones = pgTable(
     index("delivery_zones_created_by_idx").on(t.createdBy),
     index("delivery_zones_updated_by_idx").on(t.updatedBy),
     check("delivery_zones_amounts_ck", sql`${t.feePaisa} >= 0 and ${t.minOrderPaisa} >= 0`),
+    check(
+      "delivery_zones_express_ck",
+      sql`${t.expressSurchargePaisa} >= 0 and ${t.expressMinutes} between 15 and 720`,
+    ),
   ],
 );
 
@@ -198,6 +210,11 @@ export const orders = pgTable(
     paymentMethod: orderPaymentMethod().notNull(),
     /** ONL-19: what to do when a product is out at picking. */
     substitutionPreference: substitutionPreference().notNull().default("call_me"),
+    /** ONL-21 */
+    speed: deliverySpeed().notNull().default("scheduled"),
+    /** ONL-20: expected delivery (or ready-for-pickup) time; moved on when it is announced late. */
+    etaAt: timestamptz(),
+    delayNotifiedAt: timestamptz(),
     subtotalPaisa: paisaColumn().notNull(),
     discountPaisa: paisaColumn().notNull().default(0),
     deliveryFeePaisa: paisaColumn().notNull().default(0),
@@ -232,6 +249,7 @@ export const orders = pgTable(
     index("orders_assigned_to_idx").on(t.assignedTo),
     index("orders_cod_settled_shift_id_idx").on(t.codSettledShiftId),
     index("orders_entered_by_idx").on(t.enteredBy),
+    index("orders_eta_idx").on(t.etaAt),
     uniqueIndex("orders_sale_uq")
       .on(t.saleId)
       .where(sql`${t.saleId} is not null`),

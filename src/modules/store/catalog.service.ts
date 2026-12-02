@@ -98,6 +98,10 @@ export function zoneDto(
     postcodes: row.postcodes,
     feePaisa: row.feePaisa,
     minOrderPaisa: row.minOrderPaisa,
+    express: row.expressEnabled
+      ? { surchargePaisa: row.expressSurchargePaisa, minutes: row.expressMinutes }
+      : null,
+    nextDay: row.nextDayEnabled,
   };
 }
 

@@ -49,6 +49,7 @@ import * as creditLedger from "../credit/credit-ledger.service";
 import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
+import { notify } from "../notifications/notify";
 import { getSetting } from "../org/settings.service";
 import { deliveryCharge } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
@@ -132,6 +133,9 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     source: order.source,
     paymentMethod: order.paymentMethod,
     substitutionPreference: order.substitutionPreference,
+    speed: order.speed,
+    etaAt: order.etaAt?.toISOString() ?? null,
+    delayNotifiedAt: order.delayNotifiedAt?.toISOString() ?? null,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -1098,4 +1102,61 @@ export async function cancelByCustomer(
       "order.cancelled",
     );
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// ONL-20: proactive delay notices
+
+function dhakaTime(at: Date, now: Date): string {
+  const sameDay = businessDateOf(at) === businessDateOf(now);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(at);
+  return sameDay ? time : `${businessDateOf(at)} ${time}`;
+}
+
+/**
+ * Open orders past their expected time by more than the branch's grace get a new expected time,
+ * an SMS to the customer and an alert to the branch's managers, once per order. Run by the
+ * `order-delays` job every five minutes.
+ */
+export async function notifyDelays(now = new Date()): Promise<{ late: number }> {
+  const announced = await db.transaction(async (tx) => {
+    const candidates = await ordersRepository.lateOrders(tx, now);
+    const late: { order: OrderRow; eta: Date }[] = [];
+    for (const id of candidates) {
+      const order = await ordersRepository.findOrder(tx, id);
+      if (!order?.etaAt) continue;
+      const grace = await getSetting("online.delayGraceMinutes", order.branchId, tx);
+      if (order.etaAt.getTime() + grace * 60_000 > now.getTime()) continue;
+      const extend = await getSetting("online.delayExtendMinutes", order.branchId, tx);
+      const eta = new Date(now.getTime() + extend * 60_000);
+      await ordersRepository.updateOrder(tx, id, { etaAt: eta, delayNotifiedAt: now });
+      await ordersRepository.addEvent(tx, {
+        id: newId(),
+        orderId: id,
+        status: order.status,
+        note: `Running late; now expected by ${dhakaTime(eta, now)}`,
+        actorId: null,
+      });
+      await notify(tx, {
+        audience: { roleKey: "manager" },
+        branchId: order.branchId,
+        type: "order.delayed",
+        title: `Order ${order.number} is running late`,
+        link: `/orders/${id}`,
+        data: { orderId: id, previousEta: order.etaAt.toISOString(), eta: eta.toISOString() },
+        key: `order.delayed:${id}`,
+      });
+      late.push({ order, eta });
+    }
+    return late;
+  });
+  for (const { order, eta } of announced) {
+    await tellCustomer(order, "order_delayed", { eta: dhakaTime(eta, now) });
+  }
+  return { late: announced.length };
 }
