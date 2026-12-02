@@ -337,6 +337,29 @@ describe("replenishment → pick → ship → receive (WMS-04…07)", () => {
     expect(first.waveNo).not.toBeNull();
     expect(second.waveNo).toBe(first.waveNo);
     expect(first.assignedTo).toMatchObject({ id: picker.user.id });
+    // Supervisors choose pickers and drivers without `user.view`.
+    const supervisor = await staff(dc.id, [
+      "stock.view",
+      "warehouse.view",
+      "pick.perform",
+      "wave.manage",
+      "transfer.view",
+      "shipment.dispatch",
+    ]);
+    const pickers = await get(supervisor.headers, `/pick-lists/pickers?branchId=${dc.id}`);
+    expect(pickers.status).toBe(200);
+    expect(pickers.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: picker.user.id, openWork: 2 }),
+        expect.objectContaining({ id: supervisor.user.id, openWork: 0 }),
+      ]),
+    );
+    expect(Object.keys(pickers.body.data[0]).sort()).toEqual(["id", "name", "openWork", "phone"]);
+    const drivers = await get(supervisor.headers, `/shipments/drivers?branchId=${dc.id}`);
+    expect(drivers.body.data.map((row: { id: string }) => row.id)).toContain(picker.user.id);
+    expect((await get(supervisor.headers, `/shipments/drivers?branchId=${other.id}`)).status).toBe(
+      403,
+    );
     const again = await post(dcHeaders, "/pick-lists", { transferIds: [t1] });
     expect(again.status).toBe(400);
 

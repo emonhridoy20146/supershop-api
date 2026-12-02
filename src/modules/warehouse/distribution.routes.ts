@@ -1,5 +1,6 @@
 import {
   approveReplenishmentBodySchema,
+  branchQuerySchema,
   assignPickListBodySchema,
   createPickListsBodySchema,
   createReplenishmentBodySchema,
@@ -29,7 +30,9 @@ import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as picking from "./picking.service";
 import * as replenishment from "./replenishment.service";
+import { resolveBranchId } from "../inventory/scope";
 import * as shipments from "./shipments.service";
+import * as staff from "./staff.service";
 
 const idSchemas = { params: idParamSchema };
 const reasonSchemas = { params: idParamSchema, body: reasonBodySchema };
@@ -180,6 +183,20 @@ pickListsRouter.post(
   },
 );
 
+const staffSchemas = { query: branchQuerySchema };
+pickListsRouter.get(
+  "/pickers",
+  requireAuth(),
+  requireAnyPermission("wave.manage", "pick.perform"),
+  optionalBranch(),
+  validate(staffSchemas),
+  async (req, res) => {
+    const { query } = input(req, staffSchemas);
+    const context = authedCtx(req);
+    res.json({ data: await staff.pickers(context, resolveBranchId(context, query.branchId)) });
+  },
+);
+
 pickListsRouter.get(
   "/:id",
   requireAuth(),
@@ -325,6 +342,19 @@ shipmentsRouter.post(
   async (req, res) => {
     const { body } = input(req, crossDockSchemas);
     res.status(201).json({ data: await shipments.crossDock(authedCtx(req), body) });
+  },
+);
+
+shipmentsRouter.get(
+  "/drivers",
+  requireAuth(),
+  requirePermission("shipment.dispatch"),
+  optionalBranch(),
+  validate(staffSchemas),
+  async (req, res) => {
+    const { query } = input(req, staffSchemas);
+    const context = authedCtx(req);
+    res.json({ data: await staff.drivers(context, resolveBranchId(context, query.branchId)) });
   },
 );
 
