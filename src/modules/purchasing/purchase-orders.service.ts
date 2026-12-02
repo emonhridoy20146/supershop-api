@@ -52,7 +52,7 @@ import type { PurchaseOrderDocument } from "./purchase-order-pdf";
 import * as ordersRepository from "./purchase-orders.repository";
 import type { PurchaseOrderItemRow, PurchaseOrderRow } from "./purchase-orders.repository";
 
-interface OrderLineInput {
+export interface OrderLineInput {
   readonly variantId: string;
   readonly qtyMilli: number;
   readonly costPaisa?: number | undefined;
@@ -302,39 +302,55 @@ export async function create(
     }
     return { order: await toDto(context, existing), created: false };
   }
-  await requireActiveSupplier(db, body.supplierId);
-  const now = new Date();
-  const items = await buildItems(db, body.id, body.lines, now);
-  const subtotalPaisa = sumPaisa(items.map((item) => item.lineTotalPaisa));
-  const row = await db.transaction(async (tx) => {
-    const order = await ordersRepository.insertOrder(
-      tx,
-      {
-        id: body.id,
-        branchId,
-        supplierId: body.supplierId,
-        status: "draft",
-        orderDate: businessDateOf(now),
-        expectedDate: body.expectedDate,
-        notes: body.notes,
-        subtotalPaisa,
-        totalPaisa: subtotalPaisa,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: context.actor.id,
-      },
-      items,
-    );
-    await audit.record(tx, context, {
-      action: "purchase_order.created",
-      entityType: "purchase_order",
-      entityId: order.id,
-      branchId,
-      after: snapshot(order, items.length),
-    });
-    return order;
-  });
+  const row = await db.transaction((tx) => createIn(tx, context, { ...body, branchId }));
   return { order: await toDto(context, row), created: true };
+}
+
+/**
+ * Drafts a purchase order inside the caller's transaction (requisitions and RFQ awards, SRM-01/02).
+ */
+export async function createIn(
+  tx: Tx,
+  context: AuthedContext,
+  body: {
+    id: string;
+    branchId: string;
+    supplierId: string;
+    expectedDate: string | null;
+    notes: string | null;
+    lines: readonly OrderLineInput[];
+  },
+): Promise<PurchaseOrderRow> {
+  await requireActiveSupplier(tx, body.supplierId);
+  const now = new Date();
+  const items = await buildItems(tx, body.id, body.lines, now);
+  const subtotalPaisa = sumPaisa(items.map((item) => item.lineTotalPaisa));
+  const order = await ordersRepository.insertOrder(
+    tx,
+    {
+      id: body.id,
+      branchId: body.branchId,
+      supplierId: body.supplierId,
+      status: "draft",
+      orderDate: businessDateOf(now),
+      expectedDate: body.expectedDate,
+      notes: body.notes,
+      subtotalPaisa,
+      totalPaisa: subtotalPaisa,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: context.actor.id,
+    },
+    items,
+  );
+  await audit.record(tx, context, {
+    action: "purchase_order.created",
+    entityType: "purchase_order",
+    entityId: order.id,
+    branchId: body.branchId,
+    after: snapshot(order, items.length),
+  });
+  return order;
 }
 
 /** Changes a draft; `lines` replaces every line. */
