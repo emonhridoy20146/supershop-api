@@ -97,6 +97,7 @@ import {
 } from "./modules/procurement/procurement.routes";
 import { asnsRouter, supplierDocumentsRouter } from "./modules/procurement/collaboration.routes";
 import { consignmentRouter } from "./modules/procurement/consignment.routes";
+import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
 import {
   debitNotesRouter,
   rebatesRouter,
@@ -263,6 +264,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/debit-notes", debitNotesRouter);
   app.use("/api/v1/asns", asnsRouter);
   app.use("/api/v1/consignment", consignmentRouter);
+  app.use("/api/v1/landed-costs", landedCostsRouter);
   app.use("/api/v1/supplier-documents", supplierDocumentsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);

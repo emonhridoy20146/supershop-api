@@ -72,6 +72,8 @@ export const landedCosts = pgTable(
     /** The party billed for it (a transporter, a clearing agent); null = paid in cash. */
     supplierId: uuid().references(() => suppliers.id, restrict),
     reference: text(),
+    /** D-138: the bill's date (journal and supplier ledger). */
+    businessDate: date({ mode: "string" }).notNull(),
     journalEntryId: uuid().references(() => journalEntries.id, restrict),
     createdAt: createdAt(),
     createdBy: uuid()
@@ -98,11 +100,18 @@ export const landedCostLines = pgTable(
       .notNull()
       .references(() => goodsReceiptItems.id, restrict),
     amountPaisa: paisaColumn().notNull(),
+    /** D-138: the line's units still received (net of returns) when the cost was spread. */
+    qtyMilli: milliColumn().notNull(),
+    /** D-138: the part carried into stock (average cost); the rest went to COGS. */
+    capitalisedPaisa: paisaColumn().notNull(),
   },
   (t) => [
     unique("landed_cost_lines_uq").on(t.landedCostId, t.goodsReceiptItemId),
     index("landed_cost_lines_goods_receipt_item_id_idx").on(t.goodsReceiptItemId),
-    check("landed_cost_lines_amount_ck", sql`${t.amountPaisa} >= 0`),
+    check(
+      "landed_cost_lines_amount_ck",
+      sql`${t.amountPaisa} >= 0 and ${t.capitalisedPaisa} >= 0 and ${t.capitalisedPaisa} <= ${t.amountPaisa}`,
+    ),
   ],
 );
 

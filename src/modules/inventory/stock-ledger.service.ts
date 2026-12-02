@@ -7,7 +7,10 @@
  * with several lines should call `lockVariants()` up front so rows are locked in one order.
  */
 import {
+  addPaisa,
   allocateFefo,
+  capitalisedShare,
+  stockValue,
   formatQty,
   BUSINESS_RULES,
   isExpired,
@@ -460,6 +463,40 @@ async function planIssue(
     );
   }
   return [...takes, { batchId: null, qtyMilli: shortMilli }];
+}
+
+/**
+ * FIN-01 (D-138): adds value to stock already on hand without moving it — a landed cost billed
+ * after the receipt. The units still on hand, at most the units the charge came with, carry
+ * their share into the average cost; the caller books the rest to cost of goods sold. No
+ * movement row: quantities do not change, and the landed cost lines record the value.
+ */
+export async function revalue(
+  tx: Tx,
+  input: {
+    readonly branchId: string;
+    readonly variantId: string;
+    readonly valuePaisa: number;
+    readonly receivedMilli: number;
+  },
+): Promise<{ capitalisedPaisa: number; avgCostPaisa: number }> {
+  const cost = await ledgerRepository.lockVariantCost(tx, input.variantId, input.branchId);
+  const { capitalisedPaisa } = capitalisedShare(
+    input.valuePaisa,
+    input.receivedMilli,
+    cost.onHandMilli,
+  );
+  if (capitalisedPaisa === 0) return { capitalisedPaisa: 0, avgCostPaisa: cost.avgCostPaisa };
+  const avgCostPaisa = unitCostOf(
+    addPaisa(stockValue(cost.onHandMilli, cost.avgCostPaisa), capitalisedPaisa),
+    cost.onHandMilli,
+  );
+  await ledgerRepository.updateVariantCost(tx, cost.id, {
+    avgCostPaisa,
+    lastCostPaisa: cost.lastCostPaisa,
+    onHandMilli: cost.onHandMilli,
+  });
+  return { capitalisedPaisa, avgCostPaisa };
 }
 
 /**
