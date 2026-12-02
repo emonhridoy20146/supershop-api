@@ -21,6 +21,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
@@ -177,6 +178,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "10 3 * * *",
     retryLimit: 3,
     run: async () => ({ ...(await runDue(systemContext(`job:count-plans:${newId()}`))) }),
+  },
+  {
+    name: "rebate-accruals",
+    label: "Supplier rebates and fees",
+    description:
+      "On the 1st, accrues the volume rebates and fees suppliers owe for the month (and quarter or year) just ended (SRM-04).",
+    schedule: "20 4 1 * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await accrueDue(systemContext(`job:rebate-accruals:${newId()}`))) }),
   },
   {
     name: "points-expiry",

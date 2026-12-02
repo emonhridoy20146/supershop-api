@@ -470,6 +470,13 @@
       "when": 1796244925760,
       "tag": "0066_procurement_docs",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796248603834,
+      "tag": "0067_trade_terms",
+      "breakpoints": true
     }
   ]
 }

@@ -34,6 +34,7 @@ export const SUPPLIER_LEDGER_REF_TYPES = [
   "goods_receipt",
   "purchase_return",
   "supplier_payment",
+  "debit_note",
 ] as const;
 export type SupplierLedgerRefType = (typeof SUPPLIER_LEDGER_REF_TYPES)[number];
 

@@ -95,6 +95,12 @@ import {
   rfqsRouter,
   supplierPriceListsRouter,
 } from "./modules/procurement/procurement.routes";
+import {
+  debitNotesRouter,
+  rebatesRouter,
+  supplierClaimsRouter,
+  supplierTermsRouter,
+} from "./modules/procurement/trade.routes";
 import { countPlansRouter, serialsRouter } from "./modules/warehouse/serials.routes";
 import {
   binsRouter,
@@ -249,6 +255,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/requisitions", requisitionsRouter);
   app.use("/api/v1/rfqs", rfqsRouter);
   app.use("/api/v1/supplier-price-lists", supplierPriceListsRouter);
+  app.use("/api/v1/supplier-terms", supplierTermsRouter);
+  app.use("/api/v1/rebates", rebatesRouter);
+  app.use("/api/v1/supplier-claims", supplierClaimsRouter);
+  app.use("/api/v1/debit-notes", debitNotesRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
   app.use("/api/v1/pos", posRouter);
