@@ -47,6 +47,7 @@ import {
   branchOffer,
   isOnline,
   deliveryCharge,
+  deliveryVatOf,
   slotStart,
   mediaUrl,
   shelfPrice,
@@ -400,6 +401,11 @@ export async function evaluate(
       pointsEarned: priced.points.earned,
       speed,
       etaAt: etaAt?.toISOString() ?? null,
+      deliveryVatPaisa: addPaisa(
+        ...priced.charges
+          .filter((charge) => charge.type === "delivery")
+          .map((charge) => paisa(charge.vatPaisa)),
+      ),
       problems,
       canPlace: problems.length === 0,
     },
@@ -419,6 +425,7 @@ function orderDto(
   branch: { id: string; code: string; name: string },
   names: Map<string, string>,
   slot: { startTime: string; endTime: string } | null,
+  deliveryVatPaisa: number,
 ): StoreOrderDto {
   const { order, items } = found;
   return {
@@ -442,6 +449,7 @@ function orderDto(
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
     etaAt: order.etaAt?.toISOString() ?? null,
+    deliveryVatPaisa,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -475,6 +483,7 @@ export async function orderOf(customerId: string, orderId: string): Promise<Stor
     slotRow
       ? { startTime: slotRow.startTime.slice(0, 5), endTime: slotRow.endTime.slice(0, 5) }
       : null,
+    await deliveryVatOf(found.order),
   );
 }
 

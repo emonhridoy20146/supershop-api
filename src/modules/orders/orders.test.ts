@@ -170,6 +170,14 @@ describe("online order workflow (ONL-05…10)", () => {
     expect(receipt.body.data.charges).toMatchObject([
       { name: "Home delivery", type: "delivery", amountPaisa: 5_000, vatPaisa: charge?.vatPaisa },
     ]);
+    // The VAT breakdown covers the delivery line too: it adds up to the invoice's VAT.
+    const breakdownVat = (receipt.body.data.vatBreakdown as { vatPaisa: number }[]).reduce(
+      (sum, row) => sum + row.vatPaisa,
+      0,
+    );
+    expect(breakdownVat).toBe(receipt.body.data.totals.vatPaisa);
+    const shown = await request(app).get(`/api/v1/orders/${order.id}`).set(owner.headers);
+    expect(shown.body.data.deliveryVatPaisa).toBe(charge?.vatPaisa);
     // The counter list never shows the online counter.
     const counters = await request(app).get("/api/v1/terminals").set(owner.headers);
     expect(counters.body.data.map((row: { id: string }) => row.id)).not.toContain(counter?.id);

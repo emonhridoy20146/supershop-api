@@ -54,7 +54,7 @@ import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
 import { getSetting } from "../org/settings.service";
-import { deliveryCharge } from "../store/catalog.service";
+import { deliveryCharge, deliveryVatOf } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
 import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory/scope";
 import * as snapshot from "../pos/snapshot.service";
@@ -138,6 +138,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     paymentMethod: order.paymentMethod,
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
+    deliveryVatPaisa: await deliveryVatOf(order),
     etaAt: order.etaAt?.toISOString() ?? null,
     delayNotifiedAt: order.delayNotifiedAt?.toISOString() ?? null,
     handoverBy: order.handoverBy?.toISOString() ?? null,

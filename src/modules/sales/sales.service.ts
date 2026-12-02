@@ -77,6 +77,14 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(item.vatPaisa)),
     });
   }
+  // VAT-22: charges (home delivery) are VATable lines too.
+  for (const charge of charges) {
+    const entry = vat.get(charge.vatRateBp) ?? { netPaisa: 0, vatPaisa: 0 };
+    vat.set(charge.vatRateBp, {
+      netPaisa: addPaisa(paisa(entry.netPaisa), paisa(charge.amountPaisa)),
+      vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(charge.vatPaisa)),
+    });
+  }
   return {
     id: sale.id,
     invoiceNo: sale.invoiceNo,

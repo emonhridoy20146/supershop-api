@@ -60,6 +60,14 @@ async function build(
       vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(item.vatPaisa)),
     });
   }
+  // VAT-22: charges (home delivery) are VATable lines too.
+  for (const charge of charges) {
+    const entry = vat.get(charge.vatRateBp) ?? { netPaisa: 0, vatPaisa: 0 };
+    vat.set(charge.vatRateBp, {
+      netPaisa: addPaisa(paisa(entry.netPaisa), paisa(charge.amountPaisa)),
+      vatPaisa: addPaisa(paisa(entry.vatPaisa), paisa(charge.vatPaisa)),
+    });
+  }
   const layout = await receiptSettings(sale.branchId, database);
   return {
     kind: sale.vatRegistered ? "tax_invoice" : "receipt",

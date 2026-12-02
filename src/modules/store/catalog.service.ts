@@ -12,6 +12,7 @@ import {
   showsImagesOnline,
   subtractPaisa,
   paisa,
+  vatFromInclusive,
   type CartCharge,
   type PosCatalogItemDto,
   type PricingPromotion,
@@ -26,6 +27,7 @@ import {
   type StoreVariantDto,
   type StoreZoneDto,
 } from "@supershop/shared";
+import { sql } from "drizzle-orm";
 import { db, type DbOrTx } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -426,4 +428,24 @@ export async function product(branchId: string, slug: string): Promise<StoreProd
     variants,
     offers: [...new Set(variantIds.flatMap((id) => offersFor(offer, branchId, id, now)))],
   };
+}
+
+/**
+ * VAT-22: the VAT inside an order's delivery fee — the sale's delivery charge once packed, else
+ * the fee at the business's standard rate (none when not VAT-registered).
+ */
+export async function deliveryVatOf(
+  order: { deliveryFeePaisa: number; saleId: string | null },
+  database: DbOrTx = db,
+): Promise<number> {
+  if (order.deliveryFeePaisa <= 0) return 0;
+  if (order.saleId) {
+    const charges = await database.execute<{ vat: string }>(sql`
+      select coalesce(sum(vat_paisa), 0)::text as vat from sale_charges
+      where sale_id = ${order.saleId} and type = 'delivery'`);
+    return Number(charges.rows[0]?.vat ?? 0);
+  }
+  const shop = await findBusiness(database);
+  if (!shop?.vatRegistered) return 0;
+  return Number(vatFromInclusive(paisa(order.deliveryFeePaisa), shop.defaultVatRateBp));
 }
