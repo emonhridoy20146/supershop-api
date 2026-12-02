@@ -66,6 +66,7 @@ function toDto(row: BranchRow, terminalCount: number, region: RegionRefDto | nul
     id: row.id,
     code: row.code,
     name: row.name,
+    type: row.type,
     address: row.address,
     phone: row.phone,
     email: row.email,
@@ -124,6 +125,7 @@ function snapshot(row: BranchRow) {
   return {
     code: row.code,
     name: row.name,
+    type: row.type,
     address: row.address,
     phone: row.phone,
     email: row.email,
@@ -253,6 +255,17 @@ export async function update(
   }
   const changes = changesOf(body);
   assertLegalFields({ ...current, ...changes });
+  // WMS-01: a warehouse has no tills, so a branch with counters cannot become one.
+  if (changes.type === "warehouse" && current.type !== "warehouse") {
+    const tills = (await branchesRepository.terminalCounts(db, [id])).get(id) ?? 0;
+    if (tills > 0) {
+      throw ruleError(
+        BUSINESS_RULES.WAREHOUSE_NO_TILLS,
+        `Deactivate the branch's ${tills} counter${tills === 1 ? "" : "s"} first: a warehouse has no tills`,
+        { activeTerminals: tills },
+      );
+    }
+  }
   if (changes.regionId && changes.regionId !== current.regionId) {
     await requireActiveRegion(changes.regionId, "regionId");
   }

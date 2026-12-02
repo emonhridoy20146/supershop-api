@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -342,7 +343,7 @@ describe("supplier portal (SUP-01…06)", () => {
       "return",
       "payment",
     ]);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessDateOf(new Date());
     const from = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
     const csv = await get(`/statement?from=${from}&to=${today}&format=csv`);
     expect(csv.status).toBe(200);

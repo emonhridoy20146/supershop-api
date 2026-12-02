@@ -35,6 +35,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { goodsReceiptLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import * as putaway from "../warehouse/putaway.service";
 import { fileUrl } from "../files/files.service";
 import * as filesService from "../files/files.service";
 import { findLocation } from "../inventory/locations.repository";
@@ -920,6 +921,15 @@ export async function post(
       await receiptsRepository.setItemPosted(tx, item.id, {
         netValuePaisa: line.netValuePaisa,
         batchId: received.batchId,
+      });
+      // WMS-03: goods received into a location laid out in bins wait there to be put away.
+      await putaway.openTask(tx, context, {
+        branchId: current.branchId,
+        locationId: current.locationId,
+        variantId: item.variantId,
+        batchId: received.batchId,
+        qtyMilli: item.qtyMilli + item.freeQtyMilli,
+        goodsReceiptItemId: item.id,
       });
       stockValuePaisa = addPaisa(stockValuePaisa, line.netValuePaisa);
     }

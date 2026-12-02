@@ -85,6 +85,11 @@ import { smsRouter } from "./modules/sms/sms.routes";
 import { storeRouter } from "./modules/store/store.routes";
 import { supplierPortalRouter } from "./modules/supplier-portal/portal.routes";
 import {
+  binsRouter,
+  putawayTasksRouter,
+  qualityChecksRouter,
+} from "./modules/warehouse/warehouse.routes";
+import {
   bannersRouter,
   deliverySlotsRouter,
   deliveryZonesRouter,
@@ -220,6 +225,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/banners", bannersRouter);
   app.use("/api/v1/featured-products", featuredProductsRouter);
   app.use("/api/v1/supplier-portal", supplierPortalRouter);
+  app.use("/api/v1/bins", binsRouter);
+  app.use("/api/v1/putaway-tasks", putawayTasksRouter);
+  app.use("/api/v1/quality-checks", qualityChecksRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
   app.use("/api/v1/pos", posRouter);

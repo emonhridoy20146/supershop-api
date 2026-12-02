@@ -56,6 +56,16 @@ export async function get(context: AuthedContext, id: string): Promise<TerminalD
 }
 
 /** Creates a counter (ORG-03) with its own gapless invoice series. Idempotent on `id`. */
+/** WMS-01: a warehouse (DC) holds stock but has no tills. */
+function assertNotWarehouse(branch: { type: string; code: string }): void {
+  if (branch.type === "warehouse") {
+    throw ruleError(
+      BUSINESS_RULES.WAREHOUSE_NO_TILLS,
+      `${branch.code} is a warehouse: it has no counters`,
+    );
+  }
+}
+
 export async function create(
   context: AuthedContext,
   body: { id: string; branchId: string; code: string; name: string; type: "web" | "desktop" },
@@ -73,6 +83,7 @@ export async function create(
   const branch = await loadVisibleBranch(context, body.branchId);
   if (!branch.isActive)
     throw ruleError(BUSINESS_RULES.BRANCH_INACTIVE, "This branch is deactivated");
+  assertNotWarehouse(branch);
   if (await terminalsRepository.isCodeTaken(db, body.branchId, body.code)) {
     throw duplicateError("code", "Another terminal of this branch already uses this code");
   }
@@ -149,6 +160,7 @@ export async function setActive(
 ): Promise<TerminalDto> {
   const view = await loadVisible(context, id);
   if (view.terminal.isActive === isActive) return toDto(view);
+  if (isActive) assertNotWarehouse(await loadVisibleBranch(context, view.terminal.branchId));
   await db.transaction(async (tx) => {
     await terminalsRepository.updateTerminal(tx, id, {
       isActive,

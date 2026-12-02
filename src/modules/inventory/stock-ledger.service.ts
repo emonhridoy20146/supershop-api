@@ -23,6 +23,7 @@ import type { Tx } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { RequestContext } from "../../lib/request-context";
+import * as binLedger from "../warehouse/bin-ledger.service";
 import * as ledgerRepository from "./stock-ledger.repository";
 import type { VariantCostRow } from "./stock-ledger.repository";
 
@@ -496,6 +497,14 @@ export async function issue(
       },
       -take.qtyMilli,
     );
+    // WMS-02: the location's bins never hold more than the location.
+    await binLedger.trimToLevel(tx, context, {
+      locationId: input.locationId,
+      variantId: input.variantId,
+      batchId: take.batchId,
+      levelAfterMilli: levelAfter,
+      ref: input.ref,
+    });
     onHandMilli -= take.qtyMilli;
     const negative = levelAfter < 0;
     wentNegative ||= negative;
@@ -560,11 +569,18 @@ export async function relocate(
   };
   for (const take of takes) {
     const key = { branchId: input.branchId, variantId: input.variantId, batchId: take.batchId };
-    await ledgerRepository.addToLevel(
+    const fromLevelAfter = await ledgerRepository.addToLevel(
       tx,
       { ...key, locationId: input.fromLocationId },
       -take.qtyMilli,
     );
+    await binLedger.trimToLevel(tx, context, {
+      locationId: input.fromLocationId,
+      variantId: input.variantId,
+      batchId: take.batchId,
+      levelAfterMilli: fromLevelAfter,
+      ref: input.ref,
+    });
     await writeMovement(tx, context, base, {
       locationId: input.fromLocationId,
       batchId: take.batchId,

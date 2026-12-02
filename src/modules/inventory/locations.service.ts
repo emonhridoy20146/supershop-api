@@ -160,8 +160,9 @@ export async function update(
   }
   const isSellable = body.isSellable ?? current.isSellable;
   const isDefault = body.isDefault ?? current.isDefault;
-  if (current.type === "damaged" && isSellable) {
-    throw ruleError(BUSINESS_RULES.LOCATION_IN_USE, "Damaged goods cannot be sold", {
+  if ((current.type === "damaged" || current.type === "quarantine") && isSellable) {
+    const what = current.type === "damaged" ? "Damaged" : "Quarantined";
+    throw ruleError(BUSINESS_RULES.LOCATION_IN_USE, `${what} goods cannot be sold`, {
       field: "isSellable",
     });
   }

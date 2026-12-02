@@ -75,6 +75,7 @@ export async function listBranches(
     q?: string | undefined;
     /** Only branches in these regions (a region and its sub-regions). */
     regionIds?: readonly string[] | undefined;
+    type?: "store" | "warehouse" | undefined;
     scope: ReadonlySet<string> | "all";
   },
   page: {
@@ -96,6 +97,7 @@ export async function listBranches(
     );
   if (filters.scope !== "all") conditions.push(inArray(branches.id, [...filters.scope]));
   if (filters.regionIds) conditions.push(inArray(branches.regionId, [...filters.regionIds]));
+  if (filters.type) conditions.push(eq(branches.type, filters.type));
   const where = and(...conditions);
   const column = { code: branches.code, name: branches.name, createdAt: branches.createdAt }[
     page.sort.field

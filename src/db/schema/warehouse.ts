@@ -9,6 +9,7 @@ import {
   PICK_LIST_STATUSES,
   PUTAWAY_STATUSES,
   QUALITY_RESULTS,
+  QUARANTINE_RELEASE_TO,
   REPLENISHMENT_SOURCES,
   REPLENISHMENT_STATUSES,
   SERIAL_STATUSES,
@@ -31,7 +32,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { variants } from "./catalog";
+import { categories, variants } from "./catalog";
 import { createdAt, id, milliColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { locations, stockBatches, transfers } from "./inventory";
 import { branches } from "./org";
@@ -49,6 +50,7 @@ export const vehicleType = pgEnum("vehicle_type", VEHICLE_TYPES);
 export const qualityResult = pgEnum("quality_result", QUALITY_RESULTS);
 export const abcClass = pgEnum("abc_class", ABC_CLASSES);
 export const serialStatus = pgEnum("serial_status", SERIAL_STATUSES);
+export const quarantineReleaseTo = pgEnum("quarantine_release_to", QUARANTINE_RELEASE_TO);
 
 /** WMS-02: zone → aisle → rack → shelf → bin, inside one location of a branch. */
 export const bins = pgTable(
@@ -154,6 +156,10 @@ export const putawayTasks = pgTable(
     /** Cross-dock and returns put away without a receipt line. */
     refType: text(),
     refId: uuid(),
+    /** The location the goods wait in, unbinned, until put away (task 6.3). */
+    locationId: uuid()
+      .notNull()
+      .references(() => locations.id, restrict),
     variantId: uuid()
       .notNull()
       .references(() => variants.id, restrict),
@@ -170,6 +176,7 @@ export const putawayTasks = pgTable(
   (t) => [
     index("putaway_tasks_branch_status_idx").on(t.branchId, t.status),
     index("putaway_tasks_goods_receipt_item_id_idx").on(t.goodsReceiptItemId),
+    index("putaway_tasks_location_id_idx").on(t.locationId),
     index("putaway_tasks_variant_id_idx").on(t.variantId),
     index("putaway_tasks_batch_id_idx").on(t.batchId),
     index("putaway_tasks_suggested_bin_id_idx").on(t.suggestedBinId),
@@ -181,6 +188,29 @@ export const putawayTasks = pgTable(
       "putaway_tasks_done_ck",
       sql`(${t.status} = 'done') = (${t.doneBinId} is not null and ${t.doneAt} is not null)`,
     ),
+  ],
+);
+
+/** WMS-03: the zone of a branch where a category's products are put away. */
+export const putawayZoneRules = pgTable(
+  "putaway_zone_rules",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    categoryId: uuid()
+      .notNull()
+      .references(() => categories.id, restrict),
+    zone: text().notNull(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("putaway_zone_rules_uq").on(t.branchId, t.categoryId),
+    index("putaway_zone_rules_category_id_idx").on(t.categoryId),
+    index("putaway_zone_rules_created_by_idx").on(t.createdBy),
+    check("putaway_zone_rules_zone_ck", sql`${t.zone} ~ '^[A-Z0-9]{1,6}$'`),
   ],
 );
 
@@ -415,6 +445,8 @@ export const qualityChecks = pgTable(
     releasedAt: timestamptz(),
     releasedBy: uuid().references(() => users.id, restrict),
     releaseNote: text(),
+    /** Where a released quarantine went (task 6.3). */
+    releasedTo: quarantineReleaseTo(),
   },
   (t) => [
     index("quality_checks_branch_result_idx").on(t.branchId, t.result),
@@ -427,6 +459,10 @@ export const qualityChecks = pgTable(
       sql`${t.result} = 'accept' or nullif(btrim(${t.reason}), '') is not null`,
     ),
     check("quality_checks_release_ck", sql`${t.releasedAt} is null or ${t.result} = 'quarantine'`),
+    check(
+      "quality_checks_released_to_ck",
+      sql`(${t.releasedAt} is null) = (${t.releasedTo} is null) and (${t.releasedAt} is null) = (${t.releasedBy} is null)`,
+    ),
   ],
 );
 
