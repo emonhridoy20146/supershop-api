@@ -264,6 +264,10 @@ export const bankStatementLines = pgTable(
   (t) => [
     unique("bank_statement_lines_uq").on(t.statementId, t.lineNo),
     index("bank_statement_lines_match_idx").on(t.matchedRefType, t.matchedRefId),
+    /** D-140: a book line is matched to one statement line at most. */
+    uniqueIndex("bank_statement_lines_matched_uq")
+      .on(t.matchedRefType, t.matchedRefId)
+      .where(sql`${t.status} = 'matched'`),
     index("bank_statement_lines_matched_by_idx").on(t.matchedBy),
     check("bank_statement_lines_amount_ck", sql`${t.amountPaisa} <> 0`),
     check(

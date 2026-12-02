@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "bank_statement_lines_matched_uq" ON "bank_statement_lines" USING btree ("matched_ref_type","matched_ref_id") WHERE "bank_statement_lines"."status" = 'matched';

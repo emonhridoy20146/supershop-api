@@ -102,6 +102,7 @@ import {
   fixedAssetsRouter,
   loansRouter,
 } from "./modules/finance/assets.routes";
+import { bankStatementsRouter } from "./modules/finance/bank-rec.routes";
 import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
 import {
   debitNotesRouter,
@@ -273,6 +274,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/fixed-assets", fixedAssetsRouter);
   app.use("/api/v1/depreciation-runs", depreciationRunsRouter);
   app.use("/api/v1/loans", loansRouter);
+  app.use("/api/v1/bank-statements", bankStatementsRouter);
   app.use("/api/v1/supplier-documents", supplierDocumentsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
