@@ -24,7 +24,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { variants } from "./catalog";
+import { products, variants } from "./catalog";
 import {
   createdAt,
   id,
@@ -333,5 +333,22 @@ export const banners = pgTable(
     index("banners_created_by_idx").on(t.createdBy),
     index("banners_updated_by_idx").on(t.updatedBy),
     check("banners_window_ck", sql`${t.endsAt} > ${t.startsAt}`),
+  ],
+);
+
+/** ONL-13: products the storefront home shows first, in this order (business-wide). */
+export const featuredProducts = pgTable(
+  "featured_products",
+  {
+    productId: uuid()
+      .primaryKey()
+      .references(() => products.id, restrict),
+    sortOrder: integer().notNull(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("featured_products_sort_idx").on(t.sortOrder),
+    index("featured_products_created_by_idx").on(t.createdBy),
   ],
 );

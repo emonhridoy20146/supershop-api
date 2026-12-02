@@ -121,12 +121,22 @@ export async function onlineProducts(
     categoryIds?: readonly string[] | undefined;
     q?: string | undefined;
     slug?: string | undefined;
+    productIds?: readonly string[] | undefined;
     sort: "name" | "price" | "-price" | "newest";
   },
   page: { limit: number; offset: number },
 ): Promise<{ rows: StoreProductRow[]; total: number }> {
   const conditions: SQL[] = [sql`p.is_online`, sql`p.status = 'active'`];
   if (filters.slug) conditions.push(sql`p.slug = ${filters.slug}`);
+  if (filters.productIds) {
+    if (filters.productIds.length === 0) return { rows: [], total: 0 };
+    conditions.push(
+      sql`p.id in (${sql.join(
+        filters.productIds.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})`,
+    );
+  }
   if (filters.categoryIds) {
     if (filters.categoryIds.length === 0) return { rows: [], total: 0 };
     conditions.push(

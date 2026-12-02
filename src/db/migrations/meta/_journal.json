@@ -344,6 +344,13 @@
       "when": 1796216600263,
       "tag": "0048_cod_online_terminal",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796218688975,
+      "tag": "0049_storefront_featured",
+      "breakpoints": true
     }
   ]
 }

@@ -67,6 +67,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["settings.update"],
     image: { maxWidth: 1200, maxHeight: 1200, lossless: true },
   },
+  // Storefront and customer-display banners (ONL-13).
+  banner_image: {
+    maxBytes: FILE_PURPOSE_LIMITS.banner_image.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.banner_image.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["storefront.manage"],
+    image: { maxWidth: 2400, maxHeight: 1200 },
+  },
 };
 
 /**

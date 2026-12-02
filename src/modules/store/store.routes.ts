@@ -6,6 +6,7 @@ import {
   storeBranchQuerySchema,
   storeProductListQuerySchema,
   storeProductParamSchema,
+  storeBannerQuerySchema,
   storeSlotQuerySchema,
   storeOrderListQuerySchema,
   storeZoneMatchQuerySchema,
@@ -19,6 +20,7 @@ import { input, validate } from "../../middleware/validate";
 import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
 import * as checkout from "./checkout.service";
+import * as storefront from "./storefront.service";
 
 /**
  * /api/v1/store — the storefront (ONL-01…04, 11). Catalog, branches, zones and slots are public
@@ -50,6 +52,21 @@ storeRouter.get("/slots", validate(slotSchemas), async (req, res) => {
   res.json({ data: await catalog.slots(query.branchId, query.from) });
 });
 
+storeRouter.get("/info", async (_req, res) => {
+  res.json({ data: await storefront.storeInfo() });
+});
+
+const bannerSchemas = { query: storeBannerQuerySchema };
+storeRouter.get("/banners", validate(bannerSchemas), async (req, res) => {
+  const { query } = input(req, bannerSchemas);
+  res.json({ data: await storefront.storeBanners(query.placement) });
+});
+
+storeRouter.get("/featured", validate(branchSchemas), async (req, res) => {
+  const { query } = input(req, branchSchemas);
+  res.json({ data: await storefront.storeFeatured(query.branchId) });
+});
+
 storeRouter.get("/catalog/categories", async (_req, res) => {
   res.json({ data: await catalog.categories() });
 });
@@ -68,6 +85,10 @@ storeRouter.get("/catalog/products/:slug", validate(productSchemas), async (req,
 });
 
 // Signed-in customers.
+
+storeRouter.get("/account", requireAuth(), requirePermission("store.order"), async (req, res) => {
+  res.json({ data: await storefront.storeAccount(authedCtx(req)) });
+});
 
 storeRouter.get("/cart", requireAuth(), requirePermission("store.order"), async (req, res) => {
   res.json({ data: await checkout.getCart(authedCtx(req)) });

@@ -299,7 +299,6 @@ export async function products(query: {
   pageSize: number;
 }): Promise<{ rows: StoreProductCardDto[]; total: number }> {
   await assertOnlineBranch(query.branchId);
-  const now = new Date();
   const { rows, total } = await storeRepository.onlineProducts(
     db,
     {
@@ -310,9 +309,17 @@ export async function products(query: {
     },
     { limit: query.pageSize, offset: (query.page - 1) * query.pageSize },
   );
+  return { rows: await cardsOf(query.branchId, rows), total };
+}
+
+async function cardsOf(
+  branchId: string,
+  rows: readonly storeRepository.StoreProductRow[],
+): Promise<StoreProductCardDto[]> {
+  const now = new Date();
   const offer = await branchOffer(
     db,
-    query.branchId,
+    branchId,
     rows.map((row) => row.default_variant_id),
     now,
   );
@@ -329,10 +336,28 @@ export async function products(query: {
         : null,
       variantCount: row.variant_count,
       variant,
-      offers: offersFor(offer, query.branchId, row.default_variant_id, now),
+      offers: offersFor(offer, branchId, row.default_variant_id, now),
     });
   }
-  return { rows: cards, total };
+  return cards;
+}
+
+/** Cards for the given products at a branch, in the order given; ones not shown online skipped. */
+export async function productCards(
+  branchId: string,
+  productIds: readonly string[],
+): Promise<StoreProductCardDto[]> {
+  if (productIds.length === 0) return [];
+  const { rows } = await storeRepository.onlineProducts(
+    db,
+    { branchId, productIds, sort: "name" },
+    { limit: productIds.length, offset: 0 },
+  );
+  const position = new Map(productIds.map((id, index) => [id, index]));
+  const ordered = [...rows].sort(
+    (a, b) => (position.get(a.product_id) ?? 0) - (position.get(b.product_id) ?? 0),
+  );
+  return cardsOf(branchId, ordered);
 }
 
 export async function product(branchId: string, slug: string): Promise<StoreProductDto> {
