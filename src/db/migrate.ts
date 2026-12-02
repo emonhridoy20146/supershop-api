@@ -3,6 +3,8 @@ import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { syncCatalogue } from "./permission-catalogue";
+import * as schema from "./schema/index";
 import {
   PARTITION_MONTHS_AHEAD,
   PARTITION_MONTHS_BACK,
@@ -27,9 +29,11 @@ export async function ensurePartitions(database: Pick<NodePgDatabase, "execute">
 export async function runMigrations(connectionString: string): Promise<void> {
   const pool = new pg.Pool({ connectionString, max: 1, application_name: "supershop-migrate" });
   try {
-    const database = drizzle(pool, { casing: "snake_case" });
+    const database = drizzle(pool, { schema, casing: "snake_case" });
     await migrate(database, { migrationsFolder: MIGRATIONS_FOLDER });
     await ensurePartitions(database);
+    // New permission keys and system roles of this release (seed does the same).
+    await database.transaction((tx) => syncCatalogue(tx));
   } finally {
     await pool.end();
   }

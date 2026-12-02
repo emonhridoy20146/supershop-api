@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { newId } from "../lib/ids";
 import { buildBranch, buildProduct, buildSupplier, buildUser } from "../test/builders";
 import { expectPgError, withRollback } from "../test/db";
+import { PERMISSIONS } from "@supershop/shared";
 import { PG_ERROR } from "./errors";
+import { syncCatalogue } from "./permission-catalogue";
 import {
   binMovements,
   binStock,
@@ -14,7 +16,10 @@ import {
   fiscalYears,
   locations,
   payrollRuns,
+  permissions,
   qualityChecks,
+  rolePermissions,
+  roles,
   shipments,
   stockBatches,
 } from "./schema";
@@ -151,5 +156,29 @@ describe("phase-6 schema (task 6.2)", () => {
             where table_name = 'journal_lines' and column_name = 'cost_centre_id'`,
       );
       expect(column.rows[0]?.n).toBe(1);
+    }));
+
+  it("brings the permission catalogue and system roles up to date (run by every db:migrate)", () =>
+    withRollback(async (tx) => {
+      // Test files start from empty tables: like a database from before the phase-6 roles.
+      const first = await syncCatalogue(tx);
+      expect(first.created).toEqual(
+        expect.arrayContaining(["purchaser", "warehouse", "hr", "auditor"]),
+      );
+      const keys = await tx.select({ key: permissions.key }).from(permissions);
+      expect(new Set(keys.map((row) => row.key))).toEqual(new Set(PERMISSIONS));
+      const [purchaser] = await tx.select().from(roles).where(eq(roles.key, "purchaser"));
+      expect(purchaser).toMatchObject({ isSystem: true });
+      const granted = await tx
+        .select({ permission: rolePermissions.permission })
+        .from(rolePermissions)
+        .where(eq(rolePermissions.roleId, purchaser?.id ?? ""));
+      expect(granted.map((row) => row.permission)).toContain("requisition.approve");
+      // Running it again changes nothing.
+      expect(await syncCatalogue(tx)).toMatchObject({
+        newPermissions: [],
+        created: [],
+        granted: 0,
+      });
     }));
 });

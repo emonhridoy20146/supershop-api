@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, ilike, inArray, ne, or, sql, type SQL } from
 import type { DbOrTx, Tx } from "../../db/client";
 import { rolePermissions, roles, userRoles, users } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
+import { syncPermissions } from "../../db/permission-catalogue";
 
 export type RoleRow = typeof roles.$inferSelect;
 
@@ -79,6 +80,8 @@ export async function replacePermissions(
 ): Promise<void> {
   await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, roleId));
   if (permissions.length > 0) {
+    // A database migrated before this release's permission keys learns them here (D-032).
+    await syncPermissions(tx);
     await tx
       .insert(rolePermissions)
       .values(permissions.map((permission) => ({ roleId, permission })));

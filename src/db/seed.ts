@@ -3,17 +3,12 @@ import {
   bdMobileSchema,
   DEFAULT_DOCUMENT_PREFIXES,
   DEFAULT_NUMBER_PADDING,
-  DEFAULT_ROLE_PERMISSIONS,
   DOCUMENT_TYPES,
   isTerminalDocumentType,
   OWNER_ROLE,
   passwordSchema,
   SETTING_DEFINITIONS,
   SETTING_KEYS,
-  STAFF_PERMISSIONS,
-  SYSTEM_ROLE_DEFINITIONS,
-  type Permission,
-  type Role,
 } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -25,13 +20,11 @@ import { generatePassword, hashSecret } from "../lib/password";
 import { systemContext } from "../lib/request-context";
 import * as audit from "../modules/audit/audit.service";
 import type { DbOrTx, Tx } from "./client";
-import { syncPermissions } from "./permission-catalogue";
+import { syncPermissions, syncSystemRoles } from "./permission-catalogue";
 import {
   branches,
   business,
   numberSeries,
-  roleDefaultGrants,
-  rolePermissions,
   roles,
   settings,
   terminals,
@@ -88,76 +81,6 @@ export const SEED_UNITS = [
   { code: "ctn", name: "Carton", allowsFraction: false },
   { code: "bag", name: "Bag", allowsFraction: false },
 ] as const;
-
-async function grant(tx: DbOrTx, roleId: string, granted: readonly Permission[]): Promise<void> {
-  if (granted.length === 0) return;
-  await tx
-    .insert(rolePermissions)
-    .values(granted.map((permission) => ({ roleId, permission })))
-    .onConflictDoNothing();
-  await tx
-    .insert(roleDefaultGrants)
-    .values(granted.map((permission) => ({ roleId, permission })))
-    .onConflictDoNothing();
-}
-
-/** Defaults of a role the seed has not given it yet (D-090): new in this release, or newly a default. */
-async function defaultsNotYetGiven(
-  tx: DbOrTx,
-  roleId: string,
-  defaults: readonly Permission[],
-): Promise<Permission[]> {
-  const given = new Set(
-    (
-      await tx
-        .select({ permission: roleDefaultGrants.permission })
-        .from(roleDefaultGrants)
-        .where(eq(roleDefaultGrants.roleId, roleId))
-    ).map((row) => row.permission),
-  );
-  return defaults.filter((permission) => !given.has(permission));
-}
-
-/**
- * Creates missing system roles with their default permissions. Existing roles keep the owner's
- * edits; they only receive permissions that are new in this release and in their defaults. The
- * owner role always holds every staff permission.
- */
-async function seedRoles(tx: DbOrTx): Promise<{ created: string[]; granted: number }> {
-  const created: string[] = [];
-  let granted = 0;
-  for (const definition of SYSTEM_ROLE_DEFINITIONS) {
-    const defaults: readonly Permission[] = DEFAULT_ROLE_PERMISSIONS[definition.key as Role];
-    const [existing] = await tx.select().from(roles).where(eq(roles.key, definition.key));
-    if (!existing) {
-      const id = newId();
-      await tx.insert(roles).values({
-        id,
-        key: definition.key,
-        name: definition.name,
-        description: definition.description,
-        audience: definition.audience,
-        isSystem: true,
-      });
-      await grant(tx, id, defaults);
-      created.push(definition.key);
-      continue;
-    }
-    if (!existing.isSystem) {
-      await tx
-        .update(roles)
-        .set({ isSystem: true, updatedAt: new Date() })
-        .where(eq(roles.id, existing.id));
-    }
-    if (definition.key === OWNER_ROLE) await grant(tx, existing.id, STAFF_PERMISSIONS);
-    else {
-      const missing = await defaultsNotYetGiven(tx, existing.id, defaults);
-      granted += missing.length;
-      await grant(tx, existing.id, missing);
-    }
-  }
-  return { created, granted };
-}
 
 async function seedNumberSeries(tx: DbOrTx, branchId: string, terminalId: string): Promise<void> {
   const rows = DOCUMENT_TYPES.map((docType) => ({
@@ -223,7 +146,7 @@ export { syncPermissions };
 
 export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedResult> {
   const newPermissions = await syncPermissions(tx);
-  const { created: rolesCreated, granted: defaultsGranted } = await seedRoles(tx);
+  const { created: rolesCreated, granted: defaultsGranted } = await syncSystemRoles(tx);
 
   const [existingBusiness] = await tx.select({ id: business.id }).from(business).limit(1);
   if (!existingBusiness)
