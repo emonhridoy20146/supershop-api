@@ -127,6 +127,12 @@ describe("SMS service (NTF-01, NTF-02, NTF-04)", () => {
       .set(owner.headers);
     expect(log.status).toBe(200);
     expect(log.body.data[0].toPhone).toBe("0171****333");
+    expect(log.body.data[0].route).toBe("masking");
+    const promotional = await request(app)
+      .get("/api/v1/sms/messages")
+      .query({ route: "non_masking", pageSize: 5 })
+      .set(owner.headers);
+    expect(promotional.status).toBe(200);
     await setSetting(owner.headers, "sms.monthlyBudgetPaisa", 200_000);
   });
 
@@ -212,6 +218,7 @@ describe("SSL Wireless gateway adapter (NTF-01)", () => {
     to: "01712345678",
     text: "Hi",
     template: "order_delivered",
+    route: "masking" as const,
   };
 
   it("posts the message and reads the reference", async () => {
@@ -255,5 +262,37 @@ describe("SSL Wireless gateway adapter (NTF-01)", () => {
     const down = await gateway.send(request);
     expect(down).toEqual({ ok: false, error: "gateway unreachable (TypeError)" });
     expect(JSON.stringify([refused, down])).not.toContain("secret-token");
+  });
+
+  it("sends promotions by the non-masking sender, and not at all without one (NTF-05)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: "SUCCESS",
+          status_code: 200,
+          smsinfo: [{ sms_status: "SUCCESS", reference_id: "R-78" }],
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const promo = { ...request, template: "offer", route: "non_masking" as const };
+    expect(await gateway.send(promo)).toEqual({
+      ok: false,
+      error: "no non-masking sender is set up for promotional SMS",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    const both = sslWirelessProvider({
+      url: "https://sms.example.test/api/v3/send-sms",
+      token: "secret-token",
+      senderId: "SUPERSHOP",
+      nonMasking: { senderId: "8809612345678", token: "promo-token" },
+    });
+    expect(await both.send(promo)).toEqual({ ok: true, providerRef: "R-78" });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      api_token: "promo-token",
+      sid: "8809612345678",
+    });
   });
 });

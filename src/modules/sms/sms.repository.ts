@@ -1,4 +1,4 @@
-import type { SmsPurpose, SmsStatus, SmsTemplateKey } from "@supershop/shared";
+import type { SmsPurpose, SmsRoute, SmsStatus, SmsTemplateKey } from "@supershop/shared";
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { business, smsMessages, smsTemplates } from "../../db/schema";
@@ -50,6 +50,7 @@ export async function listMessages(
     end?: Date | undefined;
     status?: SmsStatus | undefined;
     purpose?: SmsPurpose | undefined;
+    route?: SmsRoute | undefined;
     template?: SmsTemplateKey | undefined;
   },
   page: { limit: number; offset: number; descending: boolean },
@@ -59,6 +60,7 @@ export async function listMessages(
     filters.end ? lt(smsMessages.createdAt, filters.end) : undefined,
     filters.status ? eq(smsMessages.status, filters.status) : undefined,
     filters.purpose ? eq(smsMessages.purpose, filters.purpose) : undefined,
+    filters.route ? eq(smsMessages.route, filters.route) : undefined,
     filters.template ? eq(smsMessages.template, filters.template) : undefined,
   );
   const rows = await database

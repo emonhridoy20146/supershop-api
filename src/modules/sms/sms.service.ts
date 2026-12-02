@@ -7,6 +7,7 @@
  * 80 % and 100 %. An OTP's code is never stored: its logged body has the code masked.
  */
 import {
+  smsRouteFor,
   addPaisa,
   BUSINESS_RULES,
   businessDateEnd,
@@ -92,8 +93,17 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
       ? renderSmsTemplate(body, { ...values, code: "*".repeat(values.code?.length ?? 6) })
       : text;
   const segments = smsSegments(text);
+  // NTF-05: codes and transactional messages go masked, promotions non-masked.
+  const route = smsRouteFor(definition.purpose);
   const costPaisa = Number(
-    paisa(segments * (await getSetting("sms.costPerSegmentPaisa", undefined, db))),
+    paisa(
+      segments *
+        (await getSetting(
+          route === "masking" ? "sms.costPerSegmentPaisa" : "sms.nonMaskingCostPerSegmentPaisa",
+          undefined,
+          db,
+        )),
+    ),
   );
   const provider = smsProvider();
   const base = {
@@ -103,6 +113,7 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
     purpose: definition.purpose,
     body: logged,
     provider: provider.name,
+    route,
     segments,
     costPaisa,
     branchId: input.branchId ?? null,
@@ -135,7 +146,7 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
   }
 
   await smsRepository.insertMessage(db, { ...base, status: "queued" });
-  const result = await provider.send({ messageId: id, to, text, template: input.template });
+  const result = await provider.send({ messageId: id, to, text, template: input.template, route });
   if (result.ok) {
     await smsRepository.updateMessage(db, id, {
       status: "sent",
@@ -187,6 +198,7 @@ function messageDto(row: SmsMessageRow): SmsMessageDto {
     toPhone: maskPhone(row.toPhone),
     template: row.template,
     purpose: row.purpose,
+    route: row.route,
     body: row.body,
     status: row.status,
     provider: row.provider,

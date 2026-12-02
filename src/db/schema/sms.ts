@@ -1,4 +1,4 @@
-import { SMS_PURPOSES, SMS_STATUSES, SMS_TEMPLATE_KEYS } from "@supershop/shared";
+import { SMS_PURPOSES, SMS_ROUTES, SMS_STATUSES, SMS_TEMPLATE_KEYS } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -17,6 +17,8 @@ import { users } from "./users";
 export const smsStatus = pgEnum("sms_status", SMS_STATUSES);
 export const smsPurpose = pgEnum("sms_purpose", SMS_PURPOSES);
 export const smsTemplateKey = pgEnum("sms_template_key", SMS_TEMPLATE_KEYS);
+/** NTF-05 */
+export const smsRoute = pgEnum("sms_route", SMS_ROUTES);
 
 /** NTF-02: a template text the shop changed; a template without a row uses its default text. */
 export const smsTemplates = pgTable(
@@ -47,6 +49,8 @@ export const smsMessages = pgTable(
     body: text().notNull(),
     status: smsStatus().notNull().default("queued"),
     provider: text().notNull(),
+    /** NTF-05: the gateway route it went by. */
+    route: smsRoute().notNull().default("masking"),
     providerRef: text(),
     /** Message parts (160 GSM-7 or 70 Unicode characters each). */
     segments: integer().notNull().default(1),

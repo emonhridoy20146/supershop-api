@@ -32,7 +32,12 @@ const schema = z.object({
   SMS_PROVIDER: z.enum(["log", "sslwireless"]).default("log"),
   SMS_API_URL: blankIsUnset(z.url().optional()),
   SMS_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  /** NTF-05: the masking sender (the shop's name) for codes and transactional messages. */
   SMS_SENDER_ID: blankIsUnset(z.string().min(1).optional()),
+  /** NTF-05: the non-masking (numeric) sender for promotional messages; none = not sent. */
+  SMS_NONMASKING_SENDER_ID: blankIsUnset(z.string().min(1).optional()),
+  /** NTF-05: a separate token for the non-masking route, when the gateway gives one. */
+  SMS_NONMASKING_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
 });
 
 const checked = schema.superRefine((value, ctx) => {

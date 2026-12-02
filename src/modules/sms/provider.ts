@@ -4,7 +4,7 @@
  * through SSL Wireless SMS Plus, API v3 (`POST {SMS_API_URL}` with the token, sender id, number
  * in 880 form, text and our message id). The token never appears in logs or errors.
  */
-import { maskPhone } from "@supershop/shared";
+import { maskPhone, type SmsRoute } from "@supershop/shared";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 
@@ -14,6 +14,8 @@ export interface SmsSendRequest {
   readonly to: string;
   readonly text: string;
   readonly template: string;
+  /** NTF-05: masking (codes, transactional) or non-masking (promotional). */
+  readonly route: SmsRoute;
 }
 
 export type SmsSendResult =
@@ -47,7 +49,7 @@ const logProvider: SmsProvider = {
       process.stdout.write(`\n[dev SMS to ${request.to}] ${request.text}\n`);
     }
     logger.debug(
-      { to: maskPhone(request.to), template: request.template },
+      { to: maskPhone(request.to), template: request.template, route: request.route },
       "sms recorded (log provider)",
     );
     return Promise.resolve({ ok: true, providerRef: null });
@@ -67,17 +69,26 @@ export function sslWirelessProvider(config: {
   readonly url: string;
   readonly token: string;
   readonly senderId: string;
+  /** NTF-05: the promotional route; without it promotional messages are not sent. */
+  readonly nonMasking?: { readonly senderId: string; readonly token: string } | undefined;
 }): SmsProvider {
   return {
     name: "sslwireless",
     async send(request) {
+      const route =
+        request.route === "non_masking"
+          ? config.nonMasking
+          : { senderId: config.senderId, token: config.token };
+      if (!route) {
+        return { ok: false, error: "no non-masking sender is set up for promotional SMS" };
+      }
       try {
         const response = await fetch(config.url, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({
-            api_token: config.token,
-            sid: config.senderId,
+            api_token: route.token,
+            sid: route.senderId,
             msisdn: `88${request.to}`,
             sms: request.text,
             csms_id: request.messageId.replace(/-/g, "").slice(0, 20),
@@ -124,6 +135,12 @@ export function smsProvider(): SmsProvider {
       url: env.SMS_API_URL,
       token: env.SMS_API_TOKEN,
       senderId: env.SMS_SENDER_ID,
+      nonMasking: env.SMS_NONMASKING_SENDER_ID
+        ? {
+            senderId: env.SMS_NONMASKING_SENDER_ID,
+            token: env.SMS_NONMASKING_API_TOKEN ?? env.SMS_API_TOKEN,
+          }
+        : undefined,
     });
   }
   return logProvider;
