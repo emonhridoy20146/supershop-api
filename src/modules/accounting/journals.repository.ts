@@ -15,7 +15,14 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "../../db/client";
-import { accounts, branches, journalEntries, journalLines, users } from "../../db/schema";
+import {
+  accounts,
+  branches,
+  costCentres,
+  journalEntries,
+  journalLines,
+  users,
+} from "../../db/schema";
 
 const reversal = alias(journalEntries, "reversal");
 
@@ -124,9 +131,11 @@ export function linesOfEntries(database: DbOrTx, entryIds: readonly string[]) {
       debitPaisa: journalLines.debitPaisa,
       creditPaisa: journalLines.creditPaisa,
       memo: journalLines.memo,
+      costCentre: { id: costCentres.id, code: costCentres.code, name: costCentres.name },
     })
     .from(journalLines)
     .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+    .leftJoin(costCentres, eq(costCentres.id, journalLines.costCentreId))
     .where(inArray(journalLines.journalEntryId, [...entryIds]))
     .orderBy(asc(journalLines.journalEntryId), asc(journalLines.lineNo));
 }

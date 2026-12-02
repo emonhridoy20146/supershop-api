@@ -21,6 +21,7 @@ import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import * as journalsRepository from "./journals.repository";
 import type { EntryView } from "./journals.repository";
 import * as posting from "./posting.service";
+import { assertUsableCostCentre } from "../finance/budgets.service";
 
 const MANUAL = "manual";
 
@@ -95,6 +96,7 @@ export async function create(
       readonly creditPaisa: number;
       readonly memo?: string | undefined;
       readonly branchId?: string | null | undefined;
+      readonly costCentreId?: string | null | undefined;
     }[];
   },
 ): Promise<{ entry: JournalEntryDto; created: boolean }> {
@@ -136,6 +138,16 @@ export async function create(
         );
       }
     });
+    for (const [index, line] of body.lines.entries()) {
+      if (line.costCentreId) {
+        await assertUsableCostCentre(
+          tx,
+          line.costCentreId,
+          line.branchId === undefined ? body.branchId : line.branchId,
+          `lines.${index}.costCentreId`,
+        );
+      }
+    }
     const id = await posting.post(tx, context, {
       sourceType: MANUAL,
       sourceId: body.id,
@@ -147,6 +159,7 @@ export async function create(
         debitPaisa: line.debitPaisa,
         creditPaisa: line.creditPaisa,
         memo: line.memo ?? null,
+        costCentreId: line.costCentreId ?? null,
         ...(line.branchId !== undefined ? { branchId: line.branchId } : {}),
       })),
     });

@@ -512,6 +512,13 @@
       "when": 1796253875274,
       "tag": "0072_bank_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796254459638,
+      "tag": "0073_cost_centres",
+      "breakpoints": true
     }
   ]
 }

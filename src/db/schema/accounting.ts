@@ -313,6 +313,8 @@ export const expenses = pgTable(
     staffUserId: uuid().references(() => users.id, restrict),
     note: text(),
     attachmentFileId: uuid().references(() => files.id, restrict),
+    /** FIN-05 (D-141): the department charged. */
+    costCentreId: uuid(),
     recurringId: uuid().references(() => recurringExpenses.id, restrict),
     /** A reversed expense keeps its row; the reversal has its own journal entry. */
     reversedAt: timestamptz(),
@@ -325,6 +327,7 @@ export const expenses = pgTable(
     index("expenses_branch_date_idx").on(t.branchId, t.businessDate),
     index("expenses_category_id_idx").on(t.categoryId),
     index("expenses_cash_account_id_idx").on(t.cashAccountId),
+    index("expenses_cost_centre_id_idx").on(t.costCentreId),
     index("expenses_staff_user_id_idx").on(t.staffUserId),
     index("expenses_attachment_file_id_idx").on(t.attachmentFileId),
     index("expenses_recurring_id_idx").on(t.recurringId),

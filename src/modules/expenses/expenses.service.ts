@@ -25,6 +25,8 @@ import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import { ensureSystemAccounts } from "../accounting/posting.repository";
 import * as posting from "../accounting/posting.service";
+import { findCostCentre } from "../finance/budgets.repository";
+import { assertUsableCostCentre } from "../finance/budgets.service";
 import * as audit from "../audit/audit.service";
 import { attachToOwner, fileRef, requireFreeFileFor } from "../files/files.service";
 import { assertBranchInScope, isBranchVisible, resolveBranchId } from "../inventory/scope";
@@ -175,6 +177,12 @@ export async function updateCategory(
 // ---------------------------------------------------------------------------------------------
 // Expenses
 
+async function costCentreRef(id: string | null) {
+  if (!id) return null;
+  const row = await findCostCentre(db, id);
+  return row ? { id: row.id, code: row.code, name: row.name } : null;
+}
+
 async function toDto(view: ExpenseView): Promise<ExpenseDto> {
   const { expense } = view;
   return {
@@ -190,6 +198,7 @@ async function toDto(view: ExpenseView): Promise<ExpenseDto> {
     staff: expense.staffUserId ? { id: expense.staffUserId, name: view.staffName ?? "" } : null,
     note: expense.note,
     attachment: await fileRef(expense.attachmentFileId),
+    costCentre: await costCentreRef(expense.costCentreId),
     recurringId: expense.recurringId,
     createdBy: expense.createdBy ? { id: expense.createdBy, name: view.creatorName ?? "" } : null,
     createdAt: expense.createdAt.toISOString(),
@@ -237,6 +246,7 @@ interface ExpenseInput {
   readonly note?: string | null | undefined;
   readonly attachmentFileId?: string | undefined;
   readonly recurringId?: string | null;
+  readonly costCentreId?: string | null | undefined;
 }
 
 /** Posts one expense inside the caller's transaction. */
@@ -256,6 +266,9 @@ async function postExpense(
   if (input.staffUserId) {
     const staff = await expensesRepository.findStaff(tx, input.staffUserId);
     if (!staff || staff.type !== "staff") throw notFound("Staff member");
+  }
+  if (input.costCentreId) {
+    await assertUsableCostCentre(tx, input.costCentreId, branchId, "costCentreId");
   }
   const account = await usableAccount(tx, input.cashAccountId, branchId, options);
   const number = await issueNumber(tx, {
@@ -287,6 +300,7 @@ async function postExpense(
     note: input.note ?? null,
     attachmentFileId: input.attachmentFileId ?? null,
     recurringId: input.recurringId ?? null,
+    costCentreId: input.costCentreId ?? null,
     createdBy: actorId,
   });
   if (input.attachmentFileId) await attachToOwner(tx, input.attachmentFileId, OWNER_TYPE, input.id);
@@ -299,7 +313,11 @@ async function postExpense(
     lines: [
       input.kind === "staff_advance"
         ? { account: "staff_advances", debitPaisa: input.amountPaisa }
-        : { account: { id: category.category.accountId }, debitPaisa: input.amountPaisa },
+        : {
+            account: { id: category.category.accountId },
+            debitPaisa: input.amountPaisa,
+            costCentreId: input.costCentreId ?? null,
+          },
       { account: { id: account.ledgerAccountId }, creditPaisa: input.amountPaisa },
     ],
   });

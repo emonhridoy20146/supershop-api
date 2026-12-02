@@ -20,7 +20,9 @@ export const profitAndLoss: ReportRunner = async (database, scope) => {
       ? sql`coalesce(b.code, 'Company')`
       : groupBy === "month"
         ? sql`to_char(l.business_date, 'YYYY-MM')`
-        : sql`'total'`;
+        : groupBy === "cost_centre"
+          ? sql`coalesce(cc.code, 'No cost centre')`
+          : sql`'total'`;
   const rows = await rowsOf(
     database,
     sql`
@@ -29,6 +31,7 @@ export const profitAndLoss: ReportRunner = async (database, scope) => {
     from journal_lines l
     join accounts a on a.id = l.account_id
     left join branches b on b.id = l.branch_id
+    left join cost_centres cc on cc.id = l.cost_centre_id
     where a.type in ('income', 'expense') and ${between(sql`l.business_date`, scope)}
       and ${inBranches(sql`l.branch_id`, scope.branchIds)}
     group by a.id, a.code, a.name, a.type, bucket

@@ -26,6 +26,8 @@ export interface PostingLine {
   readonly memo?: string | null;
   /** Defaults to the entry's branch. */
   readonly branchId?: string | null;
+  /** FIN-05: the department the line is charged to. */
+  readonly costCentreId?: string | null;
 }
 
 export interface Posting {
@@ -183,6 +185,7 @@ export async function post(tx: Tx, context: RequestContext, posting: Posting): P
       debitPaisa: line.debitPaisa ?? 0,
       creditPaisa: line.creditPaisa ?? 0,
       memo: line.memo ?? null,
+      costCentreId: line.costCentreId ?? null,
     })),
   );
   return id;
@@ -244,6 +247,7 @@ export async function reverse(
         debitPaisa: line.creditPaisa,
         creditPaisa: line.debitPaisa,
         memo: line.memo,
+        costCentreId: line.costCentreId,
       })),
   );
   return id;

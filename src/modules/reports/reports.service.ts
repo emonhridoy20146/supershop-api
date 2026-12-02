@@ -24,6 +24,7 @@ import { assertBranchInScope } from "../inventory/scope";
 import { listBranchScope } from "../purchasing/common";
 import * as accounting from "./accounting-reports";
 import * as cashier from "./cashier-reports";
+import * as consolidation from "./consolidation-reports";
 import * as purchase from "./purchase-reports";
 import { columnTotals, type ReportRunner, type ReportScope } from "./report-kit";
 import * as salesReports from "./sales-reports";
@@ -56,14 +57,22 @@ const RUNNERS: Readonly<Record<ReportKey, ReportRunner>> = {
   cash_book: accounting.cashBook,
   bank_book: accounting.bankBook,
   general_ledger: accounting.generalLedger,
+  consolidated_profit_and_loss: consolidation.consolidatedProfitAndLoss,
+  consolidated_balance_sheet: consolidation.consolidatedBalanceSheet,
+  inter_branch_balances: consolidation.interBranchBalances,
 };
+
+/** A report's own permission (consolidation), else its group's. */
+function permissionOf(report: ReportDefinition) {
+  return report.permission ?? REPORT_GROUP_PERMISSIONS[report.group];
+}
 
 /** A period covers at most two years. */
 const MAX_PERIOD_DAYS = 731;
 
 export function catalog(context: AuthedContext): ReportCatalogItemDto[] {
   return (REPORTS as readonly ReportDefinition[])
-    .map((report) => ({ ...report, permission: REPORT_GROUP_PERMISSIONS[report.group] }))
+    .map((report) => ({ ...report, permission: permissionOf(report) }))
     .filter((report) => context.actor.permissions.has(report.permission));
 }
 
@@ -77,7 +86,11 @@ export function definitionFor(
 ): ReportDefinition & { key: ReportKey } {
   const definition = reportDefinition(key);
   if (!definition) throw notFound("Report");
-  if (!context.actor.permissions.has(REPORT_GROUP_PERMISSIONS[definition.group])) throw forbidden();
+  if (!context.actor.permissions.has(permissionOf(definition))) throw forbidden();
+  // FIN-06: the business as one needs every branch in view.
+  if (definition.permission === "consolidation.view" && context.actor.branchIds !== "all") {
+    throw forbidden("Consolidated statements need access to every branch");
+  }
   return definition as ReportDefinition & { key: ReportKey };
 }
 
