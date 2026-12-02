@@ -13,6 +13,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -81,6 +82,11 @@ export const purchaseOrders = pgTable(
     /** SRM-08: the supplier's answer in the portal. */
     supplierResponse: poSupplierResponse(),
     supplierResponseNote: text(),
+    /** SRM-08: the lines and date the supplier proposes instead (task 6.8). */
+    supplierProposal: jsonb().$type<{
+      expectedDate: string | null;
+      lines: { itemId: string; qtyMilli: number | null; costPaisa: number | null }[];
+    }>(),
     supplierRespondedAt: timestamptz(),
     supplierRespondedBy: uuid().references(() => users.id, restrict),
   },

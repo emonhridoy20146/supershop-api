@@ -41,7 +41,7 @@ import {
 } from "./columns";
 import { files } from "./files";
 import { branches } from "./org";
-import { goodsReceipts, purchaseOrders } from "./purchasing";
+import { goodsReceipts, purchaseOrderItems, purchaseOrders } from "./purchasing";
 import { suppliers } from "./suppliers";
 import { users } from "./users";
 
@@ -396,6 +396,8 @@ export const asnItems = pgTable(
       .notNull()
       .references(() => asns.id, restrict),
     lineNo: smallint().notNull(),
+    /** The order line it ships against (task 6.8). */
+    purchaseOrderItemId: uuid().references(() => purchaseOrderItems.id, restrict),
     variantId: uuid()
       .notNull()
       .references(() => variants.id, restrict),
@@ -405,6 +407,7 @@ export const asnItems = pgTable(
   },
   (t) => [
     unique("asn_items_line_uq").on(t.asnId, t.lineNo),
+    index("asn_items_purchase_order_item_id_idx").on(t.purchaseOrderItemId),
     index("asn_items_variant_id_idx").on(t.variantId),
     check("asn_items_qty_ck", sql`${t.qtyMilli} > 0`),
   ],

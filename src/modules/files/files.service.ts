@@ -234,3 +234,18 @@ export async function readPublic(key: string): Promise<{ file: FileRow; bytes: B
   const bytes = await storage.read({ key, visibility: "public" });
   return bytes ? { file, bytes } : null;
 }
+
+/**
+ * The bytes of a private file attached to an owner the caller has already checked access to
+ * (supplier documents read in the portal). Anything else is not found.
+ */
+export async function readAttached(
+  fileId: string,
+  owner: { readonly type: string; readonly id: string },
+): Promise<{ file: FileRow; bytes: Buffer }> {
+  const file = await filesRepository.findFile(db, fileId);
+  if (!file || file.ownerType !== owner.type || file.ownerId !== owner.id) throw notFound("File");
+  const bytes = await storage.read({ key: file.storageKey, visibility: file.visibility });
+  if (!bytes) throw notFound("File");
+  return { file, bytes };
+}

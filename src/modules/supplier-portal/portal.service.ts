@@ -32,7 +32,7 @@ import { writeCsv } from "../imports/tabular";
 import { findBusiness } from "../org/business.repository";
 import * as ordersRepository from "../purchasing/purchase-orders.repository";
 import { renderPurchaseOrderPdf } from "../purchasing/purchase-order-pdf";
-import { documentOf, pdfFileName } from "../purchasing/purchase-orders.service";
+import { documentOf, pdfFileName, supplierResponseOf } from "../purchasing/purchase-orders.service";
 import * as ledgerRepository from "../suppliers/supplier-ledger.repository";
 import { toEntryDto } from "../suppliers/supplier-ledger.service";
 import { findSupplier } from "../suppliers/suppliers.repository";
@@ -47,7 +47,7 @@ type RangeQuery = { from?: string | undefined; to?: string | undefined };
  * The signed-in user's supplier. Checked on every request (as the app role, before the RLS
  * transaction): a supplier deactivated after sign-in loses access at once.
  */
-async function supplierOf(context: AuthedContext): Promise<string> {
+export async function supplierIdOf(context: AuthedContext): Promise<string> {
   if (context.actor.type !== "supplier") throw forbidden("This is the supplier portal");
   const user = await findUser(db, context.actor.id);
   if (!user?.supplierId) throw forbidden("This account is not linked to a supplier");
@@ -60,7 +60,7 @@ async function inScope<T>(
   context: AuthedContext,
   work: (tx: Tx, supplierId: string) => Promise<T>,
 ): Promise<T> {
-  const supplierId = await supplierOf(context);
+  const supplierId = await supplierIdOf(context);
   return asSupplier(supplierId, (tx) => work(tx, supplierId));
 }
 
@@ -156,7 +156,22 @@ export function orders(
   });
 }
 
-export function order(context: AuthedContext, id: string): Promise<PortalPurchaseOrderDto> {
+export async function order(context: AuthedContext, id: string): Promise<PortalPurchaseOrderDto> {
+  const dto = await orderUnderRls(context, id);
+  // SRM-08: the supplier's own answer and the line ids to propose against (read as the app role
+  // once RLS has shown the order is theirs).
+  const [row, items] = await Promise.all([
+    ordersRepository.findOrder(db, id),
+    ordersRepository.orderItems(db, id),
+  ]);
+  return {
+    ...dto,
+    supplierResponse: row ? await supplierResponseOf(db, row, items) : null,
+    lineIds: items.map((item) => item.id),
+  };
+}
+
+function orderUnderRls(context: AuthedContext, id: string): Promise<PortalPurchaseOrderDto> {
   return inScope(context, async (tx, supplierId) => {
     const row = await repository.order(tx, supplierId, id);
     if (!row) throw notFound("Purchase order");
@@ -417,7 +432,7 @@ export async function statement(
   context: AuthedContext,
   query: { from: string; to: string; format: "pdf" | "csv" },
 ): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
-  const supplierId = await supplierOf(context);
+  const supplierId = await supplierIdOf(context);
   const { ledger: data } = await asSupplier(supplierId, (tx) =>
     ledgerIn(tx, supplierId, query, { limit: STATEMENT_MAX_ENTRIES, offset: 0 }),
   );

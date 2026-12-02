@@ -13,6 +13,7 @@ import {
   roundOrderQty,
   type PurchaseOrderWarningDto,
   type PurchaseOrderDto,
+  type SupplierResponseDto,
   type PurchaseOrderLineDto,
   type PurchaseOrderListItemDto,
   type PurchaseOrderStatus,
@@ -246,6 +247,40 @@ async function toDto(context: AuthedContext, row: PurchaseOrderRow): Promise<Pur
     closeReason: row.closeReason,
     shareExpiresAt: row.shareExpiresAt?.toISOString() ?? null,
     warnings,
+    supplierResponse: await supplierResponseOf(db, row, items),
+  };
+}
+
+/** SRM-08: the supplier's answer to an order, with its proposed lines numbered. */
+export async function supplierResponseOf(
+  database: DbOrTx,
+  row: Pick<
+    PurchaseOrderRow,
+    | "supplierResponse"
+    | "supplierResponseNote"
+    | "supplierProposal"
+    | "supplierRespondedAt"
+    | "supplierRespondedBy"
+  >,
+  items: readonly Pick<PurchaseOrderItemRow, "id" | "lineNo">[],
+): Promise<SupplierResponseDto | null> {
+  if (!row.supplierResponse || !row.supplierRespondedAt) return null;
+  const who = await userRefs(database, [row.supplierRespondedBy]);
+  const lineNo = new Map(items.map((item) => [item.id, item.lineNo]));
+  return {
+    response: row.supplierResponse,
+    note: row.supplierResponseNote,
+    proposal: row.supplierProposal
+      ? {
+          expectedDate: row.supplierProposal.expectedDate,
+          lines: row.supplierProposal.lines.map((line) => ({
+            ...line,
+            lineNo: lineNo.get(line.itemId) ?? 0,
+          })),
+        }
+      : null,
+    respondedAt: row.supplierRespondedAt.toISOString(),
+    respondedBy: who(row.supplierRespondedBy)?.name ?? "Supplier",
   };
 }
 

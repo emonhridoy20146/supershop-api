@@ -11,6 +11,7 @@ export const filePurpose = pgEnum("file_purpose", [
   "display_image",
   "payment_qr",
   "banner_image",
+  "supplier_document",
 ]);
 export const fileVisibility = pgEnum("file_visibility", ["public", "private"]);
 

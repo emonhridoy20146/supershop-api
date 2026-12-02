@@ -21,6 +21,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { remindExpiring } from "../modules/procurement/supplier-documents.service";
 import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
@@ -187,6 +188,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "20 4 1 * *",
     retryLimit: 3,
     run: async () => ({ ...(await accrueDue(systemContext(`job:rebate-accruals:${newId()}`))) }),
+  },
+  {
+    name: "supplier-document-expiry",
+    label: "Supplier document expiry",
+    description:
+      "Each morning, reminds purchasing of supplier licences, certificates and agreements about to expire or expired (SRM-10).",
+    schedule: "45 8 * * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await remindExpiring(systemContext(`job:supplier-document-expiry:${newId()}`))),
+    }),
   },
   {
     name: "points-expiry",

@@ -75,6 +75,15 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["storefront.manage"],
     image: { maxWidth: 2400, maxHeight: 1200 },
   },
+  // SRM-10: supplier licences, certificates and agreements — by the supplier in the portal, or
+  // by staff who manage suppliers.
+  supplier_document: {
+    maxBytes: FILE_PURPOSE_LIMITS.supplier_document.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.supplier_document.visibility,
+    accepts: ["pdf", "jpeg", "png"],
+    uploadAnyOf: ["supplier_portal.documents", "supplier.manage"],
+    image: { maxWidth: 2400, maxHeight: 2400 },
+  },
 };
 
 /**
@@ -87,4 +96,5 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   goods_receipt: "grn.view",
   adjustment: "stock.view",
   destruction: "stock.view",
+  supplier_document: "supplier.view",
 };

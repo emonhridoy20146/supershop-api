@@ -36,6 +36,7 @@ import { goodsReceiptLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as putaway from "../warehouse/putaway.service";
+import * as asnLinks from "../procurement/collaboration.repository";
 import * as serials from "../warehouse/serials.service";
 import { fileUrl } from "../files/files.service";
 import * as filesService from "../files/files.service";
@@ -1003,6 +1004,8 @@ export async function post(
       postedAt: now,
       updatedAt: now,
     });
+    // SRM-07: the notices this receipt was made from are now received.
+    await asnLinks.markAsnsReceived(tx, id);
     await audit.record(tx, context, {
       action: "goods_receipt.posted",
       entityType: "goods_receipt",
@@ -1210,4 +1213,9 @@ export async function applyReturn(
     const item = byId.get(itemId);
     if (item) await receiptsRepository.setReturned(tx, itemId, item.returnedMilli + qtyMilli);
   }
+}
+
+/** A receipt's number (null while a draft). */
+export async function receiptNumber(database: DbOrTx, id: string): Promise<string | null> {
+  return (await receiptsRepository.findReceipt(database, id))?.number ?? null;
 }
