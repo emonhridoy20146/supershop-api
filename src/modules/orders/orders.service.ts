@@ -47,6 +47,7 @@ import * as creditLedger from "../credit/credit-ledger.service";
 import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
+import { deliveryCharge } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
 import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory/scope";
 import * as snapshot from "../pos/snapshot.service";
@@ -460,24 +461,15 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
     order.customerId,
   );
   const rules = await snapshot.pricingRules(tx, { branchId: order.branchId, userId: null });
+  const charges =
+    order.deliveryFeePaisa > 0 ? [await deliveryCharge(newId(), order.deliveryFeePaisa, tx)] : [];
   const cart = (payments: CartPayment[]): PricingCart => ({
     branchId: order.branchId,
     channel: "online",
     at: placedAt.toISOString(),
     customerId: order.customerId,
     lines,
-    charges:
-      order.deliveryFeePaisa > 0
-        ? [
-            {
-              id: newId(),
-              type: "delivery",
-              name: "Home delivery",
-              amountPaisa: order.deliveryFeePaisa,
-              vatRateBp: 0,
-            },
-          ]
-        : [],
+    charges,
     couponCodes: order.couponCode ? [order.couponCode] : [],
     payments,
   });

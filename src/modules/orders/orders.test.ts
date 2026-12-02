@@ -1,3 +1,4 @@
+import { paisa, vatFromInclusive } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -5,9 +6,11 @@ import { createApp } from "../../app";
 import { db } from "../../db/client";
 import {
   accounts,
+  business,
   cashMovements,
   journalEntries,
   journalLines,
+  saleCharges,
   salePayments,
   sales,
   terminals,
@@ -148,6 +151,21 @@ describe("online order workflow (ONL-05…10)", () => {
     const payments = await db.select().from(salePayments).where(eq(salePayments.saleId, saleId));
     expect(payments.map((p) => [p.method, p.amountPaisa])).toEqual([["cod", 51_000]]);
     expect(await journalOf("sale", saleId)).toMatchObject({ cod_receivable: 51_000 });
+    // VAT-22: the delivery fee is its own line at the standard rate, VAT included in the fee.
+    const [shop] = await db.select().from(business).limit(1);
+    const [charge] = await db.select().from(saleCharges).where(eq(saleCharges.saleId, saleId));
+    expect(charge).toMatchObject({
+      type: "delivery",
+      amountPaisa: 5_000,
+      vatRateBp: shop?.defaultVatRateBp ?? 0,
+      vatPaisa: sale?.vatRegistered
+        ? vatFromInclusive(paisa(5_000), shop?.defaultVatRateBp ?? 0)
+        : 0,
+    });
+    const receipt = await request(app).get(`/api/v1/sales/${saleId}/receipt`).set(owner.headers);
+    expect(receipt.body.data.charges).toMatchObject([
+      { name: "Home delivery", type: "delivery", amountPaisa: 5_000, vatPaisa: charge?.vatPaisa },
+    ]);
     // The counter list never shows the online counter.
     const counters = await request(app).get("/api/v1/terminals").set(owner.headers);
     expect(counters.body.data.map((row: { id: string }) => row.id)).not.toContain(counter?.id);

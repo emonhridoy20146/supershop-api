@@ -108,7 +108,13 @@ async function build(
       vatPaisa: item.vatPaisa,
       isReward: item.isReward,
     })),
-    charges: charges.map((charge) => ({ name: charge.name, amountPaisa: charge.amountPaisa })),
+    charges: charges.map((charge) => ({
+      name: charge.name,
+      amountPaisa: charge.amountPaisa,
+      type: charge.type,
+      vatRateBp: charge.vatRateBp,
+      vatPaisa: charge.vatPaisa,
+    })),
     totals: {
       subtotalPaisa: sale.subtotalPaisa,
       lineDiscountPaisa: sale.lineDiscountPaisa,

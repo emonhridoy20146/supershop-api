@@ -40,6 +40,7 @@ import { rewardVariantIds } from "../sales/sales.service";
 import {
   branchOffer,
   isOnline,
+  deliveryCharge,
   mediaUrl,
   shelfPrice,
   slots as openSlots,
@@ -277,6 +278,7 @@ export async function evaluate(
     // Orders take no manual discounts, whoever keys them.
     userId: context.actor.type === "customer" ? context.actor.id : null,
   });
+  const charges = zone ? [await deliveryCharge(zone.id, zone.feePaisa, database)] : [];
   const priceWith = (payments: CartPayment[]): PricingResult =>
     priceCart(
       {
@@ -289,17 +291,7 @@ export async function evaluate(
           variantId: line.variantId,
           qtyMilli: line.qtyMilli,
         })),
-        charges: zone
-          ? [
-              {
-                id: zone.id,
-                type: "delivery",
-                name: "Home delivery",
-                amountPaisa: zone.feePaisa,
-                vatRateBp: 0,
-              },
-            ]
-          : [],
+        charges,
         couponCodes: input.couponCodes,
         payments,
       },

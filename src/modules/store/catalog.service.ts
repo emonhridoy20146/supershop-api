@@ -12,6 +12,7 @@ import {
   showsImagesOnline,
   subtractPaisa,
   paisa,
+  type CartCharge,
   type PosCatalogItemDto,
   type PricingPromotion,
   type PricingRules,
@@ -28,9 +29,30 @@ import {
 import { db, type DbOrTx } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
+import { findBusiness } from "../org/business.repository";
 import { getSetting } from "../org/settings.service";
 import * as snapshot from "../pos/snapshot.service";
 import * as storeRepository from "./store.repository";
+
+/**
+ * VAT-22 (D-126): the home-delivery fee is its own VATable line on the invoice, at the business's
+ * standard VAT rate, VAT included in the fee (as shelf prices are). The pricing engine charges no
+ * VAT on it when the business is not VAT-registered.
+ */
+export async function deliveryCharge(
+  id: string,
+  feePaisa: number,
+  database: DbOrTx = db,
+): Promise<CartCharge> {
+  const shop = await findBusiness(database);
+  return {
+    id,
+    type: "delivery",
+    name: "Home delivery",
+    amountPaisa: feePaisa,
+    vatRateBp: shop?.defaultVatRateBp ?? 0,
+  };
+}
 
 export const mediaUrl = (key: string | null): string | null =>
   key ? `/api/v1/media/${key}` : null;
