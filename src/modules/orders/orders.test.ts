@@ -1,5 +1,5 @@
 import { paisa, vatFromInclusive } from "@supershop/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
@@ -11,6 +11,7 @@ import {
   deliverySlots,
   journalEntries,
   journalLines,
+  notifications,
   orders,
   saleCharges,
   salePayments,
@@ -22,7 +23,7 @@ import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, buildProduct, buildTerminal, systemRole } from "../../test/builders";
 import { actor, onHand, openStock } from "../inventory/doc-test-helpers";
 import { devOutbox } from "../sms/provider";
-import { notifyDelays } from "./orders.service";
+import { checkGuidelineTimers, notifyDelays } from "./orders.service";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
 
 const app = createApp();
@@ -725,5 +726,32 @@ describe("rider cash (ONL-32)", () => {
     ]);
     // With the cash handed in, the second order can go.
     await w.move(w.rider.headers, second.id, "dispatch").expect(200);
+  });
+});
+
+describe("digital commerce deadlines (ONL-33)", () => {
+  it("sets the handover and delivery deadlines and flags a late order once", async () => {
+    const w = await world();
+    const order = await w.place(1_000);
+    const [row] = await db.select().from(orders).where(eq(orders.id, order.id));
+    const placed = row?.placedAt.getTime() ?? 0;
+    expect(row?.handoverBy?.getTime()).toBe(placed + 48 * 3_600_000);
+    expect(row?.deliverBy?.getTime()).toBe(placed + 5 * 86_400_000);
+
+    await db
+      .update(orders)
+      .set({ handoverBy: new Date(Date.now() - 60_000) })
+      .where(eq(orders.id, order.id));
+    await checkGuidelineTimers();
+    const seen = await request(app).get(`/api/v1/orders/${order.id}`).set(w.shop.owner.headers);
+    expect(seen.body.data.overdue).toEqual(["handover"]);
+    const alerts = () =>
+      db.$count(
+        notifications,
+        sql`${notifications.data}->>'key' = ${`order.handover_overdue:${order.id}`}`,
+      );
+    expect(await alerts()).toBe(1);
+    await checkGuidelineTimers();
+    expect(await alerts()).toBe(1);
   });
 });

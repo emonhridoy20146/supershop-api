@@ -20,7 +20,7 @@ import { reorderSuggestions } from "../modules/insights/reorder";
 import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
-import { notifyDelays } from "../modules/orders/orders.service";
+import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
 
 export interface JobData {
@@ -146,6 +146,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/5 * * * *",
     retryLimit: 3,
     run: async () => ({ ...(await notifyDelays()) }),
+  },
+  {
+    name: "order-guideline-timers",
+    label: "Digital commerce deadlines",
+    description:
+      "Flags online orders not handed to delivery within 48 hours or not delivered within the guideline days (ONL-33).",
+    schedule: "15 * * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await checkGuidelineTimers()) }),
   },
   {
     name: "points-expiry",

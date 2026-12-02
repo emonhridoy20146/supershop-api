@@ -140,6 +140,9 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     speed: order.speed,
     etaAt: order.etaAt?.toISOString() ?? null,
     delayNotifiedAt: order.delayNotifiedAt?.toISOString() ?? null,
+    handoverBy: order.handoverBy?.toISOString() ?? null,
+    deliverBy: order.deliverBy?.toISOString() ?? null,
+    overdue: guidelineOverdue(order, new Date()),
     returnRequest:
       order.returnRequestReason && order.returnRequestedAt
         ? {
@@ -1472,4 +1475,57 @@ export async function notifyDelays(now = new Date()): Promise<{ late: number }> 
     await tellCustomer(order, "order_delayed", { eta: dhakaTime(eta, now) });
   }
   return { late: announced.length };
+}
+
+// ---------------------------------------------------------------------------------------------
+// ONL-33: Digital Commerce Guideline timers
+
+const NOT_HANDED_OVER: readonly OrderStatus[] = ["placed", "confirmed", "picking", "packed"];
+const STILL_OPEN: readonly OrderStatus[] = [...NOT_HANDED_OVER, "out_for_delivery"];
+
+function guidelineOverdue(order: OrderRow, now: Date): ("handover" | "delivery")[] {
+  const overdue: ("handover" | "delivery")[] = [];
+  if (order.handoverBy && order.handoverBy < now && NOT_HANDED_OVER.includes(order.status)) {
+    overdue.push("handover");
+  }
+  if (order.deliverBy && order.deliverBy < now && STILL_OPEN.includes(order.status)) {
+    overdue.push("delivery");
+  }
+  return overdue;
+}
+
+/**
+ * Alerts the branch (and the owner for a missed delivery deadline) once per order and deadline
+ * when an order breaks the guideline timers. Run by the `order-guideline-timers` job hourly.
+ */
+export async function checkGuidelineTimers(
+  now = new Date(),
+): Promise<{ handover: number; delivery: number }> {
+  const rows = await ordersRepository.pastGuidelineDeadline(db, now);
+  const result = { handover: 0, delivery: 0 };
+  for (const order of rows) {
+    for (const kind of guidelineOverdue(order, now)) {
+      const title =
+        kind === "handover"
+          ? `Order ${order.number} was not handed to delivery in time`
+          : `Order ${order.number} is past its delivery deadline`;
+      const audiences = kind === "handover" ? ["manager"] : ["manager", "owner"];
+      for (const roleKey of audiences) {
+        const created = await notify(db, {
+          audience: { roleKey },
+          branchId: order.branchId,
+          type: `order.${kind}_overdue`,
+          title,
+          link: `/orders/${order.id}`,
+          data: {
+            orderId: order.id,
+            deadline: (kind === "handover" ? order.handoverBy : order.deliverBy)?.toISOString(),
+          },
+          key: `order.${kind}_overdue:${order.id}`,
+        });
+        if (created && roleKey === "manager") result[kind] += 1;
+      }
+    }
+  }
+  return result;
 }

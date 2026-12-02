@@ -9,6 +9,7 @@
  * The order becomes a sale when it is packed (5.5).
  */
 import {
+  commerceDeadlines,
   type SubstitutionPreference,
   type DeliverySpeed,
   addBusinessDays,
@@ -590,6 +591,13 @@ export async function placeOrder(
       substitutionPreference: input.input.substitutionPreference ?? "call_me",
       speed: result.speed ?? "scheduled",
       etaAt: result.etaAt ? new Date(result.etaAt) : null,
+      ...(input.input.fulfilment === "delivery"
+        ? commerceDeadlines(input.now, {
+            handoverHours: await getSetting("online.handoverHours", undefined, tx),
+            // Zones are the branch's own area; out-of-area courier orders come with ONL-18.
+            deliveryDays: await getSetting("online.deliveryDaysLocal", undefined, tx),
+          })
+        : {}),
       subtotalPaisa: priced.totals.subtotalPaisa,
       discountPaisa: priced.totals.discountPaisa,
       deliveryFeePaisa: priced.totals.chargesPaisa,

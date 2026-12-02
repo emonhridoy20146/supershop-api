@@ -371,3 +371,18 @@ export async function depositTotals(database: DbOrTx, filters: DepositFilters) {
     order by sum(d.variance_paisa), r.name`);
   return result.rows;
 }
+
+/** ONL-33: open orders past a guideline deadline. */
+export function pastGuidelineDeadline(database: DbOrTx, now: Date): Promise<OrderRow[]> {
+  return database
+    .select()
+    .from(orders)
+    .where(
+      and(
+        inArray(orders.status, ["placed", "confirmed", "picking", "packed", "out_for_delivery"]),
+        sql`(${orders.handoverBy} < ${now.toISOString()}::timestamptz
+          or ${orders.deliverBy} < ${now.toISOString()}::timestamptz)`,
+      ),
+    )
+    .limit(1000);
+}

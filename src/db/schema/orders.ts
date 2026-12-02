@@ -218,6 +218,9 @@ export const orders = pgTable(
     /** ONL-20: expected delivery (or ready-for-pickup) time; moved on when it is announced late. */
     etaAt: timestamptz(),
     delayNotifiedAt: timestamptz(),
+    /** ONL-33: Digital Commerce Guideline deadlines, fixed when placed. */
+    handoverBy: timestamptz(),
+    deliverBy: timestamptz(),
     /** ONL-31: the rider asked for it to be taken back, why and when. */
     returnRequestReason: orderReturnReason(),
     returnRequestNote: text(),
