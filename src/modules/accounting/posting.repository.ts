@@ -1,5 +1,5 @@
 import { DEFAULT_CHART_OF_ACCOUNTS, type SystemAccountKey } from "@supershop/shared";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { accounts, branches, business, journalEntries, journalLines } from "../../db/schema";
 import { newId } from "../../lib/ids";
@@ -75,6 +75,21 @@ export async function findReversal(database: DbOrTx, entryId: string) {
 
 export function linesOf(database: DbOrTx, entryId: string) {
   return database.select().from(journalLines).where(eq(journalLines.journalEntryId, entryId));
+}
+
+/** The entry's debits, leaving out the inter-branch lines the posting service added (D-119). */
+export async function debitsOf(database: DbOrTx, entryId: string): Promise<number> {
+  const [row] = await database
+    .select({ debit: sql<string>`coalesce(sum(${journalLines.debitPaisa}), 0)::text` })
+    .from(journalLines)
+    .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+    .where(
+      and(
+        eq(journalLines.journalEntryId, entryId),
+        sql`${accounts.systemKey} is distinct from 'inter_branch'`,
+      ),
+    );
+  return Number(row?.debit ?? 0);
 }
 
 export async function insertEntry(

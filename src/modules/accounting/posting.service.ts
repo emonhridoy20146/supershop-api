@@ -4,7 +4,13 @@
  * when it does not balance, names an unknown or inactive account, or falls on or before the period
  * lock date (`PERIOD_LOCKED`). One original entry per document (unique source).
  */
-import { addPaisa, BUSINESS_RULES, paisa, type SystemAccountKey } from "@supershop/shared";
+import {
+  addPaisa,
+  BUSINESS_RULES,
+  paisa,
+  subtractPaisa,
+  type SystemAccountKey,
+} from "@supershop/shared";
 import type { Tx } from "../../db/client";
 import { AppError, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -80,9 +86,43 @@ async function resolveAccounts(
   return resolved;
 }
 
+/**
+ * D-119: an entry whose lines sit in more than one branch (a transfer, a payment made at one
+ * branch for another's bill, a provision by branch) balances overall but not inside each branch.
+ * Each branch's difference is taken up by the inter-branch current account in that branch (no
+ * branch = head office), so every branch's own trial balance balances too. The added lines net
+ * to zero across the entry.
+ */
+export function withInterBranchLines(
+  lines: readonly PostingLine[],
+  entryBranchId: string | null,
+): PostingLine[] {
+  const net = new Map<string | null, number>();
+  for (const line of lines) {
+    const branch = line.branchId === undefined ? entryBranchId : line.branchId;
+    net.set(
+      branch,
+      subtractPaisa(
+        addPaisa(paisa(net.get(branch) ?? 0), paisa(line.debitPaisa ?? 0)),
+        paisa(line.creditPaisa ?? 0),
+      ),
+    );
+  }
+  const balancing: PostingLine[] = [];
+  for (const [branchId, difference] of net) {
+    if (difference === 0) continue;
+    balancing.push(
+      difference > 0
+        ? { account: "inter_branch", creditPaisa: difference, branchId, memo: "Inter-branch" }
+        : { account: "inter_branch", debitPaisa: -difference, branchId, memo: "Inter-branch" },
+    );
+  }
+  return balancing.length === 0 ? [...lines] : [...lines, ...balancing];
+}
+
 /** Posts a balanced journal entry for a document; returns its id. */
 export async function post(tx: Tx, context: RequestContext, posting: Posting): Promise<string> {
-  const lines = posting.lines.filter(
+  let lines = posting.lines.filter(
     (line) => (line.debitPaisa ?? 0) !== 0 || (line.creditPaisa ?? 0) !== 0,
   );
   for (const line of lines) {
@@ -103,6 +143,7 @@ export async function post(tx: Tx, context: RequestContext, posting: Posting): P
       `journal entry for ${posting.sourceType} does not balance (debit ${debits}, credit ${credits})`,
     );
   }
+  lines = withInterBranchLines(lines, posting.branchId);
   await assertPeriodOpen(tx, posting.businessDate);
   if (posting.sourceId) {
     const existing = await postingRepository.findOriginal(tx, posting.sourceType, posting.sourceId);
@@ -212,6 +253,5 @@ export async function reverse(
 export async function postedAmount(tx: Tx, sourceType: string, sourceId: string): Promise<number> {
   const original = await postingRepository.findOriginal(tx, sourceType, sourceId);
   if (!original) return 0;
-  const lines = await postingRepository.linesOf(tx, original.id);
-  return addPaisa(...lines.map((line) => paisa(line.debitPaisa)));
+  return postingRepository.debitsOf(tx, original.id);
 }
