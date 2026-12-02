@@ -14,7 +14,7 @@ import {
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildTerminal, systemRole } from "../../test/builders";
+import { buildBranch, buildTerminal, systemRole } from "../../test/builders";
 import { actor, onHand } from "../inventory/doc-test-helpers";
 import { devOutbox } from "../sms/provider";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
@@ -332,5 +332,34 @@ describe("phone orders and the customer's own orders (ONL-09, ONL-12)", () => {
     expect(again.body.data.lines).toEqual([
       expect.objectContaining({ variantId: w.shop.oil.variant.id, qtyMilli: 1_000 }),
     ]);
+  });
+});
+
+describe("riders for assignment (ONL-08)", () => {
+  it("lists active staff who deliver for the branch, and only for users who assign", async () => {
+    const { shop, rider, picker } = await world();
+    const elsewhere = await buildBranch(db);
+    const otherRider = await actor(
+      { roles: ["delivery"], branchIds: [elsewhere.id] },
+      elsewhere.id,
+    );
+    const res = await request(app)
+      .get(`/api/v1/orders/riders?branchId=${shop.branch.id}`)
+      .set(shop.owner.headers);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const ids = res.body.data.map((row: { id: string }) => row.id);
+    expect(ids).toContain(rider.id);
+    expect(ids).not.toContain(otherRider.id);
+    expect(ids).not.toContain(picker.id);
+    expect(res.body.data.find((row: { id: string }) => row.id === rider.id)).toMatchObject({
+      outForDelivery: 0,
+    });
+    expect(
+      (
+        await request(app)
+          .get(`/api/v1/orders/riders?branchId=${shop.branch.id}`)
+          .set(picker.headers)
+      ).status,
+    ).toBe(403);
   });
 });

@@ -13,6 +13,8 @@
  * is a return of that sale: cash on delivery not yet taken is simply no longer due.
  */
 import {
+  type CodHeldDto,
+  type OrderRiderDto,
   addPaisa,
   BUSINESS_RULES,
   businessDateOf,
@@ -778,13 +780,37 @@ export async function takeBack(
   return get(context, id);
 }
 
+/**
+ * ONL-08: who can be given a delivery at the branch: active staff with `order.deliver` who work
+ * there (the same check as `assign`), with how many orders each has out now.
+ */
+export async function riders(context: AuthedContext, branchId: string): Promise<OrderRiderDto[]> {
+  assertBranchInScope(context, branchId);
+  const candidates = await ordersRepository.deliveryCandidates(db);
+  const result: OrderRiderDto[] = [];
+  for (const candidate of candidates) {
+    const user = await authRepository.findUser(db, candidate.id);
+    if (!user) continue;
+    const access = await loadAccess(user);
+    if (!access.permissions.has("order.deliver")) continue;
+    if (access.branchIds !== "all" && !access.branchIds.has(branchId)) continue;
+    result.push({
+      id: candidate.id,
+      name: candidate.name,
+      phone: candidate.phone,
+      outForDelivery: candidate.out_for_delivery,
+    });
+  }
+  return result;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Cash on delivery
 
 export async function codHeld(
   context: AuthedContext,
   query: { branchId?: string | undefined; assignedTo?: string | undefined },
-) {
+): Promise<CodHeldDto[]> {
   if (query.branchId) assertBranchInScope(context, query.branchId);
   const scope = context.actor.branchIds;
   const rows = await ordersRepository.codHeld(db, {

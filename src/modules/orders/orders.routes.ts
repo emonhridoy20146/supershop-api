@@ -2,6 +2,7 @@ import {
   assignOrderBodySchema,
   cancelOrderBodySchema,
   codDueQuerySchema,
+  orderRidersQuerySchema,
   codSettlementBodySchema,
   createStaffOrderBodySchema,
   deliverOrderBodySchema,
@@ -47,6 +48,18 @@ ordersRouter.post(
     const { body } = input(req, createSchemas);
     const { order, created } = await ordersService.createStaffOrder(authedCtx(req), body);
     res.status(created ? 201 : 200).json({ data: order });
+  },
+);
+
+const ridersSchemas = { query: orderRidersQuerySchema };
+ordersRouter.get(
+  "/riders",
+  requireAuth(),
+  requirePermission("order.assign"),
+  validate(ridersSchemas),
+  async (req, res) => {
+    const { query } = input(req, ridersSchemas);
+    res.json({ data: await ordersService.riders(authedCtx(req), query.branchId) });
   },
 );
 

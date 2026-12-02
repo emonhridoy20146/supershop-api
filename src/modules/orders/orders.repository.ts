@@ -1,7 +1,7 @@
 import type { OrderStatus } from "@supershop/shared";
 import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { orderEvents, orderItems, orders, terminals } from "../../db/schema";
+import { orderEvents, orderItems, orders, terminals, users } from "../../db/schema";
 
 export type OrderRow = typeof orders.$inferSelect;
 export type OrderItemRow = typeof orderItems.$inferSelect;
@@ -227,4 +227,28 @@ export async function settlementRecorded(database: DbOrTx, settlementId: string)
     select count(*)::int as n from cash_movements
     where ref_type = 'cod_settlement' and ref_id = ${settlementId}`);
   return (result.rows[0]?.n ?? 0) > 0;
+}
+
+/**
+ * Active staff holding a role with `order.deliver` (owners hold every permission through their
+ * role), with how many orders each has out for delivery now. Branch access is checked by the
+ * service with the same rule as assignment.
+ */
+export async function deliveryCandidates(database: DbOrTx) {
+  const result = await database.execute<{
+    id: string;
+    name: string;
+    phone: string | null;
+    out_for_delivery: number;
+  }>(sql`
+    select u.id, u.name, u.phone,
+      (select count(*) from orders o where o.assigned_to = u.id
+        and o.status = 'out_for_delivery')::int as out_for_delivery
+    from ${users} u
+    where u.type = 'staff' and u.is_active and exists (
+      select 1 from user_roles ur join role_permissions rp on rp.role_id = ur.role_id
+      join roles r on r.id = ur.role_id
+      where ur.user_id = u.id and rp.permission = 'order.deliver' and r.is_active)
+    order by u.name, u.id`);
+  return result.rows;
 }
