@@ -37,6 +37,7 @@ export const SUPPLIER_LEDGER_REF_TYPES = [
   "debit_note",
   "consignment_settlement",
   "landed_cost",
+  "fixed_asset",
 ] as const;
 export type SupplierLedgerRefType = (typeof SUPPLIER_LEDGER_REF_TYPES)[number];
 
