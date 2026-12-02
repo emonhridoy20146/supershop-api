@@ -40,6 +40,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { saleLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import * as serials from "../warehouse/serials.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
@@ -625,6 +626,11 @@ async function createInTransaction(
     offline,
     offlineNotes,
     approvals: [...used],
+    serialsByLine: new Map(
+      body.lines
+        .filter((line) => line.serialNos.length > 0)
+        .map((line) => [line.id, line.serialNos]),
+    ),
     campaignCodes: body.payments.map((payment) =>
       "campaignCode" in payment ? (payment.campaignCode ?? null) : null,
     ),
@@ -649,6 +655,8 @@ export interface SaleWrite {
   };
   /** The wallet campaign code entered with each payment, in payment order (PRC-14). */
   readonly campaignCodes: readonly (string | null)[];
+  /** POS-24: serials named per client line id (counter sales must name them). */
+  readonly serialsByLine?: ReadonlyMap<string, readonly string[]>;
   readonly soldAt: Date;
   readonly businessDate: string;
   readonly result: PricingResult;
@@ -836,6 +844,22 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   });
   await salesRepository.advanceChainHead(tx, input.terminalId, chainSeq, hash);
   await salesRepository.insertItems(tx, lineRows);
+  // POS-24 / WMS-11: the units' serials leave stock and their warranty starts.
+  const serialResult = await serials.sell(tx, context, {
+    branchId,
+    saleId: body.id,
+    soldAt,
+    businessDate,
+    strict: !offline && input.channel === "pos",
+    // A split free part carries its cart line's serials; a reward line the engine added has none.
+    rows: lineRows.map((row) => ({
+      id: row.id,
+      lineRef: row.sourceLineRef ?? null,
+      variantId: row.variantId,
+      qtyMilli: row.qtyMilli,
+    })),
+    serialsByLine: input.serialsByLine ?? new Map(),
+  });
   await salesRepository.insertPayments(
     tx,
     result.payments.map((payment, index) => {
@@ -994,6 +1018,9 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       methods: result.payments.map((payment) => payment.method),
       approvals: input.approvals,
       negativeStock: anyNegative,
+      ...(serialResult.missing > 0 || serialResult.unknown.length > 0
+        ? { serialsMissing: serialResult.missing, serialsNotInStock: serialResult.unknown }
+        : {}),
     },
   });
 }

@@ -456,6 +456,13 @@
       "when": 1796237789148,
       "tag": "0064_distribution",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796241370494,
+      "tag": "0065_serials_count_plans",
+      "breakpoints": true
     }
   ]
 }

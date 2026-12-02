@@ -144,6 +144,10 @@ export const products = pgTable(
     hsCode: text(),
     trackExpiry: boolean().notNull().default(false),
     shelfLifeDays: integer(),
+    /** CAT-15 / WMS-11: every unit carries a serial or IMEI (task 6.5). */
+    trackSerial: boolean().notNull().default(false),
+    /** CAT-15: months of warranty a sale gives. */
+    warrantyMonths: smallint(),
     status: productStatus().notNull().default("active"),
     statusReason: text(),
     statusChangedAt: timestamptz(),
@@ -183,6 +187,8 @@ export const products = pgTable(
     check("products_vat_rate_ck", sql`${t.vatRateBp} between 0 and 10000`),
     check("products_hs_code_ck", sql`${t.hsCode} ~ '^[0-9]{4,10}$'`),
     check("products_shelf_life_ck", sql`${t.shelfLifeDays} between 1 and 3650`),
+    check("products_warranty_ck", sql`${t.warrantyMonths} between 1 and 120`),
+    check("products_serial_piece_ck", sql`not ${t.trackSerial} or ${t.saleType} = 'piece'`),
     check("products_country_ck", sql`${t.countryOfOrigin} ~ '^[A-Z]{2}$'`),
   ],
 );

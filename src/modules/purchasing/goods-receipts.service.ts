@@ -36,6 +36,7 @@ import { goodsReceiptLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as putaway from "../warehouse/putaway.service";
+import * as serials from "../warehouse/serials.service";
 import { fileUrl } from "../files/files.service";
 import * as filesService from "../files/files.service";
 import { findLocation } from "../inventory/locations.repository";
@@ -819,7 +820,11 @@ export async function remove(context: AuthedContext, id: string): Promise<void> 
 export async function post(
   context: AuthedContext,
   id: string,
-  options: { acknowledgeWarnings: boolean },
+  options: {
+    acknowledgeWarnings: boolean;
+    /** CAT-15: one serial per piece of each serial-tracked line. */
+    serials?: readonly { itemId: string; serialNos: readonly string[] }[];
+  },
 ): Promise<GoodsReceiptDto> {
   const row = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
@@ -934,6 +939,18 @@ export async function post(
       stockValuePaisa = addPaisa(stockValuePaisa, line.netValuePaisa);
     }
 
+    const serialCount = await serials.receive(tx, context, {
+      branchId: current.branchId,
+      goodsReceiptId: id,
+      items: items.map((item) => ({
+        id: item.id,
+        lineNo: item.lineNo,
+        variantId: item.variantId,
+        qtyMilli: item.qtyMilli + item.freeQtyMilli,
+      })),
+      serials: options.serials ?? [],
+    });
+
     let order: { status: string; number: string | null } | null = null;
     if (current.purchaseOrderId) {
       order = await purchaseOrders.applyReceipt(tx, {
@@ -1003,6 +1020,7 @@ export async function post(
           kind: warning.kind,
         })),
         purchaseOrder: order,
+        ...(serialCount > 0 ? { serials: serialCount } : {}),
       },
     });
     return posted;

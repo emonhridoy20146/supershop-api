@@ -90,6 +90,8 @@ async function toDto(
     hsCode: row.hsCode,
     trackExpiry: row.trackExpiry,
     shelfLifeDays: row.shelfLifeDays,
+    trackSerial: row.trackSerial,
+    warrantyMonths: row.warrantyMonths,
     status: row.status,
     statusReason: row.statusReason,
     isOnline: row.isOnline,
@@ -126,6 +128,8 @@ function snapshot(row: ProductRow) {
     hsCode: row.hsCode,
     trackExpiry: row.trackExpiry,
     shelfLifeDays: row.shelfLifeDays,
+    trackSerial: row.trackSerial,
+    warrantyMonths: row.warrantyMonths,
     status: row.status,
     isOnline: row.isOnline,
     bstiLicenceNo: row.bstiLicenceNo,
@@ -253,6 +257,8 @@ export interface CreateProductInput {
   hsCode: string | null;
   trackExpiry: boolean;
   shelfLifeDays: number | null;
+  trackSerial: boolean;
+  warrantyMonths: number | null;
   isOnline: boolean;
   bstiLicenceNo: string | null;
   countryOfOrigin: string | null;
@@ -399,6 +405,14 @@ export async function update(
       }
       if (changes.brandId && changes.brandId !== current.brandId) {
         await useActiveBrand(tx, changes.brandId, "brandId");
+      }
+      if (changes.trackSerial === true && current.saleType !== "piece") {
+        throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+          {
+            path: "trackSerial",
+            message: "Only products sold by the piece can carry serial numbers",
+          },
+        ]);
       }
       if (
         changes.trackExpiry !== undefined &&

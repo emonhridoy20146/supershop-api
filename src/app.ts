@@ -90,6 +90,7 @@ import {
   shipmentsRouter,
   vehiclesRouter,
 } from "./modules/warehouse/distribution.routes";
+import { countPlansRouter, serialsRouter } from "./modules/warehouse/serials.routes";
 import {
   binsRouter,
   putawayTasksRouter,
@@ -238,6 +239,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/pick-lists", pickListsRouter);
   app.use("/api/v1/vehicles", vehiclesRouter);
   app.use("/api/v1/shipments", shipmentsRouter);
+  app.use("/api/v1/count-plans", countPlansRouter);
+  app.use("/api/v1/serials", serialsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
   app.use("/api/v1/pos", posRouter);

@@ -36,6 +36,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { returnLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import * as serials from "../warehouse/serials.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as creditLedgerRepository from "../credit/credit-ledger.repository";
 import * as pointsService from "../customers/points.service";
@@ -519,6 +520,12 @@ export async function writeReturn(
       amountPaisa: refund.amountPaisa,
     })),
   );
+  // WMS-11: the returned units' serials come back (in stock, or held as returned).
+  await serials.takeBack(tx, context, {
+    branchId,
+    returnId: body.id,
+    lines: body.lines,
+  });
   await audit.record(tx, context, {
     action: "sale.returned",
     entityType: "sale_return",

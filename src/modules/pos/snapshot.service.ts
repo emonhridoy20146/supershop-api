@@ -132,6 +132,8 @@ export async function pricingItems(
       })),
       unitCode: row.unitCode,
       scaleCode: row.scaleCode,
+      trackSerial: row.trackSerial,
+      warrantyMonths: row.warrantyMonths,
       bundle: bundlesBy.has(row.variantId)
         ? { components: bundlesBy.get(row.variantId) ?? [] }
         : null,

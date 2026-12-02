@@ -791,7 +791,8 @@ async function refuseAtDoor(
     throw new AppError("INTERNAL", "a packed order without its sale");
   }
   const items = await returnsRepository.lockItems(tx, order.saleId, order.saleSoldAt);
-  const lines: { saleItemId: string; qtyMilli: number; restock: boolean }[] = [];
+  const lines: { saleItemId: string; qtyMilli: number; restock: boolean; serialNos: string[] }[] =
+    [];
   for (const [index, refusal] of rejected.entries()) {
     let left = refusal.qtyMilli;
     for (const item of items) {
@@ -803,6 +804,7 @@ async function refuseAtDoor(
         saleItemId: item.id,
         qtyMilli: take,
         restock: !NOT_RESALEABLE.includes(refusal.reason),
+        serialNos: [],
       });
       left -= take;
     }
@@ -958,6 +960,7 @@ export async function takeBack(
         saleItemId: item.id,
         qtyMilli: item.qtyMilli - item.returnedMilli,
         restock: body.restock,
+        serialNos: [],
       }));
     const collected = order.codCollectedPaisa !== null && order.codCollectedPaisa > 0;
     let shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null = null;

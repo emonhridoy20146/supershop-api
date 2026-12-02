@@ -56,6 +56,8 @@ export function items(database: DbOrTx, branchId: string, variantIds: readonly s
       promotionExcluded: sql<boolean>`(${products.promotionExcluded} or ${categories.promotionExcluded} or coalesce(${parent.promotionExcluded}, false) or coalesce(${grandparent.promotionExcluded}, false))`,
       brandId: products.brandId,
       saleType: products.saleType,
+      trackSerial: products.trackSerial,
+      warrantyMonths: products.warrantyMonths,
       vatRateBp: products.vatRateBp,
       vatExempt: products.vatExempt,
       restrictedClass: products.restrictedClass,

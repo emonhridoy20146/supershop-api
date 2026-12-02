@@ -840,6 +840,8 @@ export async function applyProductImport(
       description: null,
       promotionExcluded: false,
       vatExempt: false,
+      trackSerial: false,
+      warrantyMonths: null,
       baseUnitId: create.baseUnitId,
       saleType: create.saleType,
       importer: null,

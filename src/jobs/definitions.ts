@@ -21,6 +21,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
 
@@ -167,6 +168,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     run: async () => ({
       ...(await generateAll(systemContext(`job:replenishment-auto:${newId()}`))),
     }),
+  },
+  {
+    name: "count-plans",
+    label: "Cycle-count plans",
+    description:
+      "Each morning, opens bin cycle counts for every ABC class whose plan is due (WMS-10).",
+    schedule: "10 3 * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await runDue(systemContext(`job:count-plans:${newId()}`))) }),
   },
   {
     name: "points-expiry",

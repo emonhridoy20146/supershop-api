@@ -21,7 +21,7 @@ import { db, type Tx } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
-import type { AuthedContext } from "../../lib/request-context";
+import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import { stockValueLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
@@ -196,6 +196,27 @@ export async function create(
     return { count: await reload(context, body.id), created: false };
   }
   const location = await resolveLocation(db, branchId, body.locationId);
+  await createIn(context, { ...body, branchId, location });
+  return { count: await reload(context, body.id), created: true };
+}
+
+/**
+ * Opens a count of one location (also used by count plans, WMS-10, where the system may be the
+ * actor). Refuses a location that already has a count in progress.
+ */
+export async function createIn(
+  context: RequestContext,
+  body: {
+    id: string;
+    branchId: string;
+    location: { id: string; code: string };
+    type: StockCountType;
+    categoryIds: readonly string[];
+    variantIds: readonly string[];
+    notes: string | null;
+  },
+): Promise<void> {
+  const { branchId, location } = body;
   const active = await countsRepository.activeCountAt(db, location.id);
   if (active) throw countInProgress(location.code, active);
 
@@ -252,7 +273,7 @@ export async function create(
           snapshotAt,
           businessDate,
           notes: body.notes,
-          createdBy: context.actor.id,
+          createdBy: context.actor?.id ?? null,
         },
         items,
       );
@@ -270,7 +291,6 @@ export async function create(
     }
     throw error;
   }
-  return { count: await reload(context, body.id), created: true };
 }
 
 type NamedItem = NonNullable<Awaited<ReturnType<typeof countsRepository.itemWithNames>>>;

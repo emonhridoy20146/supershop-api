@@ -12,6 +12,7 @@ import {
   QUARANTINE_RELEASE_TO,
   REPLENISHMENT_SOURCES,
   REPLENISHMENT_STATUSES,
+  SERIAL_EVENTS,
   SERIAL_STATUSES,
   SHIPMENT_STATUSES,
   VEHICLE_TYPES,
@@ -50,6 +51,7 @@ export const vehicleType = pgEnum("vehicle_type", VEHICLE_TYPES);
 export const qualityResult = pgEnum("quality_result", QUALITY_RESULTS);
 export const abcClass = pgEnum("abc_class", ABC_CLASSES);
 export const serialStatus = pgEnum("serial_status", SERIAL_STATUSES);
+export const serialEvent = pgEnum("serial_event", SERIAL_EVENTS);
 export const quarantineReleaseTo = pgEnum("quarantine_release_to", QUARANTINE_RELEASE_TO);
 
 /** WMS-02: zone → aisle → rack → shelf → bin, inside one location of a branch. */
@@ -512,6 +514,32 @@ export const serials = pgTable(
       .onUpdate("restrict"),
     check("serials_sale_ck", sql`(${t.saleItemId} is null) = (${t.saleSoldAt} is null)`),
     check("serials_no_ck", sql`btrim(${t.serialNo}) <> ''`),
+  ],
+);
+
+/** WMS-11: what happened to a serialised unit, in order. Append-only (task 6.5). */
+export const serialEvents = pgTable(
+  "serial_events",
+  {
+    id: id(),
+    serialId: uuid()
+      .notNull()
+      .references(() => serials.id, restrict),
+    event: serialEvent().notNull(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    refType: text(),
+    refId: uuid(),
+    note: text(),
+    at: timestamptz().notNull().defaultNow(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("serial_events_serial_idx").on(t.serialId, t.at),
+    index("serial_events_branch_id_idx").on(t.branchId),
+    index("serial_events_ref_idx").on(t.refType, t.refId),
+    index("serial_events_created_by_idx").on(t.createdBy),
   ],
 );
 
