@@ -196,3 +196,11 @@ export const otpVerifyIpLimiter = limiter({
   keyGenerator: (req) => `otp-verify-ip:${clientIp(req)}`,
   message: "Too many wrong codes from this network. Try again in 15 minutes.",
 });
+
+/** Public storefront (docs/06 §6): 120 requests a minute per network address. */
+export const storefrontLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 120,
+  keyGenerator: (req) => `store:${clientIp(req)}`,
+  message: "Too many requests. Slow down and try again in a minute.",
+});

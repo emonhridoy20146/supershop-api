@@ -334,7 +334,8 @@ export async function pricingCustomer(
 /** VAT, rounding and loyalty settings of the branch and the acting user's discount limits. */
 export async function pricingRules(
   database: DbOrTx,
-  options: { readonly branchId: string; readonly userId: string },
+  /** `userId: null` for a shopper (storefront): no manual discounts. */
+  options: { readonly branchId: string; readonly userId: string | null },
 ): Promise<PricingRules> {
   const vatRegistered = await snapshotRepository.vatRegistered(database);
   const cashRoundingStepPaisa = await getSetting(
@@ -342,7 +343,9 @@ export async function pricingRules(
     options.branchId,
     database,
   );
-  const limits = await snapshotRepository.discountLimitsOf(database, options.userId);
+  const limits = options.userId
+    ? await snapshotRepository.discountLimitsOf(database, options.userId)
+    : undefined;
   const loyaltyOn = await getSetting("loyalty.enabled", undefined, database);
   const loyalty = loyaltyOn
     ? {

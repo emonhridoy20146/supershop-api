@@ -1,0 +1,122 @@
+import {
+  checkoutBodySchema,
+  checkoutQuoteBodySchema,
+  idParamSchema,
+  putCartBodySchema,
+  storeBranchQuerySchema,
+  storeProductListQuerySchema,
+  storeProductParamSchema,
+  storeSlotQuerySchema,
+  storeZoneMatchQuerySchema,
+} from "@supershop/shared";
+import { Router } from "express";
+import { listMeta } from "../../lib/pagination";
+import { authedCtx } from "../../lib/request-context";
+import { requireAuth, requirePermission } from "../../middleware/auth";
+import { storefrontLimiter } from "../../middleware/rate-limit";
+import { input, validate } from "../../middleware/validate";
+import * as catalog from "./catalog.service";
+import * as checkout from "./checkout.service";
+
+/**
+ * /api/v1/store — the storefront (ONL-01…04, 11). Catalog, branches, zones and slots are public
+ * (docs/06 §3, D-120); the cart, quote, checkout and the customer's orders need a customer
+ * session with `store.order`. Every route shares the per-address storefront limit.
+ */
+export const storeRouter: Router = Router();
+storeRouter.use(storefrontLimiter);
+
+storeRouter.get("/branches", async (_req, res) => {
+  res.json({ data: await catalog.branches() });
+});
+
+const branchSchemas = { query: storeBranchQuerySchema };
+storeRouter.get("/zones", validate(branchSchemas), async (req, res) => {
+  const { query } = input(req, branchSchemas);
+  res.json({ data: await catalog.zones(query.branchId) });
+});
+
+const matchSchemas = { query: storeZoneMatchQuerySchema };
+storeRouter.get("/zones/match", validate(matchSchemas), async (req, res) => {
+  const { query } = input(req, matchSchemas);
+  res.json({ data: await catalog.matchZone(query) });
+});
+
+const slotSchemas = { query: storeSlotQuerySchema };
+storeRouter.get("/slots", validate(slotSchemas), async (req, res) => {
+  const { query } = input(req, slotSchemas);
+  res.json({ data: await catalog.slots(query.branchId, query.from) });
+});
+
+storeRouter.get("/catalog/categories", async (_req, res) => {
+  res.json({ data: await catalog.categories() });
+});
+
+const productListSchemas = { query: storeProductListQuerySchema };
+storeRouter.get("/catalog/products", validate(productListSchemas), async (req, res) => {
+  const { query } = input(req, productListSchemas);
+  const { rows, total } = await catalog.products(query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+const productSchemas = { params: storeProductParamSchema, query: storeBranchQuerySchema };
+storeRouter.get("/catalog/products/:slug", validate(productSchemas), async (req, res) => {
+  const { params, query } = input(req, productSchemas);
+  res.json({ data: await catalog.product(query.branchId, params.slug) });
+});
+
+// Signed-in customers.
+
+storeRouter.get("/cart", requireAuth(), requirePermission("store.order"), async (req, res) => {
+  res.json({ data: await checkout.getCart(authedCtx(req)) });
+});
+
+const cartSchemas = { body: putCartBodySchema };
+storeRouter.put(
+  "/cart",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(cartSchemas),
+  async (req, res) => {
+    const { body } = input(req, cartSchemas);
+    res.json({ data: await checkout.putCart(authedCtx(req), body) });
+  },
+);
+
+const quoteSchemas = { body: checkoutQuoteBodySchema };
+storeRouter.post(
+  "/checkout/quote",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(quoteSchemas),
+  async (req, res) => {
+    const { body } = input(req, quoteSchemas);
+    res.json({ data: await checkout.quote(authedCtx(req), body) });
+  },
+);
+
+const checkoutSchemas = { body: checkoutBodySchema };
+storeRouter.post(
+  "/checkout",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(checkoutSchemas),
+  async (req, res) => {
+    const { body } = input(req, checkoutSchemas);
+    const { order, created } = await checkout.checkout(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: order });
+  },
+);
+
+const orderSchemas = { params: idParamSchema };
+storeRouter.get(
+  "/orders/:id",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(orderSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderSchemas);
+    const context = authedCtx(req);
+    res.json({ data: await checkout.orderOf(await checkout.customerOf(context), params.id) });
+  },
+);

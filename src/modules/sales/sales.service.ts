@@ -355,7 +355,7 @@ function cartOf(body: SaleBody, branchId: string, at: Date): PricingCart {
 }
 
 /** SKUs the engine may add on its own: buy-X-get-Y gifts and free items of bill promotions. */
-function rewardVariantIds(
+export function rewardVariantIds(
   promotions: Awaited<ReturnType<typeof snapshot.pricingPromotions>>,
 ): string[] {
   const ids: string[] = [];

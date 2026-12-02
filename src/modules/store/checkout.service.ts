@@ -1,0 +1,556 @@
+/**
+ * The customer's cart and checkout (ONL-02…04, ONL-11, PRC-07). The cart keeps SKUs and
+ * quantities only; every price, offer, coupon, point and fee is worked out here with the shared
+ * pricing engine (channel `online`), at the branch the order goes to. Placing the order checks
+ * the branch is online, each line is sold online and in stock (after the safety buffer and what
+ * open orders hold), the address is in one of the branch's zones and meets its minimum, the slot
+ * is open and has room, points and coupons are valid, and credit is allowed — then writes the
+ * order (prices fixed), its first event and the audit row in one transaction and empties the cart.
+ * The order becomes a sale when it is packed (5.5).
+ */
+import {
+  addPaisa,
+  BUSINESS_RULES,
+  businessDateOf,
+  CONFLICT_REASONS,
+  maskPhone,
+  paisa,
+  priceCart,
+  subtractPaisa,
+  type CartPayment,
+  type CheckoutProblem,
+  type PricingResult,
+  type StoreAddress,
+  type StoreCartDto,
+  type StoreOrderDto,
+  type StoreQuoteDto,
+  type StoreSlotDto,
+  type StoreZoneDto,
+} from "@supershop/shared";
+import { db, type DbOrTx, type Tx } from "../../db/client";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { newId } from "../../lib/ids";
+import type { AuthedContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import { findCustomer } from "../customers/customers.repository";
+import { issueNumber } from "../org/number-series.service";
+import { getSetting } from "../org/settings.service";
+import * as snapshot from "../pos/snapshot.service";
+import { rewardVariantIds } from "../sales/sales.service";
+import {
+  branchOffer,
+  isOnline,
+  mediaUrl,
+  shelfPrice,
+  slots as openSlots,
+  zoneDto,
+  zoneServing,
+} from "./catalog.service";
+import * as storeRepository from "./store.repository";
+
+const CART_DAYS = 30;
+
+/** The customer behind a storefront session (customer users only). */
+export async function customerOf(context: AuthedContext, database: DbOrTx = db): Promise<string> {
+  const customerId =
+    context.actor.type === "customer"
+      ? await storeRepository.customerIdOfUser(database, context.actor.id)
+      : null;
+  if (!customerId) throw new AppError("FORBIDDEN", "Sign in as a customer to shop online");
+  return customerId;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cart
+
+async function cartDto(customerId: string): Promise<StoreCartDto> {
+  const found = await storeRepository.findCart(db, customerId);
+  if (!found) return { branchId: null, lines: [], subtotalPaisa: 0, updatedAt: null };
+  const { cart, lines } = found;
+  const variantIds = lines.map((line) => line.variantId);
+  const [offer, facts] = await Promise.all([
+    branchOffer(db, cart.branchId, variantIds),
+    storeRepository.variantFacts(db, variantIds),
+  ]);
+  const dtoLines = lines.map((line) => {
+    const item = offer.items.get(line.variantId);
+    const fact = facts.get(line.variantId);
+    const stock = offer.stock.get(line.variantId);
+    const unit = item ? shelfPrice(item) : 0;
+    return {
+      variantId: line.variantId,
+      productName: fact?.productName ?? "",
+      variantName: item?.name ?? "",
+      unitCode: item?.unitCode ?? "",
+      imageUrl: fact?.restrictedClass === "tobacco" ? null : mediaUrl(fact?.imageKey ?? null),
+      qtyMilli: line.qtyMilli,
+      unitPricePaisa: unit,
+      lineTotalPaisa: Number(
+        // Display only: the quote prices the cart with the engine.
+        (BigInt(unit) * BigInt(line.qtyMilli)) / 1000n,
+      ),
+      stock: { state: stock?.state ?? "out", availableMilli: stock?.availableMilli ?? null },
+      available:
+        Boolean(item && fact?.isOnline && !item.saleBlockedReason) &&
+        (stock?.availableQty ?? 0) >= line.qtyMilli,
+    };
+  });
+  return {
+    branchId: cart.branchId,
+    lines: dtoLines,
+    subtotalPaisa: addPaisa(...dtoLines.map((line) => paisa(line.lineTotalPaisa))),
+    updatedAt: cart.updatedAt.toISOString(),
+  };
+}
+
+export async function getCart(context: AuthedContext): Promise<StoreCartDto> {
+  return cartDto(await customerOf(context));
+}
+
+export async function putCart(
+  context: AuthedContext,
+  body: { branchId: string; lines: readonly { variantId: string; qtyMilli: number }[] },
+): Promise<StoreCartDto> {
+  const customerId = await customerOf(context);
+  if (!(await isOnline(body.branchId))) throw notFound("Branch");
+  const facts = await storeRepository.variantFacts(
+    db,
+    body.lines.map((line) => line.variantId),
+  );
+  const unknown = body.lines.findIndex((line) => !facts.get(line.variantId)?.isOnline);
+  if (unknown >= 0) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: `lines.${unknown}.variantId`, message: "This product is not sold online" },
+    ]);
+  }
+  await db.transaction((tx) =>
+    storeRepository.replaceCart(tx, {
+      customerId,
+      branchId: body.branchId,
+      lines: body.lines,
+      newId,
+      expiresAt: new Date(Date.now() + CART_DAYS * 86_400_000),
+    }),
+  );
+  return cartDto(customerId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quote and checkout
+
+export interface CheckoutInput {
+  readonly branchId: string;
+  readonly fulfilment: "delivery" | "pickup";
+  readonly address?: StoreAddress | undefined;
+  readonly slotId?: string | undefined;
+  readonly slotDate?: string | undefined;
+  readonly paymentMethod: "cod" | "credit";
+  readonly couponCodes: readonly string[];
+  readonly pointsToRedeem: number;
+  readonly note?: string | undefined;
+  readonly contactName?: string | undefined;
+}
+
+interface Evaluation {
+  readonly quote: StoreQuoteDto;
+  readonly priced: PricingResult | null;
+  readonly zone: StoreZoneDto | null;
+  readonly slot: StoreSlotDto | null;
+}
+
+type Problem = StoreQuoteDto["problems"][number];
+
+async function evaluate(
+  database: DbOrTx,
+  context: AuthedContext,
+  customerId: string,
+  input: CheckoutInput,
+  now: Date,
+): Promise<Evaluation> {
+  const problems: Problem[] = [];
+  const add = (code: CheckoutProblem, message: string, variantId?: string) =>
+    problems.push(variantId ? { code, message, variantId } : { code, message });
+  const empty = (): Evaluation => ({
+    quote: {
+      branchId: input.branchId,
+      lines: [],
+      zone: null,
+      slot: null,
+      subtotalPaisa: 0,
+      discountPaisa: 0,
+      deliveryFeePaisa: 0,
+      pointsRedeemed: 0,
+      pointsValuePaisa: 0,
+      vatPaisa: 0,
+      totalPaisa: 0,
+      savings: { promotionPaisa: 0, couponPaisa: 0 },
+      pointsEarned: 0,
+      problems,
+      canPlace: false,
+    },
+    priced: null,
+    zone: null,
+    slot: null,
+  });
+
+  if (!(await isOnline(input.branchId, database))) {
+    add("branch_offline", "This branch does not take online orders");
+    return empty();
+  }
+  const cart = await storeRepository.findCart(database, customerId);
+  const lines = cart?.lines ?? [];
+  if (lines.length === 0) {
+    add("empty_cart", "Your cart is empty");
+    return empty();
+  }
+
+  // Lines: sold online here and in stock (ONL-04).
+  const variantIds = lines.map((line) => line.variantId);
+  const [offer, facts] = await Promise.all([
+    branchOffer(database, input.branchId, variantIds, now),
+    storeRepository.variantFacts(database, variantIds),
+  ]);
+  for (const line of lines) {
+    const item = offer.items.get(line.variantId);
+    const name = facts.get(line.variantId)?.productName ?? "A product";
+    if (!item || !facts.get(line.variantId)?.isOnline || item.saleBlockedReason) {
+      add("unavailable", `${name} is not sold online at this branch`, line.variantId);
+      continue;
+    }
+    const available = offer.stock.get(line.variantId)?.availableQty ?? 0;
+    if (available < line.qtyMilli) {
+      add(
+        "out_of_stock",
+        available > 0 ? `Only part of ${name} is available` : `${name} is out of stock`,
+        line.variantId,
+      );
+    }
+  }
+
+  // Where it goes (ONL-03) and when (ONL-02, ONL-20).
+  let zone: StoreZoneDto | null = null;
+  if (input.fulfilment === "delivery") {
+    const zones = (await storeRepository.zonesOf(database, [input.branchId])).map(zoneDto);
+    zone = input.address ? zoneServing(zones, input.address) : null;
+    if (!zone) add("zone_not_served", "This branch does not deliver to that area");
+  } else if (!(await getSetting("online.pickupEnabled", input.branchId, database))) {
+    add("pickup_unavailable", "This branch does not offer pickup");
+  }
+  let slot: StoreSlotDto | null = null;
+  const open = await openSlots(input.branchId, undefined, now, database);
+  const branchSlots = await storeRepository.slotsOf(database, input.branchId);
+  if (input.slotId && input.slotDate) {
+    slot = open.find((row) => row.slotId === input.slotId && row.date === input.slotDate) ?? null;
+    if (!slot) add("slot_closed", "That delivery slot is closed or does not exist");
+    else if (slot.remaining <= 0) add("slot_full", "That delivery slot is full");
+  } else if (input.fulfilment === "delivery" && branchSlots.length > 0) {
+    add("slot_required", "Choose a delivery slot");
+  }
+
+  // Prices, offers, coupons, points, fee — the engine (channel online).
+  const promotions = await snapshot.pricingPromotions(database, {
+    branchId: input.branchId,
+    now,
+    until: now,
+    customerId,
+  });
+  const { items, limitPeriods } = await snapshot.pricingItems(database, {
+    branchId: input.branchId,
+    variantIds: [...new Set([...variantIds, ...rewardVariantIds(promotions)])],
+    today: businessDateOf(now),
+    withStock: false,
+  });
+  const customer = await snapshot.pricingCustomer(database, {
+    customerId,
+    branchId: input.branchId,
+    today: businessDateOf(now),
+    limitPeriods,
+  });
+  if (!customer) throw new AppError("FORBIDDEN", "Your customer account is not active");
+  const coupons = await snapshot.pricingCoupons(database, input.couponCodes, customerId);
+  const rules = await snapshot.pricingRules(database, {
+    branchId: input.branchId,
+    userId: context.actor.id,
+  });
+  const priceWith = (payments: CartPayment[]): PricingResult =>
+    priceCart(
+      {
+        branchId: input.branchId,
+        channel: "online",
+        at: now.toISOString(),
+        customerId,
+        lines: lines.map((line) => ({
+          id: line.id,
+          variantId: line.variantId,
+          qtyMilli: line.qtyMilli,
+        })),
+        charges: zone
+          ? [
+              {
+                id: zone.id,
+                type: "delivery",
+                name: "Home delivery",
+                amountPaisa: zone.feePaisa,
+                vatRateBp: 0,
+              },
+            ]
+          : [],
+        couponCodes: input.couponCodes,
+        payments,
+      },
+      { items, promotions, coupons, customer },
+      rules,
+    );
+  let priced: PricingResult;
+  try {
+    const points: CartPayment[] =
+      input.pointsToRedeem > 0 ? [{ method: "points", points: input.pointsToRedeem }] : [];
+    priced = priceWith(points);
+    if (input.paymentMethod === "credit") {
+      // ONL-11: the rest goes on the customer's approved credit account.
+      const due = priced.totals.balanceDuePaisa;
+      priced = priceWith(due > 0 ? [...points, { method: "credit", amountPaisa: due }] : points);
+    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    add("pricing", error.message);
+    return { ...empty(), zone, slot };
+  }
+  for (const issue of priced.issues) {
+    // Warnings inform; errors block, and approvals cannot be given online.
+    if (issue.severity === "warning") continue;
+    const credit = issue.code.startsWith("CREDIT");
+    add(
+      credit ? "credit_not_allowed" : "pricing",
+      issue.message,
+      issue.lineId ? lines.find((line) => line.id === issue.lineId)?.variantId : undefined,
+    );
+  }
+  const itemsNet = subtractPaisa(paisa(priced.totals.netPaisa), paisa(priced.totals.chargesPaisa));
+  if (zone && itemsNet < zone.minOrderPaisa) {
+    add("below_minimum", `Orders to ${zone.name} must be at least the zone's minimum`);
+  }
+
+  const pointsValue = priced.totals.pointsRedeemedValuePaisa;
+  return {
+    quote: {
+      branchId: input.branchId,
+      lines: priced.lines.map((line) => ({
+        variantId: line.variantId,
+        name: line.name,
+        qtyMilli: line.qtyMilli,
+        unitPricePaisa: line.unitPricePaisa,
+        grossPaisa: line.grossPaisa,
+        discountPaisa: addPaisa(paisa(line.lineDiscountPaisa), paisa(line.billDiscountPaisa)),
+        netPaisa: line.netPaisa,
+      })),
+      zone,
+      slot,
+      subtotalPaisa: priced.totals.subtotalPaisa,
+      discountPaisa: priced.totals.discountPaisa,
+      deliveryFeePaisa: priced.totals.chargesPaisa,
+      pointsRedeemed: priced.totals.pointsRedeemed,
+      pointsValuePaisa: pointsValue,
+      vatPaisa: priced.totals.vatPaisa,
+      totalPaisa: subtractPaisa(paisa(priced.totals.netPaisa), paisa(pointsValue)),
+      savings: {
+        promotionPaisa: priced.savings.promotionPaisa,
+        couponPaisa: priced.savings.couponPaisa,
+      },
+      pointsEarned: priced.points.earned,
+      problems,
+      canPlace: problems.length === 0,
+    },
+    priced,
+    zone,
+    slot,
+  };
+}
+
+export async function quote(context: AuthedContext, input: CheckoutInput): Promise<StoreQuoteDto> {
+  const customerId = await customerOf(context);
+  return (await evaluate(db, context, customerId, input, new Date())).quote;
+}
+
+function orderDto(
+  found: NonNullable<Awaited<ReturnType<typeof storeRepository.findOrder>>>,
+  branch: { id: string; code: string; name: string },
+  names: Map<string, string>,
+  slot: { startTime: string; endTime: string } | null,
+): StoreOrderDto {
+  const { order, items } = found;
+  return {
+    id: order.id,
+    number: order.number,
+    status: order.status,
+    branch,
+    fulfilment: order.fulfilment,
+    paymentMethod: order.paymentMethod,
+    address: (order.address as StoreAddress | null) ?? null,
+    slotDate: order.slotDate,
+    slot,
+    items: items.map((item) => ({
+      variantId: item.variantId,
+      name: names.get(item.variantId) ?? "",
+      qtyMilli: item.qtyMilli,
+      unitPricePaisa: item.unitPricePaisa,
+      lineTotalPaisa: item.lineTotalPaisa,
+    })),
+    subtotalPaisa: order.subtotalPaisa,
+    discountPaisa: order.discountPaisa,
+    deliveryFeePaisa: order.deliveryFeePaisa,
+    pointsValuePaisa: order.pointsValuePaisa,
+    totalPaisa: order.totalPaisa,
+    note: order.note,
+    placedAt: order.placedAt.toISOString(),
+  };
+}
+
+export async function orderOf(customerId: string, orderId: string): Promise<StoreOrderDto> {
+  const found = await storeRepository.findOrder(db, orderId);
+  // Another customer's order is "not found" (docs/06 §3).
+  if (!found || found.order.customerId !== customerId) throw notFound("Order");
+  const [branch] = (await storeRepository.activeBranches(db)).filter(
+    (row) => row.id === found.order.branchId,
+  );
+  const facts = await storeRepository.variantFacts(
+    db,
+    found.items.map((item) => item.variantId),
+  );
+  const slotRow = found.order.slotId
+    ? await storeRepository.findSlot(db, found.order.slotId)
+    : undefined;
+  return orderDto(
+    found,
+    branch
+      ? { id: branch.id, code: branch.code, name: branch.name }
+      : { id: found.order.branchId, code: "", name: "" },
+    new Map([...facts.entries()].map(([id, fact]) => [id, fact.productName])),
+    slotRow
+      ? { startTime: slotRow.startTime.slice(0, 5), endTime: slotRow.endTime.slice(0, 5) }
+      : null,
+  );
+}
+
+/** ONL-02: places the order. Idempotent on `id`. */
+export async function checkout(
+  context: AuthedContext,
+  body: CheckoutInput & { id: string },
+): Promise<{ order: StoreOrderDto; created: boolean }> {
+  const customerId = await customerOf(context);
+  const existing = await storeRepository.findOrder(db, body.id);
+  if (existing) {
+    if (existing.order.customerId !== customerId) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "Another order has this id");
+    }
+    return { order: await orderOf(customerId, body.id), created: false };
+  }
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    if (body.slotId) await storeRepository.lockSlot(tx, body.slotId);
+    const {
+      quote: result,
+      priced,
+      zone,
+      slot,
+    } = await evaluate(tx, context, customerId, body, now);
+    if (!result.canPlace || !priced) {
+      throw ruleError(BUSINESS_RULES.CHECKOUT_BLOCKED, "This order cannot be placed as it is", {
+        problems: result.problems,
+      });
+    }
+    const customer = await findCustomer(tx, customerId);
+    if (!customer) throw notFound("Customer");
+    const number = await issueNumber(tx, {
+      branchId: body.branchId,
+      docType: "online_order",
+      businessDate: businessDateOf(now),
+    });
+    await placeOrder(tx, {
+      id: body.id,
+      number,
+      input: body,
+      customer,
+      priced,
+      quote: result,
+      zone,
+      slot,
+      now,
+      enteredBy: null,
+    });
+    await storeRepository.clearCart(tx, customerId);
+    await audit.record(tx, context, {
+      action: "order.placed",
+      entityType: "order",
+      entityId: body.id,
+      branchId: body.branchId,
+      after: {
+        number,
+        totalPaisa: result.totalPaisa,
+        fulfilment: body.fulfilment,
+        paymentMethod: body.paymentMethod,
+        contact: maskPhone(customer.phone ?? ""),
+      },
+    });
+  });
+  return { order: await orderOf(customerId, body.id), created: true };
+}
+
+/** Writes the order, its lines and its first event (used by checkout and, in 5.5, staff entry). */
+export async function placeOrder(
+  tx: Tx,
+  input: {
+    id: string;
+    number: string;
+    input: CheckoutInput;
+    customer: { id: string; name: string; phone: string | null };
+    priced: PricingResult;
+    quote: StoreQuoteDto;
+    zone: StoreZoneDto | null;
+    slot: StoreSlotDto | null;
+    now: Date;
+    enteredBy: string | null;
+    source?: "web" | "app" | "phone" | "whatsapp" | "facebook";
+  },
+): Promise<void> {
+  const { priced, quote: result } = input;
+  await storeRepository.insertOrder(
+    tx,
+    {
+      id: input.id,
+      number: input.number,
+      branchId: input.input.branchId,
+      customerId: input.customer.id,
+      contactName: input.input.contactName ?? input.customer.name,
+      contactPhone: input.customer.phone ?? "",
+      fulfilment: input.input.fulfilment,
+      address: input.input.fulfilment === "delivery" ? { ...input.input.address } : null,
+      zoneId: input.zone?.id ?? null,
+      slotId: input.slot?.slotId ?? null,
+      slotDate: input.slot?.date ?? null,
+      status: "placed",
+      source: input.source ?? "web",
+      paymentMethod: input.input.paymentMethod,
+      subtotalPaisa: priced.totals.subtotalPaisa,
+      discountPaisa: priced.totals.discountPaisa,
+      deliveryFeePaisa: priced.totals.chargesPaisa,
+      pointsRedeemed: priced.totals.pointsRedeemed,
+      pointsValuePaisa: result.pointsValuePaisa,
+      totalPaisa: result.totalPaisa,
+      couponCode: input.input.couponCodes[0] ?? null,
+      note: input.input.note ?? null,
+      placedAt: input.now,
+      enteredBy: input.enteredBy,
+    },
+    priced.lines.map((line, index) => ({
+      id: newId(),
+      orderId: input.id,
+      lineNo: index + 1,
+      variantId: line.variantId,
+      qtyMilli: line.qtyMilli,
+      unitPricePaisa: line.unitPricePaisa,
+      lineTotalPaisa: line.grossPaisa,
+    })),
+    { id: newId(), orderId: input.id, status: "placed", actorId: input.enteredBy, at: input.now },
+  );
+}
