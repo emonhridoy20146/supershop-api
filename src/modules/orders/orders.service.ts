@@ -13,6 +13,8 @@
  * is a return of that sale: cash on delivery not yet taken is simply no longer due.
  */
 import {
+  ORDER_RETURN_REASON_LABELS,
+  type OrderReturnReason,
   formatBdAddress,
   type StoreAddress,
   type CodHeldDto,
@@ -38,7 +40,7 @@ import {
   type SortSpec,
 } from "@supershop/shared";
 import { db, type Tx } from "../../db/client";
-import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
@@ -90,7 +92,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     order.zoneId ? storeRepository.findZone(db, order.zoneId) : undefined,
     order.slotId ? storeRepository.findSlot(db, order.slotId) : undefined,
     Promise.all(
-      [order.assignedTo, order.enteredBy].map((id) =>
+      [order.assignedTo, order.enteredBy, order.returnRequestedBy].map((id) =>
         id ? authRepository.findUser(db, id) : Promise.resolve(undefined),
       ),
     ),
@@ -98,7 +100,8 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
       ? ordersRepository.saleInvoiceNo(db, { id: order.saleId, soldAt: order.saleSoldAt })
       : Promise.resolve(null),
   ]);
-  const [assigned, entered] = people;
+  const [assigned, entered, requester] = people;
+  const rejectedPaisa = order.saleId ? await ordersRepository.codReducedOf(db, order.saleId) : 0;
   const variantOf = (id: string) => {
     const variant = variants.get(id);
     return variant
@@ -136,6 +139,16 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     speed: order.speed,
     etaAt: order.etaAt?.toISOString() ?? null,
     delayNotifiedAt: order.delayNotifiedAt?.toISOString() ?? null,
+    returnRequest:
+      order.returnRequestReason && order.returnRequestedAt
+        ? {
+            reason: order.returnRequestReason,
+            note: order.returnRequestNote,
+            at: order.returnRequestedAt.toISOString(),
+            by: requester ? { id: requester.id, name: requester.name } : null,
+          }
+        : null,
+    rejectedPaisa: Number(rejectedPaisa),
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,
@@ -701,7 +714,11 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
 export async function deliver(
   context: AuthedContext,
   id: string,
-  body: { codCollectedPaisa: number; note?: string | undefined },
+  body: {
+    codCollectedPaisa: number;
+    note?: string | undefined;
+    rejected?: readonly { variantId: string; qtyMilli: number; reason: OrderReturnReason }[];
+  },
 ): Promise<OrderDto> {
   const order = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
@@ -710,6 +727,10 @@ export async function deliver(
       throw conflictError(CONFLICT_REASONS.INVALID_STATE, "Send the order out for delivery first", {
         status: current.status,
       });
+    }
+    // ONL-31: what the customer did not accept comes back first; the cash due follows.
+    if (body.rejected && body.rejected.length > 0) {
+      await refuseAtDoor(tx, context, current, body.rejected);
     }
     const due = await codDue(tx, current);
     if (body.codCollectedPaisa !== due) {
@@ -731,6 +752,138 @@ export async function deliver(
     return current;
   });
   await tellCustomer(order, "order_delivered", { total: smsMoney(order.totalPaisa) });
+  return get(context, id);
+}
+
+/** Goods that cannot go back on the shelf. */
+const NOT_RESALEABLE: readonly OrderReturnReason[] = ["damaged", "expired", "quality"];
+
+/**
+ * ONL-31: a partial return of the order's sale for the products refused at the door, through the
+ * same `writeReturn()` as the counter. The cash on delivery not yet taken is reduced by their
+ * value (refund channel `cod`); nothing is paid out. Refusing everything is a return of the order.
+ */
+async function refuseAtDoor(
+  tx: Tx,
+  context: AuthedContext,
+  order: OrderRow,
+  rejected: readonly { variantId: string; qtyMilli: number; reason: OrderReturnReason }[],
+): Promise<void> {
+  if (!order.saleId || !order.saleSoldAt) {
+    throw new AppError("INTERNAL", "a packed order without its sale");
+  }
+  const items = await returnsRepository.lockItems(tx, order.saleId, order.saleSoldAt);
+  const lines: { saleItemId: string; qtyMilli: number; restock: boolean }[] = [];
+  for (const [index, refusal] of rejected.entries()) {
+    let left = refusal.qtyMilli;
+    for (const item of items) {
+      if (item.variantId !== refusal.variantId || item.isReward || left === 0) continue;
+      const open = item.qtyMilli - item.returnedMilli;
+      if (open <= 0) continue;
+      const take = Math.min(open, left);
+      lines.push({
+        saleItemId: item.id,
+        qtyMilli: take,
+        restock: !NOT_RESALEABLE.includes(refusal.reason),
+      });
+      left -= take;
+    }
+    if (left > 0) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: `rejected.${index}.qtyMilli`, message: "More than was delivered" },
+      ]);
+    }
+  }
+  const refusedAll = items
+    .filter((item) => !item.isReward)
+    .every(
+      (item) =>
+        item.qtyMilli - item.returnedMilli <=
+        lines
+          .filter((line) => line.saleItemId === item.id)
+          .reduce((sum, line) => sum + line.qtyMilli, 0),
+    );
+  if (refusedAll) {
+    throw ruleError(
+      BUSINESS_RULES.ORDER_NOT_BILLABLE,
+      "Nothing would be delivered: take the whole order back instead",
+    );
+  }
+  await writeReturn(tx, context, {
+    branchId: order.branchId,
+    saleId: order.saleId,
+    soldAt: order.saleSoldAt,
+    body: {
+      id: newId(),
+      lines,
+      reason: `Refused at the door (order ${order.number}): ${[
+        ...new Set(rejected.map((refusal) => ORDER_RETURN_REASON_LABELS[refusal.reason])),
+      ].join(", ")}`,
+      nonCashRefundTo: "cash",
+      approvalId: null,
+    },
+    counter: {
+      terminalId: await ordersRepository.onlineTerminalOf(tx, order.branchId, newId),
+      shift: null,
+    },
+    codDuePaisa: await codDue(tx, order),
+  });
+}
+
+/**
+ * ONL-31: the rider asks for the order to be taken back (customer refused, not at home …), with a
+ * reason code. The branch's managers are alerted; a manager then takes it back (`takeBack`).
+ */
+export async function requestReturn(
+  context: AuthedContext,
+  id: string,
+  body: { reason: OrderReturnReason; note?: string | undefined },
+): Promise<OrderDto> {
+  await db.transaction(async (tx) => {
+    const order = await lockVisible(tx, context, id);
+    if (order.status !== "out_for_delivery") {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "Only an order out for delivery can be sent back by the rider",
+        { status: order.status },
+      );
+    }
+    if (order.assignedTo !== context.actor.id && !context.actor.permissions.has("order.manage")) {
+      throw forbidden("Only the rider with this order can ask to bring it back");
+    }
+    const now = new Date();
+    await ordersRepository.updateOrder(tx, id, {
+      returnRequestReason: body.reason,
+      returnRequestNote: body.note ?? null,
+      returnRequestedAt: now,
+      returnRequestedBy: context.actor.id,
+    });
+    await ordersRepository.addEvent(tx, {
+      id: newId(),
+      orderId: id,
+      status: order.status,
+      note: `Return requested: ${ORDER_RETURN_REASON_LABELS[body.reason]}${
+        body.note ? ` — ${body.note}` : ""
+      }`,
+      actorId: context.actor.id,
+    });
+    await notify(tx, {
+      audience: { roleKey: "manager" },
+      branchId: order.branchId,
+      type: "order.return_requested",
+      title: `Order ${order.number} is coming back: ${ORDER_RETURN_REASON_LABELS[body.reason]}`,
+      link: `/orders/${id}`,
+      data: { orderId: id, reason: body.reason },
+      key: `order.return_requested:${id}`,
+    });
+    await audit.record(tx, context, {
+      action: "order.return_requested",
+      entityType: "order",
+      entityId: id,
+      branchId: order.branchId,
+      after: { number: order.number, reason: body.reason, note: body.note ?? null },
+    });
+  });
   return get(context, id);
 }
 
@@ -772,7 +925,7 @@ export async function cancel(
 export async function takeBack(
   context: AuthedContext,
   id: string,
-  body: { reason: string; restock: boolean },
+  body: { reason: string; restock: boolean; reasonCode?: OrderReturnReason | undefined },
 ): Promise<OrderDto> {
   await db.transaction(async (tx) => {
     const order = await lockVisible(tx, context, id);
@@ -799,7 +952,9 @@ export async function takeBack(
         body: {
           id: newId(),
           lines,
-          reason: `Online order ${order.number} back: ${body.reason}`,
+          reason: `Online order ${order.number} back (${
+            ORDER_RETURN_REASON_LABELS[body.reasonCode ?? "other"]
+          }): ${body.reason}`,
           nonCashRefundTo: "cash",
           approvalId: null,
         },

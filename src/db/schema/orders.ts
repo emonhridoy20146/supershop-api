@@ -2,6 +2,7 @@ import {
   BANNER_PLACEMENTS,
   SUBSTITUTION_PREFERENCES,
   DELIVERY_SPEEDS,
+  ORDER_RETURN_REASONS,
   ORDER_FULFILMENTS,
   ORDER_ITEM_STATUSES,
   ORDER_PAYMENT_METHODS,
@@ -49,6 +50,8 @@ export const orderSource = pgEnum("order_source", ORDER_SOURCES);
 export const orderPaymentMethod = pgEnum("order_payment_method", ORDER_PAYMENT_METHODS);
 export const orderItemStatus = pgEnum("order_item_status", ORDER_ITEM_STATUSES);
 export const bannerPlacement = pgEnum("banner_placement", BANNER_PLACEMENTS);
+/** ONL-31 */
+export const orderReturnReason = pgEnum("order_return_reason", ORDER_RETURN_REASONS);
 /** ONL-21 */
 export const deliverySpeed = pgEnum("delivery_speed", DELIVERY_SPEEDS);
 /** ONL-19 */
@@ -215,6 +218,11 @@ export const orders = pgTable(
     /** ONL-20: expected delivery (or ready-for-pickup) time; moved on when it is announced late. */
     etaAt: timestamptz(),
     delayNotifiedAt: timestamptz(),
+    /** ONL-31: the rider asked for it to be taken back, why and when. */
+    returnRequestReason: orderReturnReason(),
+    returnRequestNote: text(),
+    returnRequestedAt: timestamptz(),
+    returnRequestedBy: uuid().references(() => users.id, restrict),
     subtotalPaisa: paisaColumn().notNull(),
     discountPaisa: paisaColumn().notNull().default(0),
     deliveryFeePaisa: paisaColumn().notNull().default(0),
@@ -250,6 +258,11 @@ export const orders = pgTable(
     index("orders_cod_settled_shift_id_idx").on(t.codSettledShiftId),
     index("orders_entered_by_idx").on(t.enteredBy),
     index("orders_eta_idx").on(t.etaAt),
+    index("orders_return_requested_by_idx").on(t.returnRequestedBy),
+    check(
+      "orders_return_request_ck",
+      sql`(${t.returnRequestReason} is null) = (${t.returnRequestedAt} is null)`,
+    ),
     uniqueIndex("orders_sale_uq")
       .on(t.saleId)
       .where(sql`${t.saleId} is not null`),

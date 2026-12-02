@@ -562,3 +562,84 @@ describe("delivery speeds and delays (ONL-20, ONL-21)", () => {
     );
   });
 });
+
+describe("at the door (ONL-31)", () => {
+  async function outForDelivery(w: Awaited<ReturnType<typeof world>>, qtyMilli: number) {
+    const { owner } = w.shop;
+    const order = await w.place(qtyMilli);
+    const confirmed = await w.move(owner.headers, order.id, "confirm");
+    await w.move(w.picker.headers, order.id, "start-picking").expect(200);
+    const itemId = confirmed.body.data.items[0].id as string;
+    await w
+      .move(w.picker.headers, order.id, "pick", { lines: [{ itemId, pickedMilli: qtyMilli }] })
+      .expect(200);
+    await w.move(w.picker.headers, order.id, "pack").expect(200);
+    await w.move(owner.headers, order.id, "assign", { userId: w.rider.id }).expect(200);
+    await w.move(w.rider.headers, order.id, "dispatch").expect(200);
+    return order;
+  }
+
+  it("takes back what the customer refuses and collects the recalculated cash", async () => {
+    const w = await world();
+    // 3 × ৳230 + ৳50 delivery = ৳740.
+    const order = await outForDelivery(w, 3_000);
+    const refused = { variantId: w.shop.oil.variant.id, qtyMilli: 1_000, reason: "damaged" };
+    const stale = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 74_000,
+      rejected: [refused],
+    });
+    expect(stale.status).toBe(422);
+    expect(stale.body.error.details).toMatchObject({ rule: "COD_MISMATCH", codDuePaisa: 51_000 });
+    const tooMany = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 0,
+      rejected: [{ ...refused, qtyMilli: 4_000 }],
+    });
+    expect(tooMany.status).toBe(400);
+    const all = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 0,
+      rejected: [{ ...refused, qtyMilli: 3_000 }],
+    });
+    expect(all.body.error.details.rule).toBe("ORDER_NOT_BILLABLE");
+
+    const delivered = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 51_000,
+      rejected: [refused],
+    });
+    expect(delivered.status, JSON.stringify(delivered.body)).toBe(200);
+    expect(delivered.body.data).toMatchObject({
+      status: "delivered",
+      codCollectedPaisa: 51_000,
+      rejectedPaisa: 23_000,
+    });
+  });
+
+  it("lets the rider ask to bring an order back, with a reason code", async () => {
+    const w = await world();
+    const order = await outForDelivery(w, 1_000);
+    const otherRider = await actor(
+      { roles: ["delivery"], branchIds: [w.shop.branch.id] },
+      w.shop.branch.id,
+    );
+    expect(
+      (await w.move(otherRider.headers, order.id, "return-request", { reason: "not_at_home" }))
+        .status,
+    ).toBe(403);
+    const asked = await w.move(w.rider.headers, order.id, "return-request", {
+      reason: "not_at_home",
+      note: "Phone switched off",
+    });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    expect(asked.body.data.returnRequest).toMatchObject({
+      reason: "not_at_home",
+      note: "Phone switched off",
+      by: { id: w.rider.id },
+    });
+    expect(asked.body.data.events.at(-1).note).toContain("Customer not at home");
+    const back = await w.move(w.shop.owner.headers, order.id, "return", {
+      reasonCode: "not_at_home",
+      reason: "Rider brought it back",
+    });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body.data.status).toBe("returned");
+  });
+});

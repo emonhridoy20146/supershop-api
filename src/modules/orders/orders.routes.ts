@@ -2,6 +2,7 @@ import {
   assignOrderBodySchema,
   cancelOrderBodySchema,
   codDueQuerySchema,
+  returnRequestBodySchema,
   orderRidersQuerySchema,
   codSettlementBodySchema,
   createStaffOrderBodySchema,
@@ -177,6 +178,18 @@ ordersRouter.post(
   async (req, res) => {
     const { params, body } = input(req, deliverSchemas);
     res.json({ data: await ordersService.deliver(authedCtx(req), params.id, body) });
+  },
+);
+
+const returnRequestSchemas = { params: idParamSchema, body: returnRequestBodySchema };
+ordersRouter.post(
+  "/:id/return-request",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  validate(returnRequestSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, returnRequestSchemas);
+    res.json({ data: await ordersService.requestReturn(authedCtx(req), params.id, body) });
   },
 );
 
