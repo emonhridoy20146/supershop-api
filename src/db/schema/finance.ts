@@ -384,6 +384,8 @@ export const withholdings = pgTable(
     depositDueOn: date({ mode: "string" }).notNull(),
     depositedOn: date({ mode: "string" }),
     challanNo: text(),
+    /** D-142: set when the supplier payment it came from is voided. */
+    voidedAt: timestamptz(),
     createdAt: createdAt(),
     createdBy: uuid()
       .notNull()

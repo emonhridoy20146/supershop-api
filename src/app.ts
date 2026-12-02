@@ -104,6 +104,12 @@ import {
 } from "./modules/finance/assets.routes";
 import { bankStatementsRouter } from "./modules/finance/bank-rec.routes";
 import {
+  bookExportsRouter,
+  fiscalYearsRouter,
+  withholdingRulesRouter,
+  withholdingsRouter,
+} from "./modules/finance/year-end.routes";
+import {
   budgetsRouter,
   costCentresRouter,
   pettyCashRouter,
@@ -283,6 +289,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/cost-centres", costCentresRouter);
   app.use("/api/v1/budgets", budgetsRouter);
   app.use("/api/v1/petty-cash", pettyCashRouter);
+  app.use("/api/v1/withholding-rules", withholdingRulesRouter);
+  app.use("/api/v1/withholdings", withholdingsRouter);
+  app.use("/api/v1/fiscal-years", fiscalYearsRouter);
+  app.use("/api/v1/book-exports", bookExportsRouter);
   app.use("/api/v1/supplier-documents", supplierDocumentsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);

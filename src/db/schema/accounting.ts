@@ -386,6 +386,8 @@ export const supplierPayments = pgTable(
     amountPaisa: paisaColumn().notNull(),
     /** Part not allocated to a bill: an advance, used by later bills. */
     unallocatedPaisa: paisaColumn().notNull().default(0),
+    /** FIN-08 (D-142): VDS/TDS withheld; the cash paid is amount − withheld. */
+    withheldPaisa: paisaColumn().notNull().default(0),
     reference: text(),
     chequeId: uuid().references(() => cheques.id, restrict),
     note: text(),

@@ -1,0 +1,1 @@
+ALTER TABLE "supplier_payments" ADD COLUMN "withheld_paisa" bigint DEFAULT 0 NOT NULL;

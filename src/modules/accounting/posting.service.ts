@@ -38,6 +38,11 @@ export interface Posting {
   readonly branchId: string | null;
   readonly memo?: string | null;
   readonly lines: readonly PostingLine[];
+  /**
+   * FIN-10: an audit adjustment or the closing entry, dated inside a fiscal year that is being
+   * closed — allowed past the period lock only while that year is `closing`.
+   */
+  readonly auditAdjustment?: boolean;
 }
 
 /** Refuses a business date on or before the period lock (ACC-07, docs/07 §13). */
@@ -146,7 +151,12 @@ export async function post(tx: Tx, context: RequestContext, posting: Posting): P
     );
   }
   lines = withInterBranchLines(lines, posting.branchId);
-  await assertPeriodOpen(tx, posting.businessDate);
+  if (
+    !posting.auditAdjustment ||
+    !(await postingRepository.isClosingYear(tx, posting.businessDate))
+  ) {
+    await assertPeriodOpen(tx, posting.businessDate);
+  }
   if (posting.sourceId) {
     const existing = await postingRepository.findOriginal(tx, posting.sourceType, posting.sourceId);
     if (existing) {

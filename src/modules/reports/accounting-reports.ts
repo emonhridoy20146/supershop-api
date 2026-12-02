@@ -32,7 +32,9 @@ export const profitAndLoss: ReportRunner = async (database, scope) => {
     join accounts a on a.id = l.account_id
     left join branches b on b.id = l.branch_id
     left join cost_centres cc on cc.id = l.cost_centre_id
+    join journal_entries e on e.id = l.journal_entry_id
     where a.type in ('income', 'expense') and ${between(sql`l.business_date`, scope)}
+      and e.source_type <> 'fiscal_year_close'
       and ${inBranches(sql`l.branch_id`, scope.branchIds)}
     group by a.id, a.code, a.name, a.type, bucket
     order by a.type desc, a.code`,

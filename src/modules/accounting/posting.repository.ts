@@ -1,7 +1,14 @@
 import { DEFAULT_CHART_OF_ACCOUNTS, type SystemAccountKey } from "@supershop/shared";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { accounts, branches, business, journalEntries, journalLines } from "../../db/schema";
+import {
+  accounts,
+  branches,
+  business,
+  fiscalYears,
+  journalEntries,
+  journalLines,
+} from "../../db/schema";
 import { newId } from "../../lib/ids";
 
 /** Creates the default system accounts that are missing (by system key and code). */
@@ -109,4 +116,20 @@ export async function firstBranchId(database: DbOrTx): Promise<string | null> {
     .orderBy(asc(branches.createdAt), asc(branches.code))
     .limit(1);
   return row?.id ?? null;
+}
+
+/** FIN-10: is the day inside a fiscal year that is being closed (audit adjustments allowed)? */
+export async function isClosingYear(database: DbOrTx, businessDate: string): Promise<boolean> {
+  const [row] = await database
+    .select({ id: fiscalYears.id })
+    .from(fiscalYears)
+    .where(
+      and(
+        eq(fiscalYears.status, "closing"),
+        lte(fiscalYears.startOn, businessDate),
+        gte(fiscalYears.endOn, businessDate),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }

@@ -30,6 +30,8 @@ import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
+import * as withholdingRepository from "../finance/withholding.repository";
+import * as withholding from "../finance/withholding.service";
 import * as audit from "../audit/audit.service";
 import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
@@ -64,6 +66,8 @@ function listItem(view: PaymentView): SupplierPaymentListItemDto {
     voidedAt: payment.voidedAt?.toISOString() ?? null,
     voidedBy: payment.voidedBy ? { id: payment.voidedBy, name: view.voiderName ?? "" } : null,
     voidReason: payment.voidReason,
+    withheldPaisa: payment.withheldPaisa,
+    paidPaisa: subtractPaisa(paisa(payment.amountPaisa), paisa(payment.withheldPaisa)),
   };
 }
 
@@ -78,6 +82,22 @@ async function toDto(view: PaymentView): Promise<SupplierPaymentDto> {
       createdAt: row.createdAt.toISOString(),
     })),
   };
+}
+
+/** The payable lines of a voided payment's withholdings, back on the debit side. */
+async function withholdingReversal(
+  tx: Tx,
+  rows: readonly { readonly ruleId: string; readonly amountPaisa: number }[],
+): Promise<posting.PostingLine[]> {
+  const rules = await withholdingRepository.rulesById(
+    tx,
+    rows.map((row) => row.ruleId),
+  );
+  return rows.map((row) => {
+    const rule = rules.find((candidate) => candidate.id === row.ruleId);
+    if (!rule) throw notFound("Withholding rule");
+    return { account: { id: rule.payableAccountId }, debitPaisa: row.amountPaisa };
+  });
 }
 
 async function loadVisible(context: AuthedContext, id: string): Promise<PaymentView> {
@@ -212,11 +232,22 @@ function journalLinesFor(
   amountPaisa: number,
   allocatedPaisa: number,
   ledgerAccountId: string,
+  withheld: readonly withholding.PlannedWithholding[] = [],
 ): posting.PostingLine[] {
+  const withheldPaisa = addPaisa(paisa(0), ...withheld.map((line) => paisa(line.amountPaisa)));
   return [
     { account: "accounts_payable", debitPaisa: allocatedPaisa },
     { account: "supplier_advances", debitPaisa: amountPaisa - allocatedPaisa },
-    { account: { id: ledgerAccountId }, creditPaisa: amountPaisa },
+    // FIN-08: the cash paid is what is settled less what is withheld for the government.
+    {
+      account: { id: ledgerAccountId },
+      creditPaisa: subtractPaisa(paisa(amountPaisa), withheldPaisa),
+    },
+    ...withheld.map((line) => ({
+      account: { id: line.rule.payableAccountId },
+      creditPaisa: line.amountPaisa,
+      memo: `${line.rule.type.toUpperCase()} withheld`,
+    })),
   ];
 }
 
@@ -268,6 +299,15 @@ export async function create(
         );
       }
 
+      const withheld = await withholding.planForPayment(tx, {
+        ruleIds: body.withholdingRuleIds ?? [],
+        supplierId: supplier.id,
+        method: body.method,
+        amountPaisa: body.amountPaisa,
+        businessDate,
+      });
+      const withheldPaisa = addPaisa(paisa(0), ...withheld.map((line) => paisa(line.amountPaisa)));
+      const paidPaisa = subtractPaisa(paisa(body.amountPaisa), withheldPaisa);
       const number = await issueNumber(tx, { branchId, docType: "supplier_payment", businessDate });
       let chequeId: string | null = null;
       if (body.cheque) {
@@ -281,7 +321,7 @@ export async function create(
           partyName: supplier.name,
           bank: body.cheque.bank,
           number: body.cheque.number,
-          amountPaisa: body.amountPaisa,
+          amountPaisa: paidPaisa,
           issueDate: body.cheque.issueDate ?? businessDate,
           dueDate: body.cheque.dueDate,
           cashAccountId: account.id,
@@ -299,6 +339,7 @@ export async function create(
         cashAccountId: account.id,
         amountPaisa: body.amountPaisa,
         unallocatedPaisa: body.amountPaisa - allocatedPaisa,
+        withheldPaisa,
         reference: body.reference ?? null,
         chequeId,
         note: body.note ?? null,
@@ -320,7 +361,7 @@ export async function create(
           throw ruleError(BUSINESS_RULES.SHIFT_NOT_OPEN, "Open a shift at this branch first");
         }
         const inDrawer = await expectedCashOf(tx, shift.id);
-        if (inDrawer < body.amountPaisa) {
+        if (inDrawer < paidPaisa) {
           throw ruleError(
             BUSINESS_RULES.CASH_INSUFFICIENT,
             `The drawer holds only ${formatBDT(paisa(inDrawer))}`,
@@ -330,7 +371,7 @@ export async function create(
         await recordCash(tx, {
           shift,
           type: "cash_out",
-          amountPaisa: -body.amountPaisa,
+          amountPaisa: -paidPaisa,
           refType: "supplier_payment",
           refId: body.id,
           reason: `Supplier payment ${number} to ${supplier.name}`,
@@ -354,8 +395,20 @@ export async function create(
         businessDate,
         branchId,
         memo: `${number} · ${supplier.name}`,
-        lines: journalLinesFor(body.amountPaisa, allocatedPaisa, account.ledgerAccountId),
+        lines: journalLinesFor(body.amountPaisa, allocatedPaisa, account.ledgerAccountId, withheld),
       });
+      await withholding.recordForPayment(
+        tx,
+        context,
+        {
+          id: body.id,
+          supplierId: supplier.id,
+          branchId,
+          businessDate,
+          amountPaisa: body.amountPaisa,
+        },
+        withheld,
+      );
       await audit.record(tx, context, {
         action: "supplier_payment.created",
         entityType: "supplier_payment",
@@ -368,6 +421,7 @@ export async function create(
           cashAccountId: account.id,
           amountPaisa: body.amountPaisa,
           allocatedPaisa,
+          withheldPaisa,
           businessDate,
           chequeId,
         },
@@ -472,6 +526,15 @@ export async function voidLocked(
   reason: string,
 ): Promise<void> {
   if (payment.voidedAt) throw ruleError(BUSINESS_RULES.PAYMENT_VOIDED, "Already voided");
+  // FIN-08: money deposited with the government does not come back with a void.
+  const withheld = await withholding.ofPayment(tx, payment.id);
+  if (withheld.deposited) {
+    throw ruleError(
+      BUSINESS_RULES.WITHHOLDING_DEPOSITED,
+      "Withholding from this payment is already deposited; record a refund instead",
+    );
+  }
+  const paidPaisa = subtractPaisa(paisa(payment.amountPaisa), paisa(payment.withheldPaisa));
   const today = businessDateOf(new Date());
   const account = await paymentsRepository.findCashAccount(tx, payment.cashAccountId);
   if (!account) throw notFound("Cash account");
@@ -485,13 +548,14 @@ export async function voidLocked(
     await recordCash(tx, {
       shift,
       type: "cash_in",
-      amountPaisa: payment.amountPaisa,
+      amountPaisa: paidPaisa,
       refType: "supplier_payment_void",
       refId: payment.id,
       reason: `Voided supplier payment ${payment.number}`,
       createdBy: actorId,
     });
   }
+  await withholdingRepository.markVoided(tx, payment.id);
   await paymentsRepository.markVoided(tx, payment.id, {
     voidedAt: new Date(),
     voidedBy: actorId,
@@ -515,7 +579,8 @@ export async function voidLocked(
     branchId: payment.branchId,
     memo: `Void of ${payment.number}`,
     lines: [
-      { account: { id: account.ledgerAccountId }, debitPaisa: payment.amountPaisa },
+      { account: { id: account.ledgerAccountId }, debitPaisa: paidPaisa },
+      ...(await withholdingReversal(tx, withheld.rows)),
       { account: "accounts_payable", creditPaisa: allocatedPaisa },
       { account: "supplier_advances", creditPaisa: payment.unallocatedPaisa },
     ],

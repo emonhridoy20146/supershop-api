@@ -154,6 +154,8 @@ export async function create(
       businessDate: body.businessDate,
       branchId: body.branchId,
       memo: body.memo,
+      // FIN-10: holders of year_end.close post audit adjustments into a year being closed.
+      auditAdjustment: context.actor.permissions.has("year_end.close"),
       lines: body.lines.map((line) => ({
         account: { id: line.accountId },
         debitPaisa: line.debitPaisa,
