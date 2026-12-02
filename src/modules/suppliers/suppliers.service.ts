@@ -22,7 +22,14 @@ import {
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
-import { AppError, conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
+import {
+  AppError,
+  conflictError,
+  duplicateError,
+  forbidden,
+  notFound,
+  ruleError,
+} from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
@@ -385,6 +392,13 @@ export async function update(
   id: string,
   body: UpdateSupplierInput,
 ): Promise<SupplierDto> {
+  // SUP-06: what a supplier sees in the portal is decided by `supplier.portal.manage`.
+  if (
+    body.portalShowStock !== undefined &&
+    !context.actor.permissions.has("supplier.portal.manage")
+  ) {
+    throw forbidden("Changing what the supplier sees in the portal needs supplier.portal.manage");
+  }
   await db.transaction(async (tx) => {
     const current = await lockSupplier(tx, id);
     assertFresh(current.updatedAt, body.ifUnmodifiedSince, "supplier");

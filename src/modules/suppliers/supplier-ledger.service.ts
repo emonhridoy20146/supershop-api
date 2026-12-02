@@ -150,7 +150,7 @@ function documentNumber(row: StatementRow): string | null {
   return null;
 }
 
-function toEntryDto(row: StatementRow): SupplierLedgerEntryDto {
+export function toEntryDto(row: StatementRow): SupplierLedgerEntryDto {
   return {
     id: row.id,
     businessDate: row.businessDate,

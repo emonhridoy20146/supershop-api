@@ -674,21 +674,25 @@ export function findOrder(database: DbOrTx, id: string): Promise<PurchaseOrderRo
 // ---------------------------------------------------------------------------------------------
 // The document for the supplier: PDF and share link
 
-async function documentOf(row: PurchaseOrderRow, withCosts: boolean) {
+/**
+ * The order as the supplier receives it. `database` may be a supplier-portal transaction (RLS
+ * scoped to the order's supplier, D-124).
+ */
+export async function documentOf(row: PurchaseOrderRow, withCosts: boolean, database: DbOrTx = db) {
   const [business, branch, supplier, items] = await Promise.all([
-    findBusiness(db),
-    findBranch(db, row.branchId),
-    findSupplier(db, row.supplierId),
-    ordersRepository.orderItems(db, row.id),
+    findBusiness(database),
+    findBranch(database, row.branchId),
+    findSupplier(database, row.supplierId),
+    ordersRepository.orderItems(database, row.id),
   ]);
   if (!branch || !supplier) throw notFound("Purchase order");
   const [variants, packs] = await Promise.all([
     lineVariants(
-      db,
+      database,
       items.map((item) => item.variantId),
     ),
     ordersRepository.packsById(
-      db,
+      database,
       items.flatMap((item) => (item.packId ? [item.packId] : [])),
     ),
   ]);

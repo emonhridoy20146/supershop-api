@@ -44,6 +44,23 @@ function findStaffAccount(identifier: string) {
   return authRepository.findStaffByUsername(db, identifier.trim().toLowerCase());
 }
 
+/**
+ * AUTH-05: a supplier-portal user by phone or e-mail. The account of a deactivated supplier
+ * cannot sign in (reported as an inactive account).
+ */
+async function findSupplierAccount(identifier: string) {
+  const value = identifier.trim();
+  const phone = normalizeBdPhone(value);
+  const row =
+    phone && isBdMobile(phone)
+      ? await authRepository.findSupplierUser(db, { phone })
+      : value.includes("@")
+        ? await authRepository.findSupplierUser(db, { email: value.toLowerCase() })
+        : undefined;
+  if (!row) return undefined;
+  return row.supplierActive ? row.user : { ...row.user, isActive: false };
+}
+
 export async function buildMe(
   userId: string,
   sessionId: string,
@@ -97,15 +114,23 @@ export interface LoginOutcome {
 }
 
 /**
- * Staff sign-in (AUTH-01, AUTH-09). Every outcome is audited. Failures look the same whether or
+ * Staff (AUTH-01, AUTH-09) and supplier-portal (AUTH-05) sign-in. Every outcome is audited. Failures look the same whether or
  * not the account exists, and take the same time (a dummy hash is verified).
  */
 export async function login(
   context: RequestContext,
-  input: { identifier: string; password: string; client: SessionClient },
+  input: {
+    identifier: string;
+    password: string;
+    client: SessionClient;
+    audience?: "staff" | "supplier" | undefined;
+  },
 ): Promise<LoginOutcome> {
   const now = new Date();
-  const user = await findStaffAccount(input.identifier);
+  const user =
+    input.audience === "supplier"
+      ? await findSupplierAccount(input.identifier)
+      : await findStaffAccount(input.identifier);
 
   if (!user || !user.isActive || !user.passwordHash) {
     await verifyAgainstDummy(input.password);

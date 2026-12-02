@@ -1,6 +1,14 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, otpCodes, roles, userBranches, userRoles, users } from "../../db/schema";
+import {
+  branches,
+  otpCodes,
+  roles,
+  suppliers,
+  userBranches,
+  userRoles,
+  users,
+} from "../../db/schema";
 
 export const LOCKOUT_THRESHOLD = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -18,6 +26,24 @@ export async function findStaffByUsername(database: DbOrTx, username: string) {
     .select()
     .from(users)
     .where(and(eq(users.type, "staff"), eq(users.username, username)));
+  return row;
+}
+
+/** AUTH-05: a supplier-portal user by phone or e-mail; null-ed out when the supplier is inactive. */
+export async function findSupplierUser(
+  database: DbOrTx,
+  by: { phone: string } | { email: string },
+) {
+  const [row] = await database
+    .select({ user: users, supplierActive: suppliers.isActive })
+    .from(users)
+    .innerJoin(suppliers, eq(suppliers.id, users.supplierId))
+    .where(
+      and(
+        eq(users.type, "supplier"),
+        "phone" in by ? eq(users.phone, by.phone) : eq(users.email, by.email),
+      ),
+    );
   return row;
 }
 

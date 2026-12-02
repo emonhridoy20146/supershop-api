@@ -12,6 +12,10 @@ import {
   updateSupplierAccountBodySchema,
   updateSupplierBodySchema,
   variantSuppliersQuerySchema,
+  createSupplierUserBodySchema,
+  resetSupplierUserPasswordBodySchema,
+  supplierUserParamsSchema,
+  updateSupplierUserBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -20,6 +24,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as supplierLedgerService from "./supplier-ledger.service";
 import * as supplierProductsService from "./supplier-products.service";
+import * as supplierUsersService from "./supplier-users.service";
 import * as suppliersService from "./suppliers.service";
 
 /** /api/v1/suppliers — supplier master, payout accounts, product list and ledger (PUR-01, PUR-02). */
@@ -97,6 +102,110 @@ suppliersRouter.post(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await suppliersService.setActive(authedCtx(req), params.id, true, null) });
+  },
+);
+
+// Supplier-portal users (AUTH-05)
+
+const canManagePortal = requirePermission("supplier.portal.manage");
+const supplierIdSchemas = { params: idParamSchema };
+suppliersRouter.get(
+  "/:id/users",
+  requireAuth(),
+  canManagePortal,
+  validate(supplierIdSchemas),
+  async (req, res) => {
+    const { params } = input(req, supplierIdSchemas);
+    res.json({ data: await supplierUsersService.list(params.id) });
+  },
+);
+
+const createUserSchemas = { params: idParamSchema, body: createSupplierUserBodySchema };
+suppliersRouter.post(
+  "/:id/users",
+  requireAuth(),
+  canManagePortal,
+  validate(createUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, createUserSchemas);
+    const { result, created } = await supplierUsersService.create(authedCtx(req), params.id, body);
+    res.status(created ? 201 : 200).json({ data: result });
+  },
+);
+
+const updateUserSchemas = { params: supplierUserParamsSchema, body: updateSupplierUserBodySchema };
+suppliersRouter.patch(
+  "/:id/users/:userId",
+  requireAuth(),
+  canManagePortal,
+  validate(updateUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateUserSchemas);
+    res.json({
+      data: await supplierUsersService.update(authedCtx(req), params.id, params.userId, body),
+    });
+  },
+);
+
+const deactivateUserSchemas = { params: supplierUserParamsSchema, body: reasonBodySchema };
+suppliersRouter.post(
+  "/:id/users/:userId/deactivate",
+  requireAuth(),
+  canManagePortal,
+  validate(deactivateUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, deactivateUserSchemas);
+    res.json({
+      data: await supplierUsersService.setActive(
+        authedCtx(req),
+        params.id,
+        params.userId,
+        false,
+        body.reason,
+      ),
+    });
+  },
+);
+
+const userSchemas = { params: supplierUserParamsSchema };
+suppliersRouter.post(
+  "/:id/users/:userId/activate",
+  requireAuth(),
+  canManagePortal,
+  validate(userSchemas),
+  async (req, res) => {
+    const { params } = input(req, userSchemas);
+    res.json({
+      data: await supplierUsersService.setActive(
+        authedCtx(req),
+        params.id,
+        params.userId,
+        true,
+        null,
+      ),
+    });
+  },
+);
+
+const resetUserSchemas = {
+  params: supplierUserParamsSchema,
+  body: resetSupplierUserPasswordBodySchema,
+};
+suppliersRouter.post(
+  "/:id/users/:userId/reset-password",
+  requireAuth(),
+  canManagePortal,
+  validate(resetUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, resetUserSchemas);
+    res.json({
+      data: await supplierUsersService.resetPassword(
+        authedCtx(req),
+        params.id,
+        params.userId,
+        body.password,
+      ),
+    });
   },
 );
 

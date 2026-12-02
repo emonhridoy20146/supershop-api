@@ -351,6 +351,13 @@
       "when": 1796218688975,
       "tag": "0049_storefront_featured",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796219991846,
+      "tag": "0050_supplier_portal_rls",
+      "breakpoints": true
     }
   ]
 }
