@@ -93,7 +93,12 @@ describe("seedDatabase", () => {
       expect(await permissionsOf(tx, "cashier")).toEqual(
         [...DEFAULT_ROLE_PERMISSIONS.cashier].sort(),
       );
-      expect(await permissionsOf(tx, "supplier")).toEqual(["supplier_portal.access"]);
+      expect([...(await permissionsOf(tx, "supplier"))].sort()).toEqual([
+        "supplier_portal.access",
+        "supplier_portal.asn",
+        "supplier_portal.documents",
+        "supplier_portal.respond",
+      ]);
       const [supplierRole] = await tx.select().from(roles).where(eq(roles.key, "supplier"));
       expect(supplierRole).toMatchObject({ audience: "supplier", isSystem: true, isActive: true });
     }));
