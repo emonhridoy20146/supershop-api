@@ -32,6 +32,7 @@ import {
 } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
+import * as consignment from "../procurement/consignment.repository";
 import type { AuthedContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
@@ -60,6 +61,7 @@ function toListItem(row: SupplierRow, balancePaisa: number | undefined): Supplie
     phone: row.phone,
     paymentTermsDays: row.paymentTermsDays,
     isActive: row.isActive,
+    isConsignment: row.isConsignment,
     ...(balancePaisa !== undefined ? { balancePaisa } : {}),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -114,6 +116,7 @@ function snapshot(row: SupplierRow) {
     paymentTermsDays: row.paymentTermsDays,
     notes: row.notes,
     portalShowStock: row.portalShowStock,
+    isConsignment: row.isConsignment,
     isActive: row.isActive,
   };
 }
@@ -289,6 +292,7 @@ export async function create(
     return { supplier: await get(context, existing.id), created: false };
   }
 
+  assertMayChangeConsignment(context, body.isConsignment ? true : undefined);
   const today = businessDateOf(new Date());
   const openingDate = body.openingBalanceDate ?? today;
   if (openingDate > today) {
@@ -315,6 +319,7 @@ export async function create(
     paymentTermsDays: body.paymentTermsDays,
     notes: body.notes,
     portalShowStock: body.portalShowStock,
+    isConsignment: body.isConsignment,
   };
   try {
     await db.transaction(async (tx) => {
@@ -386,6 +391,13 @@ async function lockSupplier(tx: Tx, id: string): Promise<SupplierRow> {
   return row;
 }
 
+/** SRM-09: only `consignment.manage` marks a supplier as consignment or takes the mark off. */
+function assertMayChangeConsignment(context: AuthedContext, value: boolean | undefined): void {
+  if (value !== undefined && !context.actor.permissions.has("consignment.manage")) {
+    throw forbidden("Changing consignment supply needs consignment.manage");
+  }
+}
+
 /** Edits the master data. The code never changes: documents and the supplier's papers carry it. */
 export async function update(
   context: AuthedContext,
@@ -399,9 +411,21 @@ export async function update(
   ) {
     throw forbidden("Changing what the supplier sees in the portal needs supplier.portal.manage");
   }
+  assertMayChangeConsignment(context, body.isConsignment);
   await db.transaction(async (tx) => {
     const current = await lockSupplier(tx, id);
     assertFresh(current.updatedAt, body.ifUnmodifiedSince, "supplier");
+    // SRM-09: a supplier stays on consignment while its goods are held or sales are unsettled.
+    if (current.isConsignment && body.isConsignment === false) {
+      const open = await consignment.openPosition(tx, id);
+      if (open.onHandMilli > 0 || open.unsettledMovements > 0) {
+        throw ruleError(
+          BUSINESS_RULES.CONSIGNMENT_OPEN,
+          `${current.name} still has consignment goods held or sales not settled`,
+          open,
+        );
+      }
+    }
     const updated = await suppliersRepository.updateSupplier(tx, id, {
       ...changesOf(body),
       updatedAt: new Date(),

@@ -10,9 +10,8 @@ import { buildSupplier, systemRole } from "../../test/builders";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { remindExpiring } from "../procurement/supplier-documents.service";
 import { api, app, scene, type Headers } from "../purchasing/test-support";
+import { supplierUser } from "./test-helpers";
 
-const ORIGIN = { Origin: "http://localhost:3000" };
-const PASSWORD = "Delivery-van-2026!";
 const PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n", "latin1");
 
 beforeAll(async () => {
@@ -23,30 +22,6 @@ beforeEach(() => resetRateLimits());
 const post = (headers: Headers, path: string, body: object = {}) =>
   request(app).post(`/api/v1${path}`).set(headers).send(body);
 const get = (headers: Headers, path: string) => request(app).get(`/api/v1${path}`).set(headers);
-
-async function supplierUser(ownerHeaders: Headers, supplierId: string): Promise<Headers> {
-  const email = `sales-${newId().slice(-8)}@supplier.example`;
-  const created = await post(ownerHeaders, `/suppliers/${supplierId}/users`, {
-    name: "Karim Sales",
-    email,
-  });
-  expect(created.status, JSON.stringify(created.body)).toBe(201);
-  const login = await request(app)
-    .post("/api/v1/auth/login")
-    .send({
-      identifier: email,
-      password: created.body.data.temporaryPassword,
-      audience: "supplier",
-    });
-  const headers = { Cookie: String(login.headers["set-cookie"]).split(";")[0] ?? "", ...ORIGIN };
-  if (login.body.data.user.mustChangePassword) {
-    await post(headers, "/auth/password", {
-      currentPassword: created.body.data.temporaryPassword,
-      newPassword: PASSWORD,
-    });
-  }
-  return headers;
-}
 
 async function world() {
   const base = await scene();

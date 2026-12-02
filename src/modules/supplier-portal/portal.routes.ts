@@ -149,6 +149,22 @@ supplierPortalRouter.post(
   },
 );
 
+const settlementListSchemas = { query: portalDateListQuerySchema };
+supplierPortalRouter.get(
+  "/consignment-settlements",
+  validate(settlementListSchemas),
+  async (req, res) => {
+    const { query } = input(req, settlementListSchemas);
+    const { rows, total } = await collaboration.consignmentSettlements(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+supplierPortalRouter.get("/consignment-settlements/:id", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await collaboration.consignmentSettlement(authedCtx(req), params.id) });
+});
+
 supplierPortalRouter.get("/asns/:id", validate(idSchemas), async (req, res) => {
   const { params } = input(req, idSchemas);
   res.json({ data: await collaboration.asn(authedCtx(req), params.id) });

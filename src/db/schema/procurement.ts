@@ -503,6 +503,7 @@ export const consignmentSettlements = pgTable(
     periodFrom: date({ mode: "string" }).notNull(),
     periodTo: date({ mode: "string" }).notNull(),
     amountPaisa: paisaColumn().notNull(),
+    note: text(),
     journalEntryId: uuid().references(() => journalEntries.id, restrict),
     createdAt: createdAt(),
     createdBy: uuid()
@@ -547,5 +548,27 @@ export const consignmentSettlementItems = pgTable(
       "consignment_settlement_items_ck",
       sql`${t.soldMilli} >= 0 and ${t.costPaisa} >= 0 and ${t.amountPaisa} >= 0`,
     ),
+  ],
+);
+
+/**
+ * SRM-09 (D-137): the stock movements a settlement paid for. A movement is settled at most once,
+ * so movements dated into an already-settled period (late offline sales) go into the next one.
+ * Append-only.
+ */
+export const consignmentSettlementMovements = pgTable(
+  "consignment_settlement_movements",
+  {
+    id: id(),
+    settlementId: uuid()
+      .notNull()
+      .references(() => consignmentSettlements.id, restrict),
+    movementId: uuid().notNull(),
+    movementCreatedAt: timestamptz().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("consignment_settlement_movements_movement_uq").on(t.movementId),
+    index("consignment_settlement_movements_settlement_idx").on(t.settlementId),
   ],
 );

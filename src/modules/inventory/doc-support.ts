@@ -9,6 +9,7 @@ import {
   MILLI,
   type BatchRefDto,
   type LocationRefDto,
+  type StockOwnership,
   type UserRefDto,
 } from "@supershop/shared";
 import { eq, inArray } from "drizzle-orm";
@@ -59,6 +60,10 @@ export interface BatchInfo extends BatchRefDto {
   readonly branchId: string;
   readonly manufactureDate: string | null;
   readonly mrpPaisa: number | null;
+  /** SRM-09 */
+  readonly ownership: StockOwnership;
+  readonly consignmentSupplierId: string | null;
+  readonly costPaisa: number;
 }
 
 export async function batchInfos(
@@ -76,6 +81,9 @@ export async function batchInfos(
       branchId: stockBatches.branchId,
       manufactureDate: stockBatches.manufactureDate,
       mrpPaisa: stockBatches.mrpPaisa,
+      ownership: stockBatches.ownership,
+      consignmentSupplierId: stockBatches.consignmentSupplierId,
+      costPaisa: stockBatches.costPaisa,
     })
     .from(stockBatches)
     .where(inArray(stockBatches.id, wanted));

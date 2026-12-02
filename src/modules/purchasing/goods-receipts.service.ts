@@ -32,7 +32,7 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
-import { goodsReceiptLines } from "../accounting/document-postings";
+import { consignmentReceiptLines, goodsReceiptLines } from "../accounting/document-postings";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as putaway from "../warehouse/putaway.service";
@@ -53,6 +53,7 @@ import {
 import * as ledger from "../inventory/stock-ledger.service";
 import { issueNumber } from "../org/number-series.service";
 import { getSetting } from "../org/settings.service";
+import * as suppliersRepository from "../suppliers/suppliers.repository";
 import * as supplierLedger from "../suppliers/supplier-ledger.service";
 import { recordLastCost } from "../suppliers/supplier-products.service";
 import { findSupplier } from "../suppliers/suppliers.repository";
@@ -456,6 +457,7 @@ async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<Good
       : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    consignment: row.consignment,
     supplierInvoiceDate: row.supplierInvoiceDate,
     mushakNo: row.mushakNo,
     mushakDate: row.mushakDate,
@@ -831,6 +833,9 @@ export async function post(
     const current = await lockVisible(tx, context, id);
     if (current.status === "posted") return current;
     await requireActiveSupplier(tx, current.supplierId);
+    // SRM-09 (D-137): a consignment supplier's goods stay its own until they are used up.
+    const consignment =
+      (await suppliersRepository.findSupplier(tx, current.supplierId))?.isConsignment === true;
     if (current.supplierInvoiceNo !== null) {
       const duplicate = await receiptsRepository.lockPostedInvoice(
         tx,
@@ -876,6 +881,13 @@ export async function post(
     }
     const vat = await vatContextOf(tx, current);
     const totals = billTotals(items, current);
+    if (consignment && (totals.vatPaisa > 0 || (current.mushakVatPaisa ?? 0) > 0)) {
+      throw ruleError(
+        BUSINESS_RULES.CONSIGNMENT_VAT,
+        "Consignment goods are received without VAT; it is billed with the settlement",
+        { vatPaisa: totals.vatPaisa },
+      );
+    }
     const landed = landedCosts(items, current, vat.claimable);
 
     const costs = await ledger.lockVariants(
@@ -913,12 +925,15 @@ export async function post(
         qtyMilli: item.qtyMilli + item.freeQtyMilli,
         valuePaisa: line.netValuePaisa,
         newBatch:
-          variant.trackExpiry || hasBatchData
+          variant.trackExpiry || hasBatchData || consignment
             ? {
                 batchNo: item.batchNo,
                 expiryDate: item.expiryDate,
                 manufactureDate: item.manufactureDate,
                 mrpPaisa: item.mrpPaisa,
+                ...(consignment
+                  ? { ownership: "consignment", consignmentSupplierId: current.supplierId }
+                  : {}),
               }
             : null,
         setLastCost: true,
@@ -969,16 +984,18 @@ export async function post(
     for (const item of items) {
       await recordLastCost(tx, current.supplierId, item.variantId, paisa(item.costPaisa), now);
     }
-    await supplierLedger.post(tx, context, {
-      supplierId: current.supplierId,
-      branchId: current.branchId,
-      businessDate: current.businessDate,
-      type: "purchase",
-      refType: "goods_receipt",
-      refId: id,
-      creditPaisa: totals.totalPaisa,
-      note: current.supplierInvoiceNo ? `Invoice ${current.supplierInvoiceNo}` : null,
-    });
+    if (!consignment) {
+      await supplierLedger.post(tx, context, {
+        supplierId: current.supplierId,
+        branchId: current.branchId,
+        businessDate: current.businessDate,
+        type: "purchase",
+        refType: "goods_receipt",
+        refId: id,
+        creditPaisa: totals.totalPaisa,
+        note: current.supplierInvoiceNo ? `Invoice ${current.supplierInvoiceNo}` : null,
+      });
+    }
     const number = await issueNumber(tx, {
       branchId: current.branchId,
       docType: "goods_receipt",
@@ -991,10 +1008,13 @@ export async function post(
       businessDate: current.businessDate,
       branchId: current.branchId,
       memo: `Goods receipt ${number}`,
-      lines: goodsReceiptLines({ totalPaisa: totals.totalPaisa, stockValuePaisa }),
+      lines: consignment
+        ? consignmentReceiptLines(stockValuePaisa)
+        : goodsReceiptLines({ totalPaisa: totals.totalPaisa, stockValuePaisa }),
     });
     const posted = await receiptsRepository.updateReceipt(tx, id, {
       ...totals,
+      consignment,
       status: "posted",
       number,
       supplierBin: vat.supplierBin,

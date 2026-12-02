@@ -154,6 +154,8 @@ export const goodsReceipts = pgTable(
       .references(() => suppliers.id, restrict),
     purchaseOrderId: uuid().references(() => purchaseOrders.id, restrict),
     number: text().unique("goods_receipts_number_uq"),
+    /** SRM-09 (D-137): goods of a consignment supplier — carried, not owed, until sold. */
+    consignment: boolean().notNull().default(false),
     status: goodsReceiptStatus().notNull().default("draft"),
     supplierInvoiceNo: text(),
     supplierInvoiceDate: date({ mode: "string" }),
@@ -295,6 +297,8 @@ export const purchaseReturns = pgTable(
       .references(() => suppliers.id, restrict),
     goodsReceiptId: uuid().references(() => goodsReceipts.id, restrict),
     number: text().unique("purchase_returns_number_uq"),
+    /** SRM-09 (D-137): consignment goods sent back — nothing is owed back on the ledger. */
+    consignment: boolean().notNull().default(false),
     status: purchaseReturnStatus().notNull().default("draft"),
     reason: purchaseReturnReason().notNull(),
     businessDate: date({ mode: "string" }).notNull(),

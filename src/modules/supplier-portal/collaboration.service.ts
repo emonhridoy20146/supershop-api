@@ -10,6 +10,7 @@ import {
   formatQty,
   milliQty,
   type AsnDto,
+  type ConsignmentSettlementDto,
   type SupplierDocumentDto,
   type SupplierDocumentState,
   type createAsnBodySchema,
@@ -28,6 +29,8 @@ import { notify } from "../notifications/notify";
 import { issueNumber } from "../org/number-series.service";
 import { asnDtos } from "../procurement/asns.service";
 import * as collaboration from "../procurement/collaboration.repository";
+import * as consignmentRepository from "../procurement/consignment.repository";
+import { settlementDtos } from "../procurement/consignment.service";
 import * as documents from "../procurement/supplier-documents.service";
 import * as ordersRepository from "../purchasing/purchase-orders.repository";
 import { asSupplier } from "./scope";
@@ -326,4 +329,36 @@ export async function documentContent(context: AuthedContext, id: string) {
   const row = await asSupplier(supplierId, (tx) => collaboration.findDocument(tx, id));
   if (!row) throw notFound("Document");
   return readAttached(row.fileId, { type: documents.OWNER_TYPE, id: row.id });
+}
+
+/** SRM-09: the supplier's consignment settlements (read under RLS). */
+export async function consignmentSettlements(
+  context: AuthedContext,
+  query: { page: number; pageSize: number; from?: string | undefined; to?: string | undefined },
+): Promise<{ rows: ConsignmentSettlementDto[]; total: number }> {
+  const supplierId = await supplierIdOf(context);
+  const result = await asSupplier(supplierId, (tx) =>
+    consignmentRepository.listSettlements(
+      tx,
+      { scope: "all", supplierId, from: query.from, to: query.to },
+      {
+        page: query.page,
+        pageSize: query.pageSize,
+        sort: { field: "periodTo", direction: "desc" },
+      },
+    ),
+  );
+  return { rows: await settlementDtos(db, result.rows), total: result.total };
+}
+
+export async function consignmentSettlement(
+  context: AuthedContext,
+  id: string,
+): Promise<ConsignmentSettlementDto> {
+  const supplierId = await supplierIdOf(context);
+  const row = await asSupplier(supplierId, (tx) => consignmentRepository.findSettlement(tx, id));
+  if (!row) throw notFound("Consignment settlement");
+  const [dto] = await settlementDtos(db, [row]);
+  if (!dto) throw notFound("Consignment settlement");
+  return dto;
 }

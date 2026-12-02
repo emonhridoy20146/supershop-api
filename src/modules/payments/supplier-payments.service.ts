@@ -142,6 +142,14 @@ async function checkAllocations(
         goodsReceiptId: allocation.goodsReceiptId,
       });
     }
+    // SRM-09: a consignment receipt owes nothing; its sales are billed by settlement.
+    if (bill.consignment) {
+      throw ruleError(
+        BUSINESS_RULES.ALLOCATION_INVALID,
+        `Receipt ${bill.number ?? ""} is consignment stock, not a bill`,
+        { goodsReceiptId: bill.id },
+      );
+    }
     if (bill.supplierId !== payment.supplierId || bill.branchId !== payment.branchId) {
       throw ruleError(
         BUSINESS_RULES.ALLOCATION_INVALID,

@@ -566,6 +566,9 @@ export async function receiveIn(
               expiryDate: senderBatch.expiryDate,
               manufactureDate: senderBatch.manufactureDate,
               mrpPaisa: senderBatch.mrpPaisa,
+              // SRM-09: a consignment supplier's goods stay its own at the receiving branch.
+              ownership: senderBatch.ownership,
+              consignmentSupplierId: senderBatch.consignmentSupplierId,
             }
           : null,
         ref: { refType: REF_TYPE, refId: id, businessDate, note: body.note },

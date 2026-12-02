@@ -137,6 +137,35 @@ export function goodsReceiptLines(receipt: {
 }
 
 /**
+ * SRM-09 (D-137): consignment goods come into inventory against what is owed for them once
+ * used up or sent back; nothing is owed on the supplier ledger yet.
+ */
+export function consignmentReceiptLines(stockValuePaisa: number): PostingLine[] {
+  return [
+    { account: "inventory", debitPaisa: stockValuePaisa },
+    { account: "consignment_payable", creditPaisa: stockValuePaisa },
+  ];
+}
+
+/**
+ * SRM-09: unsold consignment goods sent back. 2150 is cleared at the batches' costs; inventory
+ * gives up what it carried them at; the difference is a cost variance in COGS.
+ */
+export function consignmentReturnLines(ret: {
+  readonly batchValuePaisa: number;
+  readonly stockValuePaisa: number;
+}): PostingLine[] {
+  const variance = subtractPaisa(paisa(ret.batchValuePaisa), paisa(ret.stockValuePaisa));
+  return [
+    { account: "consignment_payable", debitPaisa: ret.batchValuePaisa },
+    { account: "inventory", creditPaisa: ret.stockValuePaisa },
+    variance >= 0
+      ? { account: "cogs", creditPaisa: variance, memo: "Consignment cost variance" }
+      : { account: "cogs", debitPaisa: -variance, memo: "Consignment cost variance" },
+  ];
+}
+
+/**
  * A purchase return: the supplier owes back the bill price; the goods leave inventory at the cost
  * they were carried at; the difference is a purchase price variance in COGS (D-098).
  */

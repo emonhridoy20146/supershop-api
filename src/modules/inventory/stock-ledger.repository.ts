@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   bundleComponents,
@@ -122,7 +122,12 @@ export async function levelQty(
 }
 
 /** Levels of a SKU in one location that hold stock, with their batch (if any). */
-export function positiveLevels(tx: Tx, variantId: string, locationId: string) {
+export function positiveLevels(
+  tx: Tx,
+  variantId: string,
+  locationId: string,
+  ownStockOnly = false,
+) {
   return tx
     .select({
       batchId: stockLevels.batchId,
@@ -137,6 +142,10 @@ export function positiveLevels(tx: Tx, variantId: string, locationId: string) {
         eq(stockLevels.variantId, variantId),
         eq(stockLevels.locationId, locationId),
         gt(stockLevels.qtyMilli, 0),
+        // SRM-09: documents about the shop's own goods never take a consignment supplier's.
+        ownStockOnly
+          ? or(isNull(stockLevels.batchId), eq(stockBatches.ownership, "own"))
+          : undefined,
       ),
     );
 }

@@ -10,6 +10,9 @@
  */
 import {
   addPaisa,
+  BUSINESS_RULES,
+  lineAmount,
+  milliQty,
   CONFLICT_REASONS,
   paisa,
   type Paisa,
@@ -20,10 +23,12 @@ import {
   returnedLineVat,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import { conflictError, notFound } from "../../lib/errors";
+import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
-import { purchaseReturnLines } from "../accounting/document-postings";
+import { consignmentReturnLines, purchaseReturnLines } from "../accounting/document-postings";
+import { batchInfos } from "../inventory/doc-support";
+import * as suppliersRepository from "../suppliers/suppliers.repository";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { findLocation } from "../inventory/locations.repository";
@@ -92,6 +97,7 @@ async function toDto(context: AuthedContext, row: PurchaseReturnRow): Promise<Pu
     id: row.id,
     number: row.number,
     status: row.status,
+    consignment: row.consignment,
     branch,
     supplier: requireRef(suppliers, row.supplierId, "Supplier"),
     goodsReceipt: receipt,
@@ -470,6 +476,29 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
     const current = await lockVisible(tx, context, id);
     if (current.status === "posted") return current;
     const items = (await returnsRepository.returnItems(tx, id)).map(({ item }) => item);
+    // SRM-09 (D-137): a consignment supplier gets back its own batches; an own supplier never
+    // gets a consignment supplier's goods.
+    const consignment =
+      (await suppliersRepository.findSupplier(tx, current.supplierId))?.isConsignment === true;
+    const batches = await batchInfos(
+      tx,
+      items.map((item) => item.batchId),
+    );
+    for (const item of items) {
+      const batch = item.batchId ? batches.get(item.batchId) : undefined;
+      const fits = consignment
+        ? batch?.ownership === "consignment" && batch.consignmentSupplierId === current.supplierId
+        : batch === undefined || batch.ownership === "own";
+      if (!fits) {
+        throw ruleError(
+          BUSINESS_RULES.CONSIGNMENT_BATCH,
+          consignment
+            ? `Line ${item.lineNo}: choose a batch of this supplier's consignment goods`
+            : `Line ${item.lineNo}: this batch is a consignment supplier's goods`,
+          { line: item.lineNo, batchId: item.batchId },
+        );
+      }
+    }
     await goodsReceipts.applyReturn(
       tx,
       current,
@@ -493,6 +522,7 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
     );
     const ref = { refType: "purchase_return", refId: id, businessDate: current.businessDate };
     let stockValuePaisa = paisa(0);
+    let batchValuePaisa = paisa(0);
     // VAT-05: each line's share of its receipt line's VAT; input VAT goes back only when the
     // receipt's VAT was claimed.
     const receiptLines = await returnsRepository.receiptLineVat(
@@ -521,21 +551,37 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
         qtyMilli: item.qtyMilli,
         batchId: item.batchId,
         allowExpired: true,
+        ownStockOnly: !consignment,
         ref,
       });
       await returnsRepository.setItemStockCost(tx, item.id, issued.unitCostPaisa, lineVat);
       stockValuePaisa = addPaisa(stockValuePaisa, paisa(issued.valuePaisa));
+      const batch = item.batchId ? batches.get(item.batchId) : undefined;
+      if (consignment && batch) {
+        batchValuePaisa = addPaisa(
+          batchValuePaisa,
+          lineAmount(paisa(batch.costPaisa), milliQty(item.qtyMilli)),
+        );
+      }
     }
     const totalPaisa = sumPaisa(items.map((item) => item.lineTotalPaisa));
-    await supplierLedger.post(tx, context, {
-      supplierId: current.supplierId,
-      branchId: current.branchId,
-      businessDate: current.businessDate,
-      type: "return",
-      refType: "purchase_return",
-      refId: id,
-      debitPaisa: totalPaisa,
-    });
+    if (consignment && vatPaisa > 0) {
+      throw ruleError(BUSINESS_RULES.CONSIGNMENT_VAT, "Consignment goods go back without VAT", {
+        vatPaisa,
+      });
+    }
+    // Consignment goods were never owed on the ledger, so sending them back owes nothing back.
+    if (!consignment) {
+      await supplierLedger.post(tx, context, {
+        supplierId: current.supplierId,
+        branchId: current.branchId,
+        businessDate: current.businessDate,
+        type: "return",
+        refType: "purchase_return",
+        refId: id,
+        debitPaisa: totalPaisa,
+      });
+    }
     const now = new Date();
     const number = await issueNumber(tx, {
       branchId: current.branchId,
@@ -549,14 +595,17 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
       businessDate: current.businessDate,
       branchId: current.branchId,
       memo: `Purchase return ${number}`,
-      lines: purchaseReturnLines({
-        totalPaisa,
-        stockValuePaisa,
-        inputVatPaisa: claimable ? vatPaisa : 0,
-      }),
+      lines: consignment
+        ? consignmentReturnLines({ batchValuePaisa, stockValuePaisa })
+        : purchaseReturnLines({
+            totalPaisa,
+            stockValuePaisa,
+            inputVatPaisa: claimable ? vatPaisa : 0,
+          }),
     });
     const posted = await returnsRepository.updateReturn(tx, id, {
       status: "posted",
+      consignment,
       number,
       totalPaisa,
       vatPaisa,

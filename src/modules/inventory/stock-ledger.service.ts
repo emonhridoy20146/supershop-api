@@ -18,6 +18,7 @@ import {
   unitCostOf,
   weightedAverageCost,
   type StockMovementType,
+  type StockOwnership,
 } from "@supershop/shared";
 import type { Tx } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
@@ -52,6 +53,9 @@ export interface NewBatchInput {
   readonly expiryDate: string | null;
   readonly manufactureDate: string | null;
   readonly mrpPaisa: number | null;
+  /** SRM-09: a consignment supplier's goods (default: the shop's own). */
+  readonly ownership?: StockOwnership;
+  readonly consignmentSupplierId?: string | null;
 }
 
 export interface ReceiveInput {
@@ -95,6 +99,8 @@ export interface IssueInput {
   readonly allowNegative?: boolean;
   /** Returns to the supplier, destruction and expiry write-offs may take expired batches. */
   readonly allowExpired?: boolean;
+  /** SRM-09: first-expiry-first-out over the shop's own stock only (returns to own suppliers). */
+  readonly ownStockOnly?: boolean;
   readonly ref: MovementRef;
 }
 
@@ -371,6 +377,7 @@ async function planIssue(
     batchId?: string | null | undefined;
     allowNegative: boolean;
     allowExpired: boolean;
+    ownStockOnly?: boolean | undefined;
     today: string;
     sku: string;
   },
@@ -402,7 +409,12 @@ async function planIssue(
     return [{ batchId: batch.id, qtyMilli: input.qtyMilli }];
   }
 
-  const levels = await ledgerRepository.positiveLevels(tx, input.variantId, input.locationId);
+  const levels = await ledgerRepository.positiveLevels(
+    tx,
+    input.variantId,
+    input.locationId,
+    input.ownStockOnly === true,
+  );
   const { allocations, shortMilli } = allocateFefo(
     levels.map((level) => ({
       batchId: level.batchId ?? NO_BATCH,
@@ -473,6 +485,7 @@ export async function issue(
     batchId: input.batchId,
     allowNegative: input.allowNegative === true,
     allowExpired: input.allowExpired === true,
+    ownStockOnly: input.ownStockOnly,
     today: input.ref.businessDate,
     sku: variant.sku,
   });

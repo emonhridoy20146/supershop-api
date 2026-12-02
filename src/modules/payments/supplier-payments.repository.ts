@@ -194,6 +194,7 @@ export async function openBills(
   const dueDate = sql<string>`(${goodsReceipts.businessDate} + ${suppliers.paymentTermsDays})::text`;
   const where: SQL | undefined = and(
     eq(goodsReceipts.status, "posted"),
+    eq(goodsReceipts.consignment, false),
     filters.supplierId ? eq(goodsReceipts.supplierId, filters.supplierId) : undefined,
     filters.branchIds === "all"
       ? undefined
