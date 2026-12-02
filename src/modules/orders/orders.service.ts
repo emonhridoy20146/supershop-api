@@ -138,7 +138,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     paymentMethod: order.paymentMethod,
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
-    deliveryVatPaisa: await deliveryVatOf(order),
+    ...(await deliveryVatOf(order)),
     etaAt: order.etaAt?.toISOString() ?? null,
     delayNotifiedAt: order.delayNotifiedAt?.toISOString() ?? null,
     handoverBy: order.handoverBy?.toISOString() ?? null,

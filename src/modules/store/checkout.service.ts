@@ -14,7 +14,6 @@ import {
   type DeliverySpeed,
   addBusinessDays,
   addPaisa,
-  businessDateEnd,
   BUSINESS_RULES,
   businessDateOf,
   CONFLICT_REASONS,
@@ -290,7 +289,8 @@ export async function evaluate(
       }
     } else if (speed === "next_day") {
       if (!zone.nextDay) add("speed_unavailable", "Next-day delivery is not offered in this area");
-      else etaAt = businessDateEnd(addBusinessDays(businessDateOf(now), 1));
+      // Tomorrow, by the evening (21:00 Asia/Dhaka).
+      else etaAt = slotStart(addBusinessDays(businessDateOf(now), 1), "21:00");
     } else if (slot) {
       etaAt = slotStart(slot.date, slot.endTime);
     }
@@ -406,6 +406,9 @@ export async function evaluate(
           .filter((charge) => charge.type === "delivery")
           .map((charge) => paisa(charge.vatPaisa)),
       ),
+      deliveryVatRateBp:
+        priced.charges.find((charge) => charge.type === "delivery" && charge.vatPaisa > 0)
+          ?.vatRateBp ?? 0,
       problems,
       canPlace: problems.length === 0,
     },
@@ -425,7 +428,7 @@ function orderDto(
   branch: { id: string; code: string; name: string },
   names: Map<string, string>,
   slot: { startTime: string; endTime: string } | null,
-  deliveryVatPaisa: number,
+  deliveryVat: { deliveryVatRateBp: number; deliveryVatPaisa: number },
 ): StoreOrderDto {
   const { order, items } = found;
   return {
@@ -449,7 +452,7 @@ function orderDto(
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
     etaAt: order.etaAt?.toISOString() ?? null,
-    deliveryVatPaisa,
+    ...deliveryVat,
     subtotalPaisa: order.subtotalPaisa,
     discountPaisa: order.discountPaisa,
     deliveryFeePaisa: order.deliveryFeePaisa,

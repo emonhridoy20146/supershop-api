@@ -437,15 +437,22 @@ export async function product(branchId: string, slug: string): Promise<StoreProd
 export async function deliveryVatOf(
   order: { deliveryFeePaisa: number; saleId: string | null },
   database: DbOrTx = db,
-): Promise<number> {
-  if (order.deliveryFeePaisa <= 0) return 0;
+): Promise<{ deliveryVatRateBp: number; deliveryVatPaisa: number }> {
+  if (order.deliveryFeePaisa <= 0) return { deliveryVatRateBp: 0, deliveryVatPaisa: 0 };
   if (order.saleId) {
-    const charges = await database.execute<{ vat: string }>(sql`
-      select coalesce(sum(vat_paisa), 0)::text as vat from sale_charges
-      where sale_id = ${order.saleId} and type = 'delivery'`);
-    return Number(charges.rows[0]?.vat ?? 0);
+    const charges = await database.execute<{ rate: number | null; vat: string }>(sql`
+      select max(vat_rate_bp)::int as rate, coalesce(sum(vat_paisa), 0)::text as vat
+      from sale_charges where sale_id = ${order.saleId} and type = 'delivery'`);
+    const row = charges.rows[0];
+    const vat = Number(row?.vat ?? 0);
+    return { deliveryVatRateBp: vat > 0 ? (row?.rate ?? 0) : 0, deliveryVatPaisa: vat };
   }
   const shop = await findBusiness(database);
-  if (!shop?.vatRegistered) return 0;
-  return Number(vatFromInclusive(paisa(order.deliveryFeePaisa), shop.defaultVatRateBp));
+  if (!shop?.vatRegistered) return { deliveryVatRateBp: 0, deliveryVatPaisa: 0 };
+  return {
+    deliveryVatRateBp: shop.defaultVatRateBp,
+    deliveryVatPaisa: Number(
+      vatFromInclusive(paisa(order.deliveryFeePaisa), shop.defaultVatRateBp),
+    ),
+  };
 }
