@@ -11,6 +11,7 @@ import { systemContext } from "../lib/request-context";
 import { sendOwnerDailySummary } from "../modules/sms/sms.service";
 import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
+import { sendActivitySms, sendMonthlyStatements } from "../modules/credit/credit-notify.service";
 import { expireAllDue } from "../modules/customers/points.service";
 import { generateDue } from "../modules/expenses/expenses.service";
 import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
@@ -117,6 +118,24 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "5 * * * *",
     retryLimit: 3,
     run: async () => ({ changed: await refreshAllOverdue(), ...(await applyAutoHolds()) }),
+  },
+  {
+    name: "credit-activity-sms",
+    label: "Credit sale and payment SMS",
+    description:
+      "Tells credit customers the amount and their new balance after each credit sale and payment (CRD-16).",
+    schedule: "* * * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await sendActivitySms()) }),
+  },
+  {
+    name: "credit-monthly-statements",
+    label: "Monthly credit statements",
+    description:
+      "On the 1st, sends each credit customer last month's figures and a link to the full statement (CRD-17).",
+    schedule: "30 9 1 * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await sendMonthlyStatements()) }),
   },
   {
     name: "points-expiry",

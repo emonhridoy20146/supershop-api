@@ -16,7 +16,9 @@ import {
 } from "../../db/schema";
 import { AppError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
-import { buildBranch, buildTerminal } from "../../test/builders";
+import { buildBranch, buildTerminal, uniquePhone } from "../../test/builders";
+import { devOutbox } from "../sms/provider";
+import { previousMonth, sendActivitySms, sendMonthlyStatements } from "./credit-notify.service";
 import { actor } from "../inventory/doc-test-helpers";
 import * as ledgerService from "./credit-ledger.service";
 
@@ -622,5 +624,110 @@ describe("account types, scope and held bills (CRD-13, CRD-14, CRD-15)", () => {
       .from(creditAccounts)
       .where(eq(creditAccounts.customerId, world.customerId));
     expect(row?.allowedChannels).toEqual(["pos", "online"]);
+  });
+});
+
+describe("credit SMS and monthly statements (CRD-16, CRD-17)", () => {
+  const messagesTo = (phone: string) => devOutbox().filter((sent) => sent.to === phone);
+
+  it("tells the customer every credit sale and payment once, with the new balance", async () => {
+    const world = await scene();
+    const phone = uniquePhone();
+    await db.update(customers).set({ phone }).where(eq(customers.id, world.customerId));
+    await openAccount(world, 1_000_000);
+    await creditSale(world, 12_000);
+    await sendActivitySms();
+    const sale = messagesTo(phone);
+    expect(sale).toHaveLength(1);
+    expect(sale[0]?.template).toBe("credit_sale");
+    expect(sale[0]?.text).toContain("Tk 120.00");
+    expect(sale[0]?.text).toContain("Balance now Tk 120.00");
+    // A second run (or a second worker) sends nothing again.
+    await sendActivitySms();
+    expect(messagesTo(phone)).toHaveLength(1);
+
+    const shift = await request(app)
+      .post("/api/v1/shifts")
+      .set(world.cashier.headers)
+      .send({ id: newId(), terminalId: world.terminal.id, openingFloatPaisa: 0 });
+    expect(shift.status).toBe(201);
+    const paid = await request(app)
+      .post("/api/v1/customer-payments")
+      .set(world.cashier.headers)
+      .send({ id: newId(), customerId: world.customerId, method: "cash", amountPaisa: 5_000 });
+    expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+    await sendActivitySms();
+    const all = messagesTo(phone);
+    expect(all).toHaveLength(2);
+    expect(all[1]?.template).toBe("credit_payment");
+    expect(all[1]?.text).toContain(paid.body.data.number as string);
+    expect(all[1]?.text).toContain("Balance now Tk 70.00");
+
+    // Switched off: nothing is sent.
+    await request(app)
+      .put("/api/v1/settings/credit.activitySms")
+      .set(world.owner.headers)
+      .send({ value: false })
+      .expect(200);
+    try {
+      await creditSale(world, 1_000);
+      expect(await sendActivitySms()).toEqual({ sent: 0, failed: 0, skipped: 0 });
+      expect(messagesTo(phone)).toHaveLength(2);
+    } finally {
+      await request(app)
+        .put("/api/v1/settings/credit.activitySms")
+        .set(world.owner.headers)
+        .send({ value: true })
+        .expect(200);
+    }
+  });
+
+  it("sends last month's figures with a link that opens the statement, once", async () => {
+    const world = await scene();
+    const phone = uniquePhone();
+    await db.update(customers).set({ phone }).where(eq(customers.id, world.customerId));
+    await openAccount(world, 1_000_000);
+    await creditSale(world, 30_000);
+    // Run "on the 1st of next month": this month is the statement month.
+    const thisMonth = today().slice(0, 7);
+    const [year, month] = thisMonth.split("-").map(Number) as [number, number];
+    const firstOfNext =
+      month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
+    expect(previousMonth(firstOfNext).label).toBe(thisMonth);
+
+    const first = await sendMonthlyStatements(firstOfNext);
+    expect(first.month).toBe(thisMonth);
+    const sent = messagesTo(phone).filter((message) => message.template === "credit_statement");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("purchases Tk 300.00");
+    expect(sent[0]?.text).toContain("balance Tk 300.00");
+    const token = sent[0]?.text.match(/\/st\/([A-Za-z0-9_-]{43})/)?.[1];
+    expect(token).toBeDefined();
+
+    const opened = await request(app).get(`/api/v1/public/statements/${token}`);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(opened.body.data).toMatchObject({
+      customer: { id: world.customerId },
+      from: `${thisMonth}-01`,
+      debitsPaisa: 30_000,
+      closingBalancePaisa: 30_000,
+    });
+    // Staff names stay inside the shop.
+    expect(
+      opened.body.data.entries.every((entry: { createdBy: unknown }) => entry.createdBy === null),
+    ).toBe(true);
+    const pdf = await request(app).get(`/api/v1/public/statements/${token}/pdf`);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers["content-type"]).toBe("application/pdf");
+    expect((await request(app).get(`/api/v1/public/statements/${"x".repeat(43)}`)).status).toBe(
+      404,
+    );
+    expect((await request(app).get("/api/v1/public/statements/short")).status).toBe(404);
+
+    // A second run sends nothing more to this customer.
+    await sendMonthlyStatements(firstOfNext);
+    expect(
+      messagesTo(phone).filter((message) => message.template === "credit_statement"),
+    ).toHaveLength(1);
   });
 });

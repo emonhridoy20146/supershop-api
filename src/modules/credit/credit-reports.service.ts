@@ -163,8 +163,9 @@ export async function overdue(
 /** The statement shows every entry of the period up to this many. */
 const STATEMENT_MAX_ENTRIES = 2000;
 
+/** `context` null: the system (the monthly statement job, a statement link). */
 export async function statement(
-  context: AuthedContext,
+  context: AuthedContext | null,
   customerId: string,
   query: { from?: string | undefined; to?: string | undefined },
 ): Promise<CustomerStatementDto> {

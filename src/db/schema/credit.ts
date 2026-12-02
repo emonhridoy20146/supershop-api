@@ -296,3 +296,28 @@ export const creditProvisions = pgTable(
     ),
   ],
 );
+
+/**
+ * CRD-17 (D-125): the link in a monthly statement SMS that opens the statement without signing
+ * in. Only the SHA-256 of the token is stored; a link lapses at `expires_at` or is revoked.
+ * One link per customer and month.
+ */
+export const statementLinks = pgTable(
+  "statement_links",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    periodFrom: date({ mode: "string" }).notNull(),
+    periodTo: date({ mode: "string" }).notNull(),
+    tokenHash: text().notNull().unique("statement_links_token_hash_uq"),
+    expiresAt: timestamptz().notNull(),
+    revokedAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("statement_links_period_uq").on(t.customerId, t.periodFrom, t.periodTo),
+    check("statement_links_period_ck", sql`${t.periodTo} >= ${t.periodFrom}`),
+  ],
+);

@@ -355,7 +355,7 @@ export async function limitHistory(
 // Ledger (CRD-05) and open items
 
 export async function ledger(
-  _context: AuthedContext,
+  _context: AuthedContext | null,
   customerId: string,
   query: {
     readonly from?: string | undefined;

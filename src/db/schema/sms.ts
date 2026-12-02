@@ -1,6 +1,15 @@
 import { SMS_PURPOSES, SMS_STATUSES, SMS_TEMPLATE_KEYS } from "@supershop/shared";
 import { sql } from "drizzle-orm";
-import { check, index, integer, pgEnum, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { branches } from "./org";
 import { users } from "./users";
@@ -57,5 +66,9 @@ export const smsMessages = pgTable(
     index("sms_messages_branch_id_idx").on(t.branchId),
     check("sms_messages_cost_ck", sql`${t.costPaisa} >= 0 and ${t.segments} > 0`),
     check("sms_messages_related_ck", sql`(${t.relatedType} is null) = (${t.relatedId} is null)`),
+    // CRD-16/17 (D-125): one message per ledger entry or statement, whatever the retries.
+    uniqueIndex("sms_messages_credit_once_uq")
+      .on(t.template, t.relatedType, t.relatedId)
+      .where(sql`${t.template}::text in ('credit_sale', 'credit_payment', 'credit_statement')`),
   ],
 );
