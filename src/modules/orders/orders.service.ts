@@ -18,6 +18,7 @@ import {
   formatBdAddress,
   type StoreAddress,
   type CodHeldDto,
+  type CodDepositReportDto,
   type OrderRiderDto,
   addPaisa,
   BUSINESS_RULES,
@@ -39,7 +40,7 @@ import {
   type SmsTemplateKey,
   type SortSpec,
 } from "@supershop/shared";
-import { db, type Tx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
@@ -700,6 +701,19 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
         "Assign the order to someone who delivers first",
       );
     }
+    // ONL-32: a rider carries at most the branch's cash limit.
+    const limit = await getSetting("online.riderCashLimitPaisa", current.branchId, tx);
+    if (limit > 0) {
+      const inHand = await riderCashInHand(tx, current.assignedTo);
+      const after = addPaisa(paisa(inHand), paisa(await codDue(tx, current)));
+      if (after > limit) {
+        throw ruleError(
+          BUSINESS_RULES.RIDER_CASH_LIMIT,
+          `The rider would carry ${smsMoney(after)}, over the limit of ${smsMoney(limit)}. Hand in the cash first.`,
+          { inHandPaisa: inHand, afterPaisa: after, limitPaisa: limit },
+        );
+      }
+    }
     await moved(tx, context, current, "out_for_delivery", {}, null, "order.dispatched");
     return { order: current, rider: await authRepository.findUser(tx, current.assignedTo) };
   });
@@ -1019,17 +1033,26 @@ export async function codHeld(
   }));
 }
 
-/** ONL-08: the rider's cash goes into the cashier's open shift; "to collect" is cleared. */
+/**
+ * ONL-08 / ONL-32: one rider's cash goes into the cashier's open shift and "to collect" is
+ * cleared. The cashier counts what is handed over: the drawer takes what was counted, and a
+ * difference is the rider's variance (short → shrinkage, over → other income, as at shift close),
+ * kept in `cod_deposits` for the variance report.
+ */
 export async function settleCod(
   context: AuthedContext,
-  body: { id: string; orderIds: readonly string[] },
+  body: { id: string; orderIds: readonly string[]; countedPaisa?: number | undefined },
 ): Promise<CodSettlementDto> {
   return db.transaction(async (tx) => {
     const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
     const settled: { id: string; number: string; codCollectedPaisa: number }[] = [];
+    /** Handed in by this call (orders already in this shift are listed, not counted again). */
+    const fresh: { codCollectedPaisa: number }[] = [];
+    const riders = new Set<string | null>();
     for (const orderId of body.orderIds) {
       const order = await ordersRepository.lockOrder(tx, orderId);
       if (!order || !isBranchVisible(context, order.branchId)) throw notFound("Order");
+      riders.add(order.assignedTo);
       if (order.codSettledShiftId) {
         if (order.codSettledShiftId === shift.id) {
           settled.push({
@@ -1071,32 +1094,81 @@ export async function settleCod(
         number: order.number,
         codCollectedPaisa: order.codCollectedPaisa ?? 0,
       });
+      fresh.push({ codCollectedPaisa: order.codCollectedPaisa ?? 0 });
     }
-    const fresh = settled.filter((row) => row.codCollectedPaisa > 0);
-    const total = addPaisa(...fresh.map((row) => paisa(row.codCollectedPaisa)));
-    if (!(await ordersRepository.settlementRecorded(tx, body.id)) && total > 0) {
-      await recordCash(tx, {
-        shift,
-        type: "cod",
-        amountPaisa: total,
-        refType: "cod_settlement",
-        refId: body.id,
-        createdBy: context.actor.id,
-      });
+    if (riders.size > 1) {
+      throw ruleError(BUSINESS_RULES.COD_RIDERS_MIXED, "Hand in one rider's cash at a time");
+    }
+    const riderId = [...riders][0] ?? null;
+    const recorded = await ordersRepository.findDeposit(tx, body.id);
+    if (recorded) {
+      return {
+        id: body.id,
+        shiftId: recorded.shiftId,
+        orders: settled,
+        totalPaisa: recorded.expectedPaisa,
+        countedPaisa: recorded.countedPaisa,
+        variancePaisa: recorded.variancePaisa,
+        rider: await riderRef(tx, recorded.riderId),
+      };
+    }
+    const expected = addPaisa(...fresh.map((row) => paisa(row.codCollectedPaisa)));
+    const counted = paisa(body.countedPaisa ?? expected);
+    const variance = subtractPaisa(counted, expected);
+    if (expected > 0) {
+      if (counted > 0) {
+        await recordCash(tx, {
+          shift,
+          type: "cod",
+          amountPaisa: counted,
+          refType: "cod_settlement",
+          refId: body.id,
+          createdBy: context.actor.id,
+        });
+      }
+      const businessDate = businessDateOf(new Date());
       await posting.post(tx, context, {
         sourceType: "cod_settlement",
         sourceId: body.id,
-        businessDate: businessDateOf(new Date()),
+        businessDate,
         branchId: shift.branchId,
         memo: `Cash on delivery handed in: ${settled.map((row) => row.number).join(", ")}`.slice(
           0,
           500,
         ),
         lines: [
-          { account: "cash_tills", debitPaisa: total },
-          { account: "cod_receivable", creditPaisa: total },
+          ...(counted > 0 ? [{ account: "cash_tills" as const, debitPaisa: counted }] : []),
+          { account: "cod_receivable", creditPaisa: expected },
+          ...(variance > 0
+            ? [{ account: "other_income" as const, creditPaisa: variance }]
+            : variance < 0
+              ? [{ account: "shrinkage" as const, debitPaisa: -variance }]
+              : []),
         ],
       });
+      await ordersRepository.insertDeposit(tx, {
+        id: body.id,
+        branchId: shift.branchId,
+        shiftId: shift.id,
+        riderId,
+        businessDate,
+        orderCount: fresh.length,
+        expectedPaisa: expected,
+        countedPaisa: counted,
+        variancePaisa: variance,
+        createdBy: context.actor.id,
+      });
+      if (variance !== 0) {
+        await notify(tx, {
+          audience: { roleKey: "manager" },
+          branchId: shift.branchId,
+          type: "order.cod_variance",
+          title: `Cash on delivery ${variance < 0 ? "short" : "over"} by ${smsMoney(Math.abs(variance))}`,
+          link: "/orders/cod-deposits",
+          data: { depositId: body.id, riderId, variancePaisa: variance },
+          key: `order.cod_variance:${body.id}`,
+        });
+      }
       await audit.record(tx, context, {
         action: "order.cod_settled",
         entityType: "order",
@@ -1105,13 +1177,99 @@ export async function settleCod(
         after: {
           settlementId: body.id,
           shiftId: shift.id,
-          totalPaisa: total,
+          riderId,
+          totalPaisa: expected,
+          countedPaisa: counted,
+          variancePaisa: variance,
           orders: settled.map((row) => row.number),
         },
       });
     }
-    return { id: body.id, shiftId: shift.id, orders: settled, totalPaisa: total };
+    return {
+      id: body.id,
+      shiftId: shift.id,
+      orders: settled,
+      totalPaisa: expected,
+      countedPaisa: counted,
+      variancePaisa: variance,
+      rider: await riderRef(tx, riderId),
+    };
   });
+}
+
+async function riderRef(database: DbOrTx, riderId: string | null) {
+  if (!riderId) return null;
+  const user = await authRepository.findUser(database, riderId);
+  return user ? { id: user.id, name: user.name } : null;
+}
+
+/** ONL-32: the deposits of a period with each rider's totals (variance report). */
+export async function codDeposits(
+  context: AuthedContext,
+  query: {
+    branchId?: string | undefined;
+    riderId?: string | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+    withVariance?: boolean | undefined;
+    page: number;
+    pageSize: number;
+  },
+): Promise<{ report: CodDepositReportDto; total: number }> {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const scope = context.actor.branchIds;
+  const filters = {
+    branchIds: query.branchId ? [query.branchId] : scope === "all" ? ("all" as const) : [...scope],
+    riderId: query.riderId,
+    from: query.from,
+    to: query.to,
+    withVariance: query.withVariance,
+  };
+  const [{ rows, total }, totals] = await Promise.all([
+    ordersRepository.listDeposits(db, filters, {
+      limit: query.pageSize,
+      offset: (query.page - 1) * query.pageSize,
+    }),
+    ordersRepository.depositTotals(db, filters),
+  ]);
+  return {
+    report: {
+      deposits: rows.map((row) => ({
+        id: row.id,
+        branch: { id: row.branch_id, code: row.branch_code, name: row.branch_name },
+        rider: row.rider_id ? { id: row.rider_id, name: row.rider_name ?? "" } : null,
+        cashier: { id: row.created_by, name: row.cashier_name ?? "" },
+        shiftId: row.shift_id,
+        businessDate: row.business_date,
+        orderCount: row.order_count,
+        expectedPaisa: Number(row.expected_paisa),
+        countedPaisa: Number(row.counted_paisa),
+        variancePaisa: Number(row.variance_paisa),
+        createdAt: new Date(row.created_at).toISOString(),
+      })),
+      riders: totals.map((row) => ({
+        rider: row.rider_id ? { id: row.rider_id, name: row.rider_name ?? "" } : null,
+        deposits: row.deposits,
+        expectedPaisa: Number(row.expected_paisa),
+        countedPaisa: Number(row.counted_paisa),
+        variancePaisa: Number(row.variance_paisa),
+      })),
+    },
+    total,
+  };
+}
+
+/**
+ * ONL-32: the cash a rider holds: collected and not handed in, plus what orders out with them
+ * will collect.
+ */
+async function riderCashInHand(tx: Tx, riderId: string): Promise<number> {
+  const held = await ordersRepository.codHeld(tx, { branchIds: "all", assignedTo: riderId });
+  const heldPaisa = addPaisa(...held.map((row) => paisa(Number(row.cod))));
+  const out = await ordersRepository.outWithRider(tx, riderId);
+  let outPaisa = paisa(0);
+  for (const order of out) outPaisa = addPaisa(outPaisa, paisa(await codDue(tx, order)));
+  return addPaisa(heldPaisa, outPaisa);
 }
 
 // ---------------------------------------------------------------------------------------------

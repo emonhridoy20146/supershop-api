@@ -8,6 +8,7 @@ import {
   accounts,
   business,
   cashMovements,
+  deliverySlots,
   journalEntries,
   journalLines,
   orders,
@@ -232,7 +233,10 @@ describe("online order workflow (ONL-05…10)", () => {
       .set(w.cashier.headers)
       .send({ id: newId(), orderIds: [order.id] });
     expect(twice.status).toBe(201);
-    expect(twice.body.data.totalPaisa).toBe(51_000);
+    // Already handed in to this shift: listed, never counted twice.
+    expect(twice.body.data.totalPaisa).toBe(0);
+    expect(await db.$count(cashMovements, eq(cashMovements.type, "cod"))).toBeGreaterThan(0);
+    expect(await journalOf("cod_settlement", twice.body.data.id as string)).toEqual({});
   });
 
   it("cancels before packing and takes a packed order back without asking for its cash", async () => {
@@ -641,5 +645,85 @@ describe("at the door (ONL-31)", () => {
     });
     expect(back.status, JSON.stringify(back.body)).toBe(200);
     expect(back.body.data.status).toBe("returned");
+  });
+});
+
+describe("rider cash (ONL-32)", () => {
+  it("caps the cash a rider carries and records a short hand-in as a variance", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    await db.update(deliverySlots).set({ capacity: 10 }).where(eq(deliverySlots.id, w.shop.slotId));
+    const first = await w.place(1_000);
+    const confirmed = await w.move(owner.headers, first.id, "confirm");
+    await w.move(w.picker.headers, first.id, "start-picking").expect(200);
+    await w
+      .move(w.picker.headers, first.id, "pick", {
+        lines: [{ itemId: confirmed.body.data.items[0].id, pickedMilli: 1_000 }],
+      })
+      .expect(200);
+    await w.move(w.picker.headers, first.id, "pack").expect(200);
+    await w.move(owner.headers, first.id, "assign", { userId: w.rider.id }).expect(200);
+    await w.move(w.rider.headers, first.id, "dispatch").expect(200);
+    // ৳230 + ৳50 delivery.
+    await w.move(w.rider.headers, first.id, "deliver", { codCollectedPaisa: 28_000 }).expect(200);
+
+    await request(app)
+      .put("/api/v1/settings/online.riderCashLimitPaisa")
+      .set(owner.headers)
+      .send({ value: 50_000, branchId: w.shop.branch.id })
+      .expect(200);
+    const second = await w.place(1_000);
+    const c2 = await w.move(owner.headers, second.id, "confirm");
+    await w.move(w.picker.headers, second.id, "start-picking").expect(200);
+    await w
+      .move(w.picker.headers, second.id, "pick", {
+        lines: [{ itemId: c2.body.data.items[0].id, pickedMilli: 1_000 }],
+      })
+      .expect(200);
+    await w.move(w.picker.headers, second.id, "pack").expect(200);
+    await w.move(owner.headers, second.id, "assign", { userId: w.rider.id }).expect(200);
+    const blocked = await w.move(w.rider.headers, second.id, "dispatch");
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.details).toMatchObject({
+      rule: "RIDER_CASH_LIMIT",
+      inHandPaisa: 28_000,
+      afterPaisa: 56_000,
+      limitPaisa: 50_000,
+    });
+
+    // The cashier counts ৳270 for ৳280: ৳10 short.
+    const terminal = await buildTerminal(db, { branchId: w.shop.branch.id });
+    await request(app)
+      .post("/api/v1/shifts")
+      .set(w.cashier.headers)
+      .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
+      .expect(201);
+    const depositId = newId();
+    const deposit = await request(app)
+      .post("/api/v1/orders/cod-settlements")
+      .set(w.cashier.headers)
+      .send({ id: depositId, orderIds: [first.id], countedPaisa: 27_000 });
+    expect(deposit.status, JSON.stringify(deposit.body)).toBe(201);
+    expect(deposit.body.data).toMatchObject({
+      totalPaisa: 28_000,
+      countedPaisa: 27_000,
+      variancePaisa: -1_000,
+      rider: { id: w.rider.id },
+    });
+    expect(await journalOf("cod_settlement", depositId)).toEqual({
+      cash_tills: 27_000,
+      cod_receivable: -28_000,
+      shrinkage: 1_000,
+    });
+    const report = await request(app)
+      .get(`/api/v1/orders/cod-deposits?branchId=${w.shop.branch.id}&withVariance=true`)
+      .set(owner.headers);
+    expect(report.status, JSON.stringify(report.body)).toBe(200);
+    expect(report.body.data.deposits).toMatchObject([{ id: depositId, variancePaisa: -1_000 }]);
+    expect(report.body.data.riders).toMatchObject([
+      { rider: { id: w.rider.id }, deposits: 1, variancePaisa: -1_000 },
+    ]);
+    // With the cash handed in, the second order can go.
+    await w.move(w.rider.headers, second.id, "dispatch").expect(200);
   });
 });

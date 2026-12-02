@@ -392,3 +392,40 @@ export const featuredProducts = pgTable(
     index("featured_products_created_by_idx").on(t.createdBy),
   ],
 );
+
+/**
+ * ONL-32: a rider's cash on delivery handed in to a cashier's shift — what the orders took, what
+ * was counted, and the variance. Append-only (one row per settlement id).
+ */
+export const codDeposits = pgTable(
+  "cod_deposits",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    shiftId: uuid()
+      .notNull()
+      .references(() => shifts.id, restrict),
+    riderId: uuid().references(() => users.id, restrict),
+    businessDate: date({ mode: "string" }).notNull(),
+    orderCount: integer().notNull(),
+    expectedPaisa: paisaColumn().notNull(),
+    countedPaisa: paisaColumn().notNull(),
+    variancePaisa: paisaColumn().notNull(),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("cod_deposits_branch_date_idx").on(t.branchId, t.businessDate),
+    index("cod_deposits_rider_idx").on(t.riderId, t.businessDate),
+    index("cod_deposits_shift_id_idx").on(t.shiftId),
+    index("cod_deposits_created_by_idx").on(t.createdBy),
+    check(
+      "cod_deposits_amounts_ck",
+      sql`${t.orderCount} > 0 and ${t.expectedPaisa} >= 0 and ${t.countedPaisa} >= 0 and ${t.variancePaisa} = ${t.countedPaisa} - ${t.expectedPaisa}`,
+    ),
+  ],
+);

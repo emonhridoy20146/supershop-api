@@ -2,6 +2,7 @@ import {
   assignOrderBodySchema,
   cancelOrderBodySchema,
   codDueQuerySchema,
+  codDepositListQuerySchema,
   returnRequestBodySchema,
   orderRidersQuerySchema,
   codSettlementBodySchema,
@@ -73,6 +74,19 @@ ordersRouter.get(
   async (req, res) => {
     const { query } = input(req, codDueSchemas);
     res.json({ data: await ordersService.codHeld(authedCtx(req), query) });
+  },
+);
+
+const depositSchemas = { query: codDepositListQuerySchema };
+ordersRouter.get(
+  "/cod-deposits",
+  requireAuth(),
+  requireAnyPermission("order.manage", "report.cashier"),
+  validate(depositSchemas),
+  async (req, res) => {
+    const { query } = input(req, depositSchemas);
+    const { report, total } = await ordersService.codDeposits(authedCtx(req), query);
+    res.json({ data: report, meta: listMeta(query, total) });
   },
 );
 

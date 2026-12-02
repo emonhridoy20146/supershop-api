@@ -1,7 +1,7 @@
 import type { OrderStatus } from "@supershop/shared";
 import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { orderEvents, orderItems, orders, terminals, users } from "../../db/schema";
+import { codDeposits, orderEvents, orderItems, orders, terminals, users } from "../../db/schema";
 
 export type OrderRow = typeof orders.$inferSelect;
 export type OrderItemRow = typeof orderItems.$inferSelect;
@@ -267,4 +267,107 @@ export async function lateOrders(tx: Tx, now: Date) {
     limit 200
     for update skip locked`);
   return result.rows.map((row) => row.id);
+}
+
+// ONL-32: deposits
+
+export async function findDeposit(database: DbOrTx, id: string) {
+  const [row] = await database.select().from(codDeposits).where(eq(codDeposits.id, id));
+  return row;
+}
+
+export async function insertDeposit(tx: Tx, row: typeof codDeposits.$inferInsert): Promise<void> {
+  await tx.insert(codDeposits).values(row);
+}
+
+/** Orders out for delivery with the rider now. */
+export function outWithRider(database: DbOrTx, riderId: string): Promise<OrderRow[]> {
+  return database
+    .select()
+    .from(orders)
+    .where(and(eq(orders.assignedTo, riderId), eq(orders.status, "out_for_delivery")));
+}
+
+type DepositFilters = {
+  branchIds: readonly string[] | "all";
+  riderId?: string | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+  withVariance?: boolean | undefined;
+};
+
+function depositWhere(filters: DepositFilters): SQL {
+  const parts: SQL[] = [sql`true`];
+  if (filters.branchIds !== "all") {
+    parts.push(
+      filters.branchIds.length === 0
+        ? sql`false`
+        : sql`d.branch_id in (${sql.join(
+            filters.branchIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})`,
+    );
+  }
+  if (filters.riderId) parts.push(sql`d.rider_id = ${filters.riderId}`);
+  if (filters.from) parts.push(sql`d.business_date >= ${filters.from}::date`);
+  if (filters.to) parts.push(sql`d.business_date <= ${filters.to}::date`);
+  if (filters.withVariance === true) parts.push(sql`d.variance_paisa <> 0`);
+  if (filters.withVariance === false) parts.push(sql`d.variance_paisa = 0`);
+  return sql.join(parts, sql` and `);
+}
+
+export async function listDeposits(
+  database: DbOrTx,
+  filters: DepositFilters,
+  page: { limit: number; offset: number },
+) {
+  const result = await database.execute<{
+    id: string;
+    branch_id: string;
+    branch_code: string;
+    branch_name: string;
+    rider_id: string | null;
+    rider_name: string | null;
+    created_by: string;
+    cashier_name: string | null;
+    shift_id: string;
+    business_date: string;
+    order_count: number;
+    expected_paisa: string;
+    counted_paisa: string;
+    variance_paisa: string;
+    created_at: Date;
+    total: number;
+  }>(sql`
+    select d.id, d.branch_id, b.code as branch_code, b.name as branch_name, d.rider_id,
+      r.name as rider_name, d.created_by, c.name as cashier_name, d.shift_id,
+      d.business_date::text, d.order_count, d.expected_paisa::text, d.counted_paisa::text,
+      d.variance_paisa::text, d.created_at, count(*) over ()::int as total
+    from cod_deposits d
+    join branches b on b.id = d.branch_id
+    left join users r on r.id = d.rider_id
+    left join users c on c.id = d.created_by
+    where ${depositWhere(filters)}
+    order by d.created_at desc, d.id
+    limit ${page.limit} offset ${page.offset}`);
+  return { rows: result.rows, total: result.rows[0]?.total ?? 0 };
+}
+
+export async function depositTotals(database: DbOrTx, filters: DepositFilters) {
+  const result = await database.execute<{
+    rider_id: string | null;
+    rider_name: string | null;
+    deposits: number;
+    expected_paisa: string;
+    counted_paisa: string;
+    variance_paisa: string;
+  }>(sql`
+    select d.rider_id, r.name as rider_name, count(*)::int as deposits,
+      sum(d.expected_paisa)::text as expected_paisa, sum(d.counted_paisa)::text as counted_paisa,
+      sum(d.variance_paisa)::text as variance_paisa
+    from cod_deposits d left join users r on r.id = d.rider_id
+    where ${depositWhere(filters)}
+    group by d.rider_id, r.name
+    order by sum(d.variance_paisa), r.name`);
+  return result.rows;
 }
