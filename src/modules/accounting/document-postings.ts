@@ -25,6 +25,7 @@ export const PAYMENT_ACCOUNT: Readonly<Record<PaymentMethod, SystemAccountKey>> 
   points: "loyalty_expense",
   store_credit: "store_credit",
   gift_card: "store_credit",
+  cod: "cod_receivable",
 };
 
 function byAccount(
@@ -92,6 +93,8 @@ export function returnLines(ret: {
   readonly cashRoundingPaisa: number;
   readonly storeCreditPaisa: number;
   readonly creditReductionPaisa: number;
+  /** Cash on delivery still due that the customer is no longer asked for (D-122). */
+  readonly codReductionPaisa?: number;
   readonly pointsRestoredValuePaisa: number;
   readonly stockValuePaisa: number;
 }): PostingLine[] {
@@ -104,6 +107,7 @@ export function returnLines(ret: {
     { account: "cash_tills", creditPaisa: ret.cashPaisa },
     { account: "store_credit", creditPaisa: ret.storeCreditPaisa },
     { account: "accounts_receivable", creditPaisa: ret.creditReductionPaisa },
+    { account: "cod_receivable", creditPaisa: ret.codReductionPaisa ?? 0 },
     { account: "loyalty_expense", creditPaisa: ret.pointsRestoredValuePaisa },
   ];
   if (ret.cashRoundingPaisa < 0)

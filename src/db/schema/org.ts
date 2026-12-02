@@ -4,6 +4,7 @@ import {
   SENSITIVE_SITES,
   DOCUMENT_TYPES,
   VAT_REGISTRATION_TYPES,
+  TERMINAL_TYPE_VALUES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -28,7 +29,7 @@ import { createdAt, id, syncVersion, timestamptz, updatedAt, restrict } from "./
 import { files } from "./files";
 import { users } from "./users";
 
-export const terminalType = pgEnum("terminal_type", ["web", "desktop"]);
+export const terminalType = pgEnum("terminal_type", TERMINAL_TYPE_VALUES);
 export const sensitiveSite = pgEnum("sensitive_site", SENSITIVE_SITES);
 export const branchFormat = pgEnum("branch_format", BRANCH_FORMATS);
 export const branchSizeClass = pgEnum("branch_size_class", BRANCH_SIZE_CLASSES);

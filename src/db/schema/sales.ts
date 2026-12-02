@@ -1,7 +1,7 @@
 import {
   OVERRIDE_TYPES,
   POS_EVENT_TYPES,
-  REFUND_CHANNELS,
+  REFUND_CHANNEL_VALUES,
   SALE_CHANNELS,
   SALE_CHARGE_TYPES,
   SALE_DISCOUNT_KINDS,
@@ -54,7 +54,7 @@ export const saleChargeType = pgEnum("sale_charge_type", SALE_CHARGE_TYPES);
 export const overrideType = pgEnum("override_type", OVERRIDE_TYPES);
 
 type HeldCart = z.output<typeof heldCartSchema>;
-export const refundChannel = pgEnum("refund_channel", REFUND_CHANNELS);
+export const refundChannel = pgEnum("refund_channel", REFUND_CHANNEL_VALUES);
 
 /**
  * Sales (POS-01…18), range-partitioned by month on `sold_at` (docs/03 §2a): the primary key and

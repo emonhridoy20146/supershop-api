@@ -26,6 +26,7 @@ import {
   type PricingCart,
   type PricingIssue,
   type InvoiceChainCheckDto,
+  type PosCatalogItemDto,
   type PricingResult,
   type SaleDto,
   type saleListQuerySchema,
@@ -602,24 +603,78 @@ async function createInTransaction(
     }
   }
 
-  const invoiceNo = await issueNumber(tx, {
+  await writeSale(tx, context, {
     branchId,
     terminalId: shift.terminalId,
+    shift,
+    channel: "pos",
+    body,
+    soldAt,
+    businessDate,
+    result,
+    items,
+    vatRegistered: rules.vatRegistered,
+    offline,
+    offlineNotes,
+    approvals: [...used],
+  });
+  return soldAt;
+}
+
+/** Everything `writeSale` needs: the priced sale and where it is made. */
+export interface SaleWrite {
+  readonly branchId: string;
+  /** The counter whose invoice series and hash chain the sale joins. */
+  readonly terminalId: string;
+  /** The cashier's open shift; null for an online order packed as a sale (no cash, D-122). */
+  readonly shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null;
+  readonly channel: "pos" | "online";
+  readonly body: {
+    readonly id: string;
+    readonly customerId: string | null;
+    readonly origin: SaleBody["origin"];
+    readonly notes: string | null;
+    readonly buyer: SaleBody["buyer"];
+    readonly payments: SaleBody["payments"];
+  };
+  readonly soldAt: Date;
+  readonly businessDate: string;
+  readonly result: PricingResult;
+  readonly items: readonly PosCatalogItemDto[];
+  readonly vatRegistered: boolean;
+  readonly offline: boolean;
+  readonly offlineNotes: Record<string, unknown>;
+  readonly approvals: readonly string[];
+}
+
+/**
+ * Writes a priced sale inside the caller's transaction (POS-14, ONL-07): invoice number and hash
+ * chain of its counter, stock out at average cost, lines, payments, charges, promotions and coupon
+ * uses, the journal entry, the cash in the drawer, credit, store credit, points and the audit row.
+ * The counter and the online-order packing share it, so there is one sales pipeline.
+ */
+export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite): Promise<void> {
+  const { branchId, body, soldAt, businessDate, result, items, offline, offlineNotes, shift } =
+    input;
+  const totals = result.totals;
+  const invoiceNo = await issueNumber(tx, {
+    branchId,
+    terminalId: input.terminalId,
     docType: "sale",
     businessDate,
   });
-  const vatRegistered = rules.vatRegistered;
+  const vatRegistered = input.vatRegistered;
   const bin = vatRegistered ? await salesRepository.branchBin(tx, branchId) : null;
   const saleRow = {
     id: body.id,
     soldAt,
     branchId,
-    terminalId: shift.terminalId,
-    shiftId: shift.id,
+    terminalId: input.terminalId,
+    shiftId: input.shift?.id ?? null,
     cashierId: context.actor.id,
     customerId: body.customerId,
     invoiceNo,
-    channel: "pos" as const,
+    channel: input.channel,
     origin: body.origin,
 
     businessDate,
@@ -743,7 +798,7 @@ async function createInTransaction(
     reviewNotes: flagged ? reviewNotes : null,
   });
   // VAT-20: the invoice joins its counter's hash chain (the series lock already serialises it).
-  const head = await salesRepository.lockChainHead(tx, shift.terminalId, INVOICE_CHAIN_GENESIS);
+  const head = await salesRepository.lockChainHead(tx, input.terminalId, INVOICE_CHAIN_GENESIS);
   if (!head) throw new AppError("INTERNAL", "invoice chain head missing");
   const chainSeq = head.lastSeq + 1;
   const hash = invoiceChainHash(head.lastHash, {
@@ -752,7 +807,7 @@ async function createInTransaction(
     saleId: body.id,
     soldAt: soldAt.toISOString(),
     branchId,
-    terminalId: shift.terminalId,
+    terminalId: input.terminalId,
     totalPaisa: totals.totalPaisa,
     vatPaisa: totals.vatPaisa,
     pricingHash: result.pricingHash,
@@ -762,12 +817,12 @@ async function createInTransaction(
     saleId: body.id,
     soldAt,
     branchId,
-    terminalId: shift.terminalId,
+    terminalId: input.terminalId,
     chainSeq,
     prevHash: head.lastHash,
     hash,
   });
-  await salesRepository.advanceChainHead(tx, shift.terminalId, chainSeq, hash);
+  await salesRepository.advanceChainHead(tx, input.terminalId, chainSeq, hash);
   await salesRepository.insertItems(tx, lineRows);
   await salesRepository.insertPayments(
     tx,
@@ -842,6 +897,7 @@ async function createInTransaction(
   );
   const cashKept = subtractPaisa(cashIn, paisa(totals.changePaisa));
   if (cashKept > 0) {
+    if (!shift) throw new AppError("INTERNAL", "cash taken without a shift");
     await recordCash(tx, {
       shift,
       type: "sale",
@@ -924,11 +980,10 @@ async function createInTransaction(
       totalPaisa: totals.totalPaisa,
       creditPaisa: totals.creditPaisa,
       methods: result.payments.map((payment) => payment.method),
-      approvals: [...used],
+      approvals: input.approvals,
       negativeStock: anyNegative,
     },
   });
-  return soldAt;
 }
 
 /** POS-28: a manager clears a flagged sale (offline differences, negative stock) with a note. */

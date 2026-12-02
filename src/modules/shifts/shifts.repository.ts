@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
@@ -92,7 +92,8 @@ export async function lockTerminal(tx: Tx, id: string) {
       isActive: terminals.isActive,
     })
     .from(terminals)
-    .where(eq(terminals.id, id))
+    // No shift is ever opened on the online-orders counter (D-122).
+    .where(and(eq(terminals.id, id), ne(terminals.type, "online")))
     .for("update");
   return row;
 }

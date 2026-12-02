@@ -177,324 +177,365 @@ export async function createReturn(
   if (!anchor) throw notFound("Sale");
   await db.transaction(async (tx) => {
     const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
-    const sale = await returnsRepository.lockSale(tx, saleId, anchor.soldAt);
-    if (!sale) throw notFound("Sale");
-    if (sale.status === "voided") {
-      throw ruleError(BUSINESS_RULES.SALE_VOIDED, "This sale was voided; nothing can be returned");
-    }
-    const now = new Date();
-    const today = businessDateOf(now);
-    const window = returnWindowStatus({
-      saleBusinessDate: sale.businessDate,
-      today,
-      windowDays: await getSetting("sales.returnWindowDays", branchId, tx),
-    });
-    if (window.needsApproval) {
-      if (!body.approvalId) {
-        throw ruleError(BUSINESS_RULES.RETURN_WINDOW, "This sale is past the return window", {
-          daysSinceSale: window.daysSinceSale,
-        });
-      }
-      await overridesService.consume(tx, {
-        id: body.approvalId,
-        types: ["return_window", "return"],
-        branchId,
-        refType: "sale_return",
-        refId: body.id,
-        at: now,
-      });
-    }
-
-    const items = await returnsRepository.lockItems(tx, saleId, anchor.soldAt);
-    const byId = new Map(items.map((item) => [item.id, item]));
-    const moved = await returnsRepository.soldMovements(tx, saleId);
-    const lines = body.lines.map((line, index) => {
-      const item = byId.get(line.saleItemId);
-      if (!item) {
-        throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
-          { path: `lines.${index}.saleItemId`, message: "This line is not on the sale" },
-        ]);
-      }
-      if (line.qtyMilli > item.qtyMilli - item.returnedMilli) {
-        throw ruleError(
-          BUSINESS_RULES.RETURN_QTY_EXCEEDED,
-          `More of ${item.skuSnapshot} than is left to return`,
-          {
-            saleItemId: item.id,
-            returnableMilli: item.qtyMilli - item.returnedMilli,
-          },
-        );
-      }
-      const refund = refundForReturn({
-        line: {
-          qtyMilli: item.qtyMilli,
-          netPaisa: item.netPaisa,
-          vatPaisa: item.vatPaisa,
-          pointsEligiblePaisa: item.pointsEligiblePaisa,
-        },
-        returnedBeforeMilli: item.returnedMilli,
-        returnQtyMilli: line.qtyMilli,
-      });
-      return { line, item, refund, stock: stockOf(item, moved) };
-    });
-    const amount = addPaisa(...lines.map((l) => paisa(l.refund.amountPaisa)));
-    const vat = addPaisa(...lines.map((l) => paisa(l.refund.vatPaisa)));
-    if (amount <= 0) {
-      throw new AppError("VALIDATION_FAILED", "Nothing of value is being returned");
-    }
-
-    const previous = await returnsRepository.previousReturns(tx, saleId);
-    const payments = await salesRepository.paymentsOf(tx, saleId, anchor.soldAt);
-    const byMethod: Partial<Record<PaymentMethod, number>> = {};
-    for (const row of previous.byMethod) byMethod[row.method] = Number(row.amount);
-    byMethod.credit = (byMethod.credit ?? 0) + Number(previous.totals?.credit ?? 0);
-    const account =
-      sale.customerId && sale.creditPaisa > 0
-        ? await creditLedgerRepository.findAccount(tx, sale.customerId)
-        : undefined;
-    const plan = planRefund({
-      refundPaisa: amount,
-      sale: {
-        netPaisa: addPaisa(...items.map((item) => paisa(item.netPaisa))),
-        payments: payments.map((p) => ({ method: p.method, amountPaisa: p.amountPaisa })),
-        changePaisa: sale.changePaisa,
-        pointsRedeemed: sale.pointsRedeemed,
-        pointsRedeemedValuePaisa: sale.pointsRedeemedValuePaisa,
-      },
-      previous: {
-        refundedPaisa: Number(previous.totals?.amount ?? 0),
-        pointsRestored: previous.totals?.restored ?? 0,
-        byMethod,
-      },
-      creditBalancePaisa: account ? account.balancePaisa : null,
-      nonCashRefundTo: body.nonCashRefundTo,
-      cashRoundingStepPaisa: await getSetting("sales.cashRoundingStepPaisa", branchId, tx),
-    });
-
-    // Points earned on what comes back are taken back (only what the customer still has).
-    let pointsReversed = 0;
-    if (sale.customerId && sale.pointsEarned > 0) {
-      const eligible = addPaisa(...items.map((item) => paisa(item.pointsEligiblePaisa)));
-      const returnedEligible = addPaisa(
-        ...items.map((item) =>
-          paisa(
-            item.returnedMilli === 0
-              ? 0
-              : proRata(item.pointsEligiblePaisa, item.returnedMilli, item.qtyMilli),
-          ),
-        ),
-        ...lines.map((l) => paisa(l.refund.pointsEligiblePaisa)),
-      );
-      const rule = await loyaltyRule(tx);
-      const due = rule
-        ? pointsToReverse({
-            earnedPoints: sale.pointsEarned,
-            eligiblePaisa: eligible,
-            returnedEligiblePaisa: returnedEligible,
-            alreadyReversedPoints: previous.totals?.reversed ?? 0,
-            rule,
-          })
-        : Math.max(
-            0,
-            proRata(
-              sale.pointsEarned,
-              Math.min(returnedEligible, eligible),
-              Math.max(eligible, 1),
-            ) - (previous.totals?.reversed ?? 0),
-          );
-      if (due > 0) {
-        const posted = await pointsService.post(tx, {
-          customerId: sale.customerId,
-          branchId,
-          type: "reverse",
-          points: -due,
-          businessDate: today,
-          refType: "sale_return",
-          refId: body.id,
-          createdBy: context.actor.id,
-          clampToBalance: true,
-        });
-        pointsReversed = -posted.points;
-      }
-    }
-    if (sale.customerId && plan.pointsRestored > 0) {
-      await pointsService.post(tx, {
-        customerId: sale.customerId,
-        branchId,
-        type: "restore",
-        points: plan.pointsRestored,
-        businessDate: today,
-        refType: "sale_return",
-        refId: body.id,
-        createdBy: context.actor.id,
-      });
-    }
-    if (sale.customerId && plan.creditReductionPaisa > 0) {
-      await creditLedger.postCredit(tx, {
-        customerId: sale.customerId,
-        branchId,
-        amountPaisa: plan.creditReductionPaisa,
-        businessDate: today,
-        ledgerType: "return",
-        refType: "sale_return",
-        refId: body.id,
-        apply: { kind: "item_first", itemId: saleId },
-        createdBy: context.actor.id,
-      });
-    }
-    if (plan.storeCreditPaisa > 0) {
-      if (!sale.customerId) {
-        throw ruleError(
-          BUSINESS_RULES.STORE_CREDIT_INSUFFICIENT,
-          "Store credit belongs to a customer; refund in cash for a walk-in sale",
-        );
-      }
-      await storeCreditService.post(tx, {
-        customerId: sale.customerId,
-        branchId,
-        type: "refund",
-        amountPaisa: plan.storeCreditPaisa,
-        businessDate: today,
-        refType: "sale_return",
-        refId: body.id,
-        createdBy: context.actor.id,
-      });
-    }
-    if (plan.cashPaisa > 0) {
-      if ((await expectedCashOf(tx, shift.id)) < plan.cashPaisa) {
-        throw ruleError(
-          BUSINESS_RULES.CASH_INSUFFICIENT,
-          "The drawer does not hold enough cash for this refund",
-        );
-      }
-      await recordCash(tx, {
-        shift,
-        type: "refund",
-        amountPaisa: -plan.cashPaisa,
-        refType: "sale_return",
-        refId: body.id,
-        reason: body.reason,
-        createdBy: context.actor.id,
-      });
-    }
-
-    // Goods come back: resaleable to the selling floor, damaged to the damaged location.
-    const floor = await locationsRepository.defaultLocation(tx, branchId);
-    const damaged = await returnsRepository.damagedLocation(tx, branchId);
-    if (!floor || !damaged)
-      throw new AppError("INTERNAL", `branch ${branchId} lacks its locations`);
-    const ref = { refType: "sale_return", refId: body.id, businessDate: today };
-    const itemRows = [];
-    let stockValuePaisa = paisa(0);
-    for (const [index, { line, item, refund, stock }] of lines.entries()) {
-      const locationId = line.restock ? floor.id : damaged.id;
-      for (const [variantId, part] of stock.parts) {
-        const qtyMilli = stock.isBundle
-          ? Math.round((part.qtyMilli * line.qtyMilli) / item.qtyMilli)
-          : line.qtyMilli;
-        if (qtyMilli <= 0) continue;
-        const valuePaisa = lineAmount(paisa(part.unitCostPaisa), milliQty(qtyMilli));
-        stockValuePaisa = addPaisa(stockValuePaisa, valuePaisa);
-        await stockLedger.receive(tx, context, {
-          branchId,
-          locationId,
-          variantId,
-          type: "sale_return",
-          qtyMilli,
-          valuePaisa,
-          batchId: branchId === sale.branchId ? part.batchId : null,
-          ref,
-        });
-      }
-      await returnsRepository.addReturned(tx, item.id, anchor.soldAt, line.qtyMilli);
-      itemRows.push({
-        id: newId(),
-        saleReturnId: body.id,
-        saleItemId: item.id,
-        saleItemSoldAt: anchor.soldAt,
-        lineNo: index + 1,
-        variantId: item.variantId,
-        batchId: item.batchId,
-        qtyMilli: line.qtyMilli,
-        amountPaisa: refund.amountPaisa,
-        vatPaisa: refund.vatPaisa,
-        restock: line.restock,
-        locationId,
-        unitCostPaisa: item.unitCostPaisa,
-      });
-    }
-
-    const number = await issueNumber(tx, { branchId, docType: "sale_return", businessDate: today });
-    await returnsRepository.insertReturn(tx, {
-      id: body.id,
+    await writeReturn(tx, context, {
       branchId,
-      terminalId: shift.terminalId,
-      shiftId: shift.id,
-      originalSaleId: saleId,
-      originalSoldAt: anchor.soldAt,
-      customerId: sale.customerId,
-      number,
-      businessDate: today,
-      returnedAt: now,
-      amountPaisa: amount,
-      vatPaisa: vat,
-      creditReducedPaisa: plan.creditReductionPaisa,
-      refundPaisa: addPaisa(paisa(plan.cashPaisa), paisa(plan.storeCreditPaisa)),
-      cashRoundingPaisa: plan.cashRoundingPaisa,
-      pointsReversed,
-      pointsRestored: plan.pointsRestored,
-      reason: body.reason,
-      overrideId: window.needsApproval ? body.approvalId : null,
-      createdBy: context.actor.id,
-    });
-    await returnsRepository.insertReturnItems(tx, itemRows);
-    // ACC-02: the return's journal entry (docs/07 §12).
-    await posting.post(tx, context, {
-      sourceType: "sale_return",
-      sourceId: body.id,
-      businessDate: today,
-      branchId,
-      memo: `Return ${number}`,
-      lines: returnLines({
-        amountPaisa: amount,
-        vatPaisa: vat,
-        cashPaisa: plan.cashPaisa,
-        cashRoundingPaisa: plan.cashRoundingPaisa,
-        storeCreditPaisa: plan.storeCreditPaisa,
-        creditReductionPaisa: plan.creditReductionPaisa,
-        pointsRestoredValuePaisa: plan.pointsRestoredValuePaisa,
-        stockValuePaisa,
-      }),
-    });
-    await returnsRepository.insertReturnRefunds(
-      tx,
-      plan.refunds.map((refund) => ({
-        id: newId(),
-        saleReturnId: body.id,
-        method: refund.againstMethod,
-        refundTo: refund.to,
-        amountPaisa: refund.amountPaisa,
-      })),
-    );
-    await audit.record(tx, context, {
-      action: "sale.returned",
-      entityType: "sale_return",
-      entityId: body.id,
-      branchId,
-      after: {
-        number,
-        saleId,
-        amountPaisa: amount,
-        cashPaisa: plan.cashPaisa,
-        storeCreditPaisa: plan.storeCreditPaisa,
-        creditReducedPaisa: plan.creditReductionPaisa,
-        pointsReversed,
-        pointsRestored: plan.pointsRestored,
-      },
-      reason: body.reason,
+      saleId,
+      soldAt: anchor.soldAt,
+      body,
+      counter: { terminalId: shift.terminalId, shift },
+      codDuePaisa: 0,
     });
   });
   return { saleReturn: await returnDto(body.id, context), created: true };
+}
+
+/** Where a return is made: a cashier's open shift, or the online-orders counter (no shift). */
+export interface ReturnCounter {
+  readonly terminalId: string;
+  readonly shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null;
+}
+
+/**
+ * Writes a return inside the caller's transaction: refund plan, points, credit, store credit,
+ * cash (only with a shift), cash on delivery still due (D-122), stock back, the return, its
+ * journal entry and its audit row.
+ */
+export async function writeReturn(
+  tx: Tx,
+  context: AuthedContext,
+  input: {
+    readonly branchId: string;
+    readonly saleId: string;
+    readonly soldAt: Date;
+    readonly body: ReturnBody;
+    readonly counter: ReturnCounter;
+    /** Cash on delivery of the sale not yet collected (online orders). */
+    readonly codDuePaisa: number;
+  },
+): Promise<void> {
+  const { branchId, saleId, body } = input;
+  const anchor = { soldAt: input.soldAt };
+  const shift = input.counter.shift;
+  const sale = await returnsRepository.lockSale(tx, saleId, anchor.soldAt);
+  if (!sale) throw notFound("Sale");
+  if (sale.status === "voided") {
+    throw ruleError(BUSINESS_RULES.SALE_VOIDED, "This sale was voided; nothing can be returned");
+  }
+  const now = new Date();
+  const today = businessDateOf(now);
+  const window = returnWindowStatus({
+    saleBusinessDate: sale.businessDate,
+    today,
+    windowDays: await getSetting("sales.returnWindowDays", branchId, tx),
+  });
+  if (window.needsApproval) {
+    if (!body.approvalId) {
+      throw ruleError(BUSINESS_RULES.RETURN_WINDOW, "This sale is past the return window", {
+        daysSinceSale: window.daysSinceSale,
+      });
+    }
+    await overridesService.consume(tx, {
+      id: body.approvalId,
+      types: ["return_window", "return"],
+      branchId,
+      refType: "sale_return",
+      refId: body.id,
+      at: now,
+    });
+  }
+
+  const items = await returnsRepository.lockItems(tx, saleId, anchor.soldAt);
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const moved = await returnsRepository.soldMovements(tx, saleId);
+  const lines = body.lines.map((line, index) => {
+    const item = byId.get(line.saleItemId);
+    if (!item) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        { path: `lines.${index}.saleItemId`, message: "This line is not on the sale" },
+      ]);
+    }
+    if (line.qtyMilli > item.qtyMilli - item.returnedMilli) {
+      throw ruleError(
+        BUSINESS_RULES.RETURN_QTY_EXCEEDED,
+        `More of ${item.skuSnapshot} than is left to return`,
+        {
+          saleItemId: item.id,
+          returnableMilli: item.qtyMilli - item.returnedMilli,
+        },
+      );
+    }
+    const refund = refundForReturn({
+      line: {
+        qtyMilli: item.qtyMilli,
+        netPaisa: item.netPaisa,
+        vatPaisa: item.vatPaisa,
+        pointsEligiblePaisa: item.pointsEligiblePaisa,
+      },
+      returnedBeforeMilli: item.returnedMilli,
+      returnQtyMilli: line.qtyMilli,
+    });
+    return { line, item, refund, stock: stockOf(item, moved) };
+  });
+  const amount = addPaisa(...lines.map((l) => paisa(l.refund.amountPaisa)));
+  const vat = addPaisa(...lines.map((l) => paisa(l.refund.vatPaisa)));
+  if (amount <= 0) {
+    throw new AppError("VALIDATION_FAILED", "Nothing of value is being returned");
+  }
+
+  const previous = await returnsRepository.previousReturns(tx, saleId);
+  const payments = await salesRepository.paymentsOf(tx, saleId, anchor.soldAt);
+  const byMethod: Partial<Record<PaymentMethod, number>> = {};
+  for (const row of previous.byMethod) byMethod[row.method] = Number(row.amount);
+  byMethod.credit = (byMethod.credit ?? 0) + Number(previous.totals?.credit ?? 0);
+  const account =
+    sale.customerId && sale.creditPaisa > 0
+      ? await creditLedgerRepository.findAccount(tx, sale.customerId)
+      : undefined;
+  const plan = planRefund({
+    refundPaisa: amount,
+    sale: {
+      netPaisa: addPaisa(...items.map((item) => paisa(item.netPaisa))),
+      payments: payments.map((p) => ({ method: p.method, amountPaisa: p.amountPaisa })),
+      changePaisa: sale.changePaisa,
+      pointsRedeemed: sale.pointsRedeemed,
+      pointsRedeemedValuePaisa: sale.pointsRedeemedValuePaisa,
+    },
+    previous: {
+      refundedPaisa: Number(previous.totals?.amount ?? 0),
+      pointsRestored: previous.totals?.restored ?? 0,
+      byMethod,
+    },
+    creditBalancePaisa: account ? account.balancePaisa : null,
+    codDuePaisa: input.codDuePaisa,
+    nonCashRefundTo: body.nonCashRefundTo,
+    cashRoundingStepPaisa: await getSetting("sales.cashRoundingStepPaisa", branchId, tx),
+  });
+
+  // Points earned on what comes back are taken back (only what the customer still has).
+  let pointsReversed = 0;
+  if (sale.customerId && sale.pointsEarned > 0) {
+    const eligible = addPaisa(...items.map((item) => paisa(item.pointsEligiblePaisa)));
+    const returnedEligible = addPaisa(
+      ...items.map((item) =>
+        paisa(
+          item.returnedMilli === 0
+            ? 0
+            : proRata(item.pointsEligiblePaisa, item.returnedMilli, item.qtyMilli),
+        ),
+      ),
+      ...lines.map((l) => paisa(l.refund.pointsEligiblePaisa)),
+    );
+    const rule = await loyaltyRule(tx);
+    const due = rule
+      ? pointsToReverse({
+          earnedPoints: sale.pointsEarned,
+          eligiblePaisa: eligible,
+          returnedEligiblePaisa: returnedEligible,
+          alreadyReversedPoints: previous.totals?.reversed ?? 0,
+          rule,
+        })
+      : Math.max(
+          0,
+          proRata(sale.pointsEarned, Math.min(returnedEligible, eligible), Math.max(eligible, 1)) -
+            (previous.totals?.reversed ?? 0),
+        );
+    if (due > 0) {
+      const posted = await pointsService.post(tx, {
+        customerId: sale.customerId,
+        branchId,
+        type: "reverse",
+        points: -due,
+        businessDate: today,
+        refType: "sale_return",
+        refId: body.id,
+        createdBy: context.actor.id,
+        clampToBalance: true,
+      });
+      pointsReversed = -posted.points;
+    }
+  }
+  if (sale.customerId && plan.pointsRestored > 0) {
+    await pointsService.post(tx, {
+      customerId: sale.customerId,
+      branchId,
+      type: "restore",
+      points: plan.pointsRestored,
+      businessDate: today,
+      refType: "sale_return",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+  if (sale.customerId && plan.creditReductionPaisa > 0) {
+    await creditLedger.postCredit(tx, {
+      customerId: sale.customerId,
+      branchId,
+      amountPaisa: plan.creditReductionPaisa,
+      businessDate: today,
+      ledgerType: "return",
+      refType: "sale_return",
+      refId: body.id,
+      apply: { kind: "item_first", itemId: saleId },
+      createdBy: context.actor.id,
+    });
+  }
+  if (plan.storeCreditPaisa > 0) {
+    if (!sale.customerId) {
+      throw ruleError(
+        BUSINESS_RULES.STORE_CREDIT_INSUFFICIENT,
+        "Store credit belongs to a customer; refund in cash for a walk-in sale",
+      );
+    }
+    await storeCreditService.post(tx, {
+      customerId: sale.customerId,
+      branchId,
+      type: "refund",
+      amountPaisa: plan.storeCreditPaisa,
+      businessDate: today,
+      refType: "sale_return",
+      refId: body.id,
+      createdBy: context.actor.id,
+    });
+  }
+  if (plan.cashPaisa > 0) {
+    if (!shift) {
+      throw ruleError(
+        BUSINESS_RULES.SHIFT_NOT_OPEN,
+        "Cash goes back to the customer: return this at a counter with an open shift",
+      );
+    }
+    if ((await expectedCashOf(tx, shift.id)) < plan.cashPaisa) {
+      throw ruleError(
+        BUSINESS_RULES.CASH_INSUFFICIENT,
+        "The drawer does not hold enough cash for this refund",
+      );
+    }
+    await recordCash(tx, {
+      shift,
+      type: "refund",
+      amountPaisa: -plan.cashPaisa,
+      refType: "sale_return",
+      refId: body.id,
+      reason: body.reason,
+      createdBy: context.actor.id,
+    });
+  }
+
+  // Goods come back: resaleable to the selling floor, damaged to the damaged location.
+  const floor = await locationsRepository.defaultLocation(tx, branchId);
+  const damaged = await returnsRepository.damagedLocation(tx, branchId);
+  if (!floor || !damaged) throw new AppError("INTERNAL", `branch ${branchId} lacks its locations`);
+  const ref = { refType: "sale_return", refId: body.id, businessDate: today };
+  const itemRows = [];
+  let stockValuePaisa = paisa(0);
+  for (const [index, { line, item, refund, stock }] of lines.entries()) {
+    const locationId = line.restock ? floor.id : damaged.id;
+    for (const [variantId, part] of stock.parts) {
+      const qtyMilli = stock.isBundle
+        ? Math.round((part.qtyMilli * line.qtyMilli) / item.qtyMilli)
+        : line.qtyMilli;
+      if (qtyMilli <= 0) continue;
+      const valuePaisa = lineAmount(paisa(part.unitCostPaisa), milliQty(qtyMilli));
+      stockValuePaisa = addPaisa(stockValuePaisa, valuePaisa);
+      await stockLedger.receive(tx, context, {
+        branchId,
+        locationId,
+        variantId,
+        type: "sale_return",
+        qtyMilli,
+        valuePaisa,
+        batchId: branchId === sale.branchId ? part.batchId : null,
+        ref,
+      });
+    }
+    await returnsRepository.addReturned(tx, item.id, anchor.soldAt, line.qtyMilli);
+    itemRows.push({
+      id: newId(),
+      saleReturnId: body.id,
+      saleItemId: item.id,
+      saleItemSoldAt: anchor.soldAt,
+      lineNo: index + 1,
+      variantId: item.variantId,
+      batchId: item.batchId,
+      qtyMilli: line.qtyMilli,
+      amountPaisa: refund.amountPaisa,
+      vatPaisa: refund.vatPaisa,
+      restock: line.restock,
+      locationId,
+      unitCostPaisa: item.unitCostPaisa,
+    });
+  }
+
+  const number = await issueNumber(tx, { branchId, docType: "sale_return", businessDate: today });
+  await returnsRepository.insertReturn(tx, {
+    id: body.id,
+    branchId,
+    terminalId: input.counter.terminalId,
+    shiftId: shift?.id ?? null,
+    originalSaleId: saleId,
+    originalSoldAt: anchor.soldAt,
+    customerId: sale.customerId,
+    number,
+    businessDate: today,
+    returnedAt: now,
+    amountPaisa: amount,
+    vatPaisa: vat,
+    creditReducedPaisa: plan.creditReductionPaisa,
+    refundPaisa: addPaisa(paisa(plan.cashPaisa), paisa(plan.storeCreditPaisa)),
+    cashRoundingPaisa: plan.cashRoundingPaisa,
+    pointsReversed,
+    pointsRestored: plan.pointsRestored,
+    reason: body.reason,
+    overrideId: window.needsApproval ? body.approvalId : null,
+    createdBy: context.actor.id,
+  });
+  await returnsRepository.insertReturnItems(tx, itemRows);
+  // ACC-02: the return's journal entry (docs/07 §12).
+  await posting.post(tx, context, {
+    sourceType: "sale_return",
+    sourceId: body.id,
+    businessDate: today,
+    branchId,
+    memo: `Return ${number}`,
+    lines: returnLines({
+      amountPaisa: amount,
+      vatPaisa: vat,
+      cashPaisa: plan.cashPaisa,
+      cashRoundingPaisa: plan.cashRoundingPaisa,
+      storeCreditPaisa: plan.storeCreditPaisa,
+      creditReductionPaisa: plan.creditReductionPaisa,
+      codReductionPaisa: plan.codReductionPaisa,
+      pointsRestoredValuePaisa: plan.pointsRestoredValuePaisa,
+      stockValuePaisa,
+    }),
+  });
+  await returnsRepository.insertReturnRefunds(
+    tx,
+    plan.refunds.map((refund) => ({
+      id: newId(),
+      saleReturnId: body.id,
+      method: refund.againstMethod,
+      refundTo: refund.to,
+      amountPaisa: refund.amountPaisa,
+    })),
+  );
+  await audit.record(tx, context, {
+    action: "sale.returned",
+    entityType: "sale_return",
+    entityId: body.id,
+    branchId,
+    after: {
+      number,
+      saleId,
+      amountPaisa: amount,
+      cashPaisa: plan.cashPaisa,
+      storeCreditPaisa: plan.storeCreditPaisa,
+      creditReducedPaisa: plan.creditReductionPaisa,
+      pointsReversed,
+      pointsRestored: plan.pointsRestored,
+    },
+    reason: body.reason,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------

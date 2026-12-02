@@ -18,7 +18,7 @@ function toDto(view: TerminalView): TerminalDto {
     branch: { id: terminal.branchId, code: view.branchCode, name: view.branchName },
     code: terminal.code,
     name: terminal.name,
-    type: terminal.type,
+    type: terminalsRepository.counterType(terminal.type),
     isActive: terminal.isActive,
     registered: terminal.deviceKeyHash !== null,
     registeredAt: terminal.registeredAt?.toISOString() ?? null,

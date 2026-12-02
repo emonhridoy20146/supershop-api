@@ -56,7 +56,13 @@ export async function terminalCounts(
   const rows = await database
     .select({ branchId: terminals.branchId, terminals: count() })
     .from(terminals)
-    .where(and(inArray(terminals.branchId, [...ids]), eq(terminals.isActive, true)))
+    .where(
+      and(
+        inArray(terminals.branchId, [...ids]),
+        eq(terminals.isActive, true),
+        ne(terminals.type, "online"),
+      ),
+    )
     .groupBy(terminals.branchId);
   for (const row of rows) result.set(row.branchId, row.terminals);
   return result;

@@ -106,7 +106,7 @@ export async function terminals(context: AuthedContext): Promise<PosTerminalDto[
     id: terminal.id,
     code: terminal.code,
     name: terminal.name,
-    type: terminal.type,
+    type: terminalsRepository.counterType(terminal.type),
   }));
 }
 

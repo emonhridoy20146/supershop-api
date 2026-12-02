@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, ne, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { branches, terminals } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
@@ -12,7 +12,8 @@ export async function findTerminal(database: DbOrTx, id: string) {
     .select(columns)
     .from(terminals)
     .innerJoin(branches, eq(branches.id, terminals.branchId))
-    .where(eq(terminals.id, id));
+    // The online-orders counter (D-122) is the API's own: never shown or edited as a counter.
+    .where(and(eq(terminals.id, id), ne(terminals.type, "online")));
   return row;
 }
 
@@ -63,7 +64,7 @@ export async function listTerminals(
   },
 ) {
   if (filters.scope !== "all" && filters.scope.size === 0) return { rows: [], total: 0 };
-  const conditions: (SQL | undefined)[] = [];
+  const conditions: (SQL | undefined)[] = [ne(terminals.type, "online")];
   if (filters.status !== "all")
     conditions.push(eq(terminals.isActive, filters.status === "active"));
   if (filters.branchId) conditions.push(eq(terminals.branchId, filters.branchId));
@@ -99,4 +100,10 @@ export async function listTerminals(
     database.$count(terminals, where),
   ]);
   return { rows, total };
+}
+
+/** A counter's type; the online-orders counter is never listed (the queries leave it out). */
+export function counterType(type: "web" | "desktop" | "online"): "web" | "desktop" {
+  if (type === "online") throw new Error("the online-orders counter is not a POS counter");
+  return type;
 }

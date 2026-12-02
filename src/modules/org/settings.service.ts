@@ -169,7 +169,9 @@ export async function assertMethodsEnabled(
   methods: readonly PaymentMethod[],
   database: DbOrTx = db,
 ): Promise<void> {
-  const enabled = new Set(await getSetting("payments.enabledMethods", branchId, database));
+  const enabled = new Set<PaymentMethod>(
+    await getSetting("payments.enabledMethods", branchId, database),
+  );
   const refused = [...new Set(methods)].filter((method) => !enabled.has(method));
   if (refused.length > 0) {
     throw ruleError(
