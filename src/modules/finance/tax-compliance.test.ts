@@ -1,4 +1,4 @@
-import { businessDateOf } from "@supershop/shared";
+import { businessDateOf, leasePresentValueOf, leaseRents } from "@supershop/shared";
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -221,6 +221,149 @@ describe("leases (FIN-13) and rent withholding (FIN-19)", () => {
     );
     expect(sheet.status).toBe(200);
     expect(sheet.headers["content-type"]).toContain("spreadsheetml");
+  });
+});
+
+describe("lease terms, renewal and early end (D-159, Q-FIN13)", () => {
+  it("escalates rent in advance, re-measures on renewal, and derecognises on termination", async () => {
+    const { headers, branchId, landlordId } = await world();
+    const leaseId = newId();
+    const created = await post(headers, "/leases", {
+      id: leaseId,
+      code: `LA-${newId().slice(-6)}`,
+      description: "Warehouse, Station Road",
+      branchId,
+      landlordId,
+      startOn: "2025-01-01",
+      termMonths: 12,
+      monthlyRentPaisa: 100_000,
+      discountRateBp: 1200,
+      rentTiming: "advance",
+      escalation: { everyMonths: 6, percentBp: 1000 },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const rents = leaseRents({
+      monthlyRentPaisa: 100_000,
+      months: 12,
+      escalation: { everyMonths: 6, percentBp: 1000 },
+    });
+    const pv = leasePresentValueOf({ rents, rateBp: 1200, timing: "advance" });
+    expect(created.body.data).toMatchObject({
+      presentValuePaisa: pv,
+      rentTiming: "advance",
+      escalation: { everyMonths: 6, percentBp: 1000 },
+      rightOfUseCostPaisa: pv,
+    });
+    const schedule = created.body.data.schedule as { rentPaisa: number }[];
+    expect([schedule[0]?.rentPaisa, schedule[6]?.rentPaisa]).toEqual([100_000, 110_000]);
+
+    // Three months booked; rent in advance is billed on the month's first day.
+    for (const month of ["2025-01", "2025-02", "2025-03"]) {
+      await post(headers, "/leases/run", { month }).expect(200);
+    }
+    const [billed] = (
+      await db.execute<{ business_date: string }>(
+        sql`select e.business_date::text from journal_entries e join lease_months m on m.id = e.source_id
+          where e.source_type = 'lease_month' and m.lease_id = ${leaseId} and m.month = '2025-02'`,
+      )
+    ).rows;
+    expect(billed?.business_date).toBe("2025-02-01");
+    const before = (await get(headers, `/leases/${leaseId}`)).body.data;
+
+    // Renewed for 6 more months at ৳1,210 and a revised 15 % rate from April.
+    const renewalId = newId();
+    const renewed = await post(headers, `/leases/${leaseId}/renew`, {
+      id: renewalId,
+      extraMonths: 6,
+      monthlyRentPaisa: 121_000,
+      escalation: null,
+      discountRateBp: 1500,
+      reason: "Extended to the end of the year",
+    });
+    expect(renewed.status, JSON.stringify(renewed.body)).toBe(200);
+    const remaining = [...rents.slice(3), ...Array.from({ length: 6 }, () => 121_000)];
+    const newLiability = leasePresentValueOf({ rents: remaining, rateBp: 1500, timing: "advance" });
+    const adjustment = newLiability - before.liabilityPaisa;
+    expect(renewed.body.data).toMatchObject({
+      termMonths: 18,
+      discountRateBp: 1500,
+      liabilityPaisa: before.liabilityPaisa,
+      rightOfUseCostPaisa: pv + adjustment,
+      changes: [
+        {
+          kind: "renewal",
+          effectiveMonth: "2025-04",
+          liabilityBeforePaisa: before.liabilityPaisa,
+          liabilityAfterPaisa: newLiability,
+          rightOfUseAdjustmentPaisa: adjustment,
+        },
+      ],
+    });
+    const rows = renewed.body.data.schedule as {
+      month: string;
+      openingPaisa: number;
+      closingPaisa: number;
+      depreciationPaisa: number;
+      booked: boolean;
+    }[];
+    expect(rows).toHaveLength(18);
+    expect(rows[3]).toMatchObject({ month: "2025-04", openingPaisa: newLiability, booked: false });
+    expect(rows.at(-1)).toMatchObject({ month: "2026-06", closingPaisa: 0 });
+    expect(rows.reduce((sum, row) => sum + row.depreciationPaisa, 0)).toBe(pv + adjustment);
+    expect(await journal("lease_change", renewalId)).toEqual({
+      lease_liabilities: -adjustment,
+      rou_assets: adjustment,
+    });
+    // Repeating the renewal changes nothing.
+    await post(headers, `/leases/${leaseId}/renew`, {
+      id: renewalId,
+      extraMonths: 6,
+      reason: "Extended to the end of the year",
+    }).expect(200);
+
+    // April booked, then ended from May with ৳500 paid to the landlord for ending early.
+    await post(headers, "/leases/run", { month: "2025-04" }).expect(200);
+    const early = await post(headers, `/leases/${leaseId}/terminate`, {
+      id: newId(),
+      fromMonth: "2025-06",
+      reason: "Moving out",
+    });
+    expect(early.body.error.details.rule).toBe("LEASE_MONTH");
+    const current = (await get(headers, `/leases/${leaseId}`)).body.data;
+    const terminationId = newId();
+    const ended = await post(headers, `/leases/${leaseId}/terminate`, {
+      id: terminationId,
+      fromMonth: "2025-05",
+      penaltyPaisa: 50_000,
+      reason: "Moving out",
+    });
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    const depreciated = current.rightOfUseCostPaisa - current.rightOfUseNetPaisa;
+    const gain = current.liabilityPaisa + depreciated - current.rightOfUseCostPaisa - 50_000;
+    expect(ended.body.data).toMatchObject({
+      status: "terminated",
+      terminatedOn: "2025-04-30",
+      liabilityPaisa: 0,
+      rightOfUseNetPaisa: 0,
+      monthsBooked: 4,
+    });
+    expect(ended.body.data.schedule).toHaveLength(4);
+    expect(await journal("lease_change", terminationId)).toEqual({
+      lease_liabilities: current.liabilityPaisa,
+      rou_accumulated_depreciation: depreciated,
+      rou_assets: -current.rightOfUseCostPaisa,
+      accounts_payable: -50_000,
+      asset_disposal: -gain,
+    });
+    expect(
+      (
+        await post(headers, `/leases/${leaseId}/renew`, {
+          id: newId(),
+          extraMonths: 1,
+          reason: "x",
+        })
+      ).status,
+    ).toBe(409);
   });
 });
 

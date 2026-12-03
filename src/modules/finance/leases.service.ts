@@ -12,20 +12,27 @@ import {
   CONFLICT_REASONS,
   addMonths,
   addPaisa,
-  leaseSchedule,
+  leasePresentValueOf,
+  leaseRents,
+  leaseScheduleOf,
   paisa,
   periodBounds,
   subtractPaisa,
+  type LeaseChangeDto,
   type LeaseDto,
+  type LeaseEscalation,
+  type LeaseRentTiming,
   type LeaseRunResultDto,
   type LeaseTaxRowDto,
   type createLeaseBodySchema,
   type leaseListQuerySchema,
+  type renewLeaseBodySchema,
+  type terminateLeaseBodySchema,
 } from "@supershop/shared";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
-import { db, type DbOrTx } from "../../db/client";
-import { leaseMonths, leases, suppliers } from "../../db/schema";
+import { db, type DbOrTx, type Tx } from "../../db/client";
+import { leaseChanges, leaseMonths, leases, suppliers } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
@@ -47,6 +54,10 @@ function monthOf(startOn: string, offset: number): string {
   return addMonths(`${startOn.slice(0, 7)}-01`, offset).slice(0, 7);
 }
 
+function timingOf(row: LeaseRow): LeaseRentTiming {
+  return row.rentTiming === "advance" ? "advance" : "arrears";
+}
+
 function sum(
   rows: readonly MonthRow[],
   key: "depreciationPaisa" | "principalPaisa" | "interestPaisa" | "rentPaisa",
@@ -60,6 +71,16 @@ async function dtos(
   detail: boolean,
 ): Promise<LeaseDto[]> {
   if (rows.length === 0) return [];
+  const changes = await database
+    .select()
+    .from(leaseChanges)
+    .where(
+      inArray(
+        leaseChanges.leaseId,
+        rows.map((row) => row.id),
+      ),
+    )
+    .orderBy(asc(leaseChanges.createdAt));
   const [months, branches, landlords, users] = await Promise.all([
     database
       .select()
@@ -108,12 +129,34 @@ async function dtos(
       monthlyRentPaisa: row.monthlyRentPaisa,
       discountRateBp: row.discountRateBp,
       presentValuePaisa: row.presentValuePaisa,
+      rentTiming: timingOf(row),
+      escalation: row.escalation ?? null,
+      rightOfUseCostPaisa: row.presentValuePaisa + row.remeasurementPaisa,
+      terminatedOn: row.terminatedOn,
+      changes: changes
+        .filter((change) => change.leaseId === row.id)
+        .map((change): LeaseChangeDto => ({
+          id: change.id,
+          kind: change.kind === "termination" ? "termination" : "renewal",
+          effectiveMonth: change.effectiveMonth,
+          liabilityBeforePaisa: change.liabilityBeforePaisa,
+          liabilityAfterPaisa: change.liabilityAfterPaisa,
+          rightOfUseAdjustmentPaisa: change.rightOfUseAdjustmentPaisa,
+          penaltyPaisa: change.penaltyPaisa,
+          gainPaisa: change.gainPaisa,
+          reason: change.reason,
+          createdAt: change.createdAt.toISOString(),
+        })),
       monthsBooked: booked.length,
-      liabilityPaisa: last ? last.closingPaisa : row.presentValuePaisa,
-      rightOfUseNetPaisa: subtractPaisa(
-        paisa(row.presentValuePaisa),
-        sum(booked, "depreciationPaisa"),
-      ),
+      liabilityPaisa:
+        row.status === "terminated" ? 0 : last ? last.closingPaisa : row.presentValuePaisa,
+      rightOfUseNetPaisa:
+        row.status === "terminated"
+          ? 0
+          : subtractPaisa(
+              paisa(row.presentValuePaisa + row.remeasurementPaisa),
+              sum(booked, "depreciationPaisa"),
+            ),
       status: row.status,
       note: row.note,
       ...(detail
@@ -187,10 +230,23 @@ export async function create(
   if (!landlord || !landlord.isActive) throw invalid("landlordId", "Choose an active supplier");
   const [taken] = await db.select({ id: leases.id }).from(leases).where(eq(leases.code, body.code));
   if (taken) throw invalid("code", "Another lease already uses this code");
-  const { presentValuePaisa, rows } = leaseSchedule({
+  // D-159 (Q-FIN13): escalating rents, paid in arrears or in advance.
+  const rents = leaseRents({
     monthlyRentPaisa: body.monthlyRentPaisa,
     months: body.termMonths,
+    escalation: body.escalation,
+  });
+  const presentValuePaisa = leasePresentValueOf({
+    rents,
     rateBp: body.discountRateBp,
+    timing: body.rentTiming,
+  });
+  const rows = leaseScheduleOf({
+    rents,
+    rateBp: body.discountRateBp,
+    timing: body.rentTiming,
+    liabilityPaisa: presentValuePaisa,
+    rightOfUsePaisa: presentValuePaisa,
   });
   await db.transaction(async (tx) => {
     const journalEntryId = await posting.post(tx, context, {
@@ -215,6 +271,8 @@ export async function create(
       monthlyRentPaisa: body.monthlyRentPaisa,
       discountRateBp: body.discountRateBp,
       presentValuePaisa,
+      rentTiming: body.rentTiming,
+      escalation: body.escalation,
       note: body.note,
       journalEntryId,
       createdBy: context.actor.id,
@@ -259,7 +317,7 @@ export async function bookMonth(context: AuthedContext, month: string): Promise<
   if (due.length === 0) {
     throw ruleError(BUSINESS_RULES.LEASE_MONTH, `No lease has ${month} left to book`);
   }
-  const { to } = periodBounds(month);
+  const { from, to } = periodBounds(month);
   const booked: string[] = [];
   const skipped: LeaseRunResultDto["skipped"][number][] = [];
   for (const { lease, month: row } of due) {
@@ -280,10 +338,12 @@ export async function bookMonth(context: AuthedContext, month: string): Promise<
         }
         return false;
       }
+      // Rent in advance falls due on the month's first day, in arrears on its last.
+      const billedOn = timingOf(lease) === "advance" ? from : to;
       const journalEntryId = await posting.post(tx, context, {
         sourceType: "lease_month",
         sourceId: row.id,
-        businessDate: to,
+        businessDate: billedOn,
         branchId: lease.branchId,
         memo: `Lease ${lease.code} ${month}`,
         lines: [
@@ -298,7 +358,7 @@ export async function bookMonth(context: AuthedContext, month: string): Promise<
       await supplierLedger.post(tx, context, {
         supplierId: lease.landlordId,
         branchId: lease.branchId,
-        businessDate: to,
+        businessDate: billedOn,
         type: "rent",
         refType: "lease_month",
         refId: row.id,
@@ -366,4 +426,268 @@ export async function taxReport(
       differencePaisa: subtractPaisa(rent, book),
     };
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// D-159 (Q-FIN13): renewal (re-measurement) and early termination
+
+type LockedLease = { lease: LeaseRow; months: MonthRow[] };
+
+async function lockLease(tx: Tx, context: AuthedContext, id: string): Promise<LockedLease> {
+  const [lease] = await tx.select().from(leases).where(eq(leases.id, id)).for("update");
+  if (!lease || !isBranchVisible(context, lease.branchId)) throw notFound("Lease");
+  if (lease.status !== "active") {
+    throw conflictError(CONFLICT_REASONS.INVALID_STATE, `This lease has ${lease.status}`, {
+      status: lease.status,
+    });
+  }
+  const months = await tx
+    .select()
+    .from(leaseMonths)
+    .where(eq(leaseMonths.leaseId, id))
+    .orderBy(asc(leaseMonths.monthNo));
+  return { lease, months };
+}
+
+/** What the lease carries now: the liability and the right-of-use asset's cost and net. */
+function carrying({ lease, months }: LockedLease) {
+  const booked = months.filter((month) => month.bookedAt !== null);
+  const last = booked.at(-1);
+  const costPaisa = lease.presentValuePaisa + lease.remeasurementPaisa;
+  const depreciatedPaisa = Number(sum(booked, "depreciationPaisa"));
+  return {
+    booked,
+    open: months.filter((month) => month.bookedAt === null),
+    liabilityPaisa: last ? last.closingPaisa : lease.presentValuePaisa,
+    costPaisa,
+    depreciatedPaisa,
+    netPaisa: costPaisa - depreciatedPaisa,
+  };
+}
+
+/**
+ * Renews (extends) a lease: the months not booked yet and the added ones are re-measured at the
+ * revised rate from the first unbooked month (IFRS 16 §40); the change in the liability adjusts the
+ * right-of-use asset — a decrease beyond the asset's carrying amount is a gain.
+ */
+export async function renew(
+  context: AuthedContext,
+  id: string,
+  body: z.output<typeof renewLeaseBodySchema>,
+): Promise<LeaseDto> {
+  await db.transaction(async (tx) => {
+    const [done] = await tx.select().from(leaseChanges).where(eq(leaseChanges.id, body.id));
+    if (done) {
+      if (done.leaseId !== id) {
+        throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different change has this id");
+      }
+      return;
+    }
+    const locked = await lockLease(tx, context, id);
+    const { lease } = locked;
+    const now = carrying(locked);
+    if (lease.termMonths + body.extraMonths > 720) {
+      throw invalid("extraMonths", "A lease runs at most 60 years");
+    }
+    const lastRent = locked.months.at(-1)?.rentPaisa ?? lease.monthlyRentPaisa;
+    const escalation: LeaseEscalation | null =
+      body.escalation === undefined ? (lease.escalation ?? null) : body.escalation;
+    const rents = [
+      ...now.open.map((month) => month.rentPaisa),
+      ...leaseRents({
+        monthlyRentPaisa: body.monthlyRentPaisa ?? lastRent,
+        months: body.extraMonths,
+        escalation,
+      }),
+    ];
+    const rateBp = body.discountRateBp ?? lease.discountRateBp;
+    const timing = timingOf(lease);
+    const newLiability = Number(leasePresentValueOf({ rents, rateBp, timing }));
+    const change = newLiability - now.liabilityPaisa;
+    // A fall in the liability first comes off the asset; beyond it, it is a gain.
+    const assetChange = change >= 0 ? change : -Math.min(-change, now.netPaisa);
+    const gainPaisa = assetChange - change;
+    const firstNo = (now.booked.at(-1)?.monthNo ?? 0) + 1;
+    const effectiveMonth = monthOf(lease.startOn, firstNo - 1);
+    const rows = leaseScheduleOf({
+      rents,
+      rateBp,
+      timing,
+      liabilityPaisa: newLiability,
+      rightOfUsePaisa: now.netPaisa + assetChange,
+      firstMonthNo: firstNo,
+    });
+    const effectiveOn = periodBounds(effectiveMonth).from;
+    const journalEntryId =
+      change !== 0
+        ? await posting.post(tx, context, {
+            sourceType: "lease_change",
+            sourceId: body.id,
+            businessDate: effectiveOn,
+            branchId: lease.branchId,
+            memo: `Lease ${lease.code} renewed: liability re-measured`,
+            lines:
+              change > 0
+                ? [
+                    { account: "rou_assets", debitPaisa: change },
+                    { account: "lease_liabilities", creditPaisa: change },
+                  ]
+                : [
+                    { account: "lease_liabilities", debitPaisa: -change },
+                    { account: "rou_assets", creditPaisa: -assetChange },
+                    { account: "asset_disposal", creditPaisa: gainPaisa },
+                  ],
+          })
+        : null;
+    for (const month of now.open) {
+      await tx.delete(leaseMonths).where(eq(leaseMonths.id, month.id));
+    }
+    await tx.insert(leaseMonths).values(
+      rows.map((row) => ({
+        id: newId(),
+        leaseId: id,
+        month: monthOf(lease.startOn, row.monthNo - 1),
+        ...row,
+      })),
+    );
+    await tx
+      .update(leases)
+      .set({
+        termMonths: lease.termMonths + body.extraMonths,
+        discountRateBp: rateBp,
+        escalation,
+        remeasurementPaisa: lease.remeasurementPaisa + assetChange,
+      })
+      .where(eq(leases.id, id));
+    await tx.insert(leaseChanges).values({
+      id: body.id,
+      leaseId: id,
+      branchId: lease.branchId,
+      kind: "renewal",
+      effectiveMonth,
+      liabilityBeforePaisa: now.liabilityPaisa,
+      liabilityAfterPaisa: newLiability,
+      rightOfUseAdjustmentPaisa: assetChange,
+      gainPaisa,
+      reason: body.reason,
+      details: { extraMonths: body.extraMonths, rateBp, firstRentPaisa: rents[0] ?? null },
+      journalEntryId,
+      createdBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "lease.renewed",
+      entityType: "lease",
+      entityId: id,
+      branchId: lease.branchId,
+      before: { termMonths: lease.termMonths, liabilityPaisa: now.liabilityPaisa },
+      after: { termMonths: lease.termMonths + body.extraMonths, liabilityPaisa: newLiability },
+      reason: body.reason,
+    });
+  });
+  return get(context, id);
+}
+
+/**
+ * Ends a lease early from `fromMonth`: every earlier month must be booked, no later one is. The
+ * liability and the right-of-use asset come off, a payment for ending early is billed to the
+ * landlord, and the difference is a gain or loss (IFRS 16 §46).
+ */
+export async function terminate(
+  context: AuthedContext,
+  id: string,
+  body: z.output<typeof terminateLeaseBodySchema>,
+): Promise<LeaseDto> {
+  await db.transaction(async (tx) => {
+    const [done] = await tx.select().from(leaseChanges).where(eq(leaseChanges.id, body.id));
+    if (done) {
+      if (done.leaseId !== id) {
+        throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different change has this id");
+      }
+      return;
+    }
+    const locked = await lockLease(tx, context, id);
+    const { lease } = locked;
+    const target = locked.months.find((month) => month.month === body.fromMonth);
+    if (!target) throw invalid("fromMonth", "The lease does not run in that month");
+    const now = carrying(locked);
+    const earlierOpen = now.open.find((month) => month.monthNo < target.monthNo);
+    if (earlierOpen) {
+      throw ruleError(
+        BUSINESS_RULES.LEASE_MONTH,
+        `Book ${earlierOpen.month} first; a lease ends after its used months are booked`,
+        { firstUnbookedMonth: earlierOpen.month },
+      );
+    }
+    if (target.bookedAt !== null) {
+      throw ruleError(BUSINESS_RULES.LEASE_MONTH, `${body.fromMonth} is booked already`, {
+        month: body.fromMonth,
+      });
+    }
+    const endedOn =
+      target.monthNo === 1
+        ? lease.startOn
+        : periodBounds(monthOf(lease.startOn, target.monthNo - 2)).to;
+    // Liability and accumulated depreciation off, the asset's cost off, the payment owed.
+    const gainPaisa = now.liabilityPaisa + now.depreciatedPaisa - now.costPaisa - body.penaltyPaisa;
+    const journalEntryId = await posting.post(tx, context, {
+      sourceType: "lease_change",
+      sourceId: body.id,
+      businessDate: endedOn,
+      branchId: lease.branchId,
+      memo: `Lease ${lease.code} ended early`,
+      lines: [
+        { account: "lease_liabilities", debitPaisa: now.liabilityPaisa },
+        { account: "rou_accumulated_depreciation", debitPaisa: now.depreciatedPaisa },
+        { account: "rou_assets", creditPaisa: now.costPaisa },
+        { account: "accounts_payable", creditPaisa: body.penaltyPaisa },
+        gainPaisa >= 0
+          ? { account: "asset_disposal", creditPaisa: gainPaisa }
+          : { account: "asset_disposal", debitPaisa: -gainPaisa },
+      ],
+    });
+    if (body.penaltyPaisa > 0) {
+      await supplierLedger.post(tx, context, {
+        supplierId: lease.landlordId,
+        branchId: lease.branchId,
+        businessDate: endedOn,
+        type: "rent",
+        refType: "lease_change",
+        refId: body.id,
+        creditPaisa: paisa(body.penaltyPaisa),
+        note: `Ending lease ${lease.code} early`,
+      });
+    }
+    for (const month of now.open) {
+      await tx.delete(leaseMonths).where(eq(leaseMonths.id, month.id));
+    }
+    await tx
+      .update(leases)
+      .set({ status: "terminated", terminatedOn: endedOn })
+      .where(eq(leases.id, id));
+    await tx.insert(leaseChanges).values({
+      id: body.id,
+      leaseId: id,
+      branchId: lease.branchId,
+      kind: "termination",
+      effectiveMonth: body.fromMonth,
+      liabilityBeforePaisa: now.liabilityPaisa,
+      liabilityAfterPaisa: 0,
+      rightOfUseAdjustmentPaisa: -now.netPaisa,
+      penaltyPaisa: body.penaltyPaisa,
+      gainPaisa,
+      reason: body.reason,
+      journalEntryId,
+      createdBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "lease.terminated",
+      entityType: "lease",
+      entityId: id,
+      branchId: lease.branchId,
+      before: { status: lease.status, liabilityPaisa: now.liabilityPaisa },
+      after: { status: "terminated", fromMonth: body.fromMonth, gainPaisa },
+      reason: body.reason,
+    });
+  });
+  return get(context, id);
 }

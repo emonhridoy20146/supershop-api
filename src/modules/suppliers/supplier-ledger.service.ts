@@ -39,6 +39,7 @@ export const SUPPLIER_LEDGER_REF_TYPES = [
   "landed_cost",
   "fixed_asset",
   "lease_month",
+  "lease_change",
   "advance_tax",
 ] as const;
 export type SupplierLedgerRefType = (typeof SUPPLIER_LEDGER_REF_TYPES)[number];

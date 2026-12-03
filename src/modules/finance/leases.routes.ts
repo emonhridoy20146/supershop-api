@@ -7,6 +7,8 @@ import {
   leaseRunBodySchema,
   leaseTaxQuerySchema,
   recordAdvanceTaxBodySchema,
+  renewLeaseBodySchema,
+  terminateLeaseBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -60,6 +62,29 @@ leasesRouter.get(
   async (req, res) => {
     const { query } = input(req, taxSchemas);
     res.json({ data: await leases.taxReport(authedCtx(req), query.fiscalYearStart) });
+  },
+);
+
+// D-159 (Q-FIN13): renewal and early termination.
+const renewSchemas = { params: idParamSchema, body: renewLeaseBodySchema };
+leasesRouter.post(
+  "/:id/renew",
+  requirePermission("asset.manage"),
+  validate(renewSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, renewSchemas);
+    res.json({ data: await leases.renew(authedCtx(req), params.id, body) });
+  },
+);
+
+const terminateSchemas = { params: idParamSchema, body: terminateLeaseBodySchema };
+leasesRouter.post(
+  "/:id/terminate",
+  requirePermission("asset.manage"),
+  validate(terminateSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, terminateSchemas);
+    res.json({ data: await leases.terminate(authedCtx(req), params.id, body) });
   },
 );
 

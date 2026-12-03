@@ -576,6 +576,13 @@ export const leases = pgTable(
     monthlyRentPaisa: paisaColumn().notNull(),
     discountRateBp: integer().notNull(),
     presentValuePaisa: paisaColumn().notNull(),
+    /** D-159 (Q-FIN13): rent in `arrears` (end of month) or `advance` (start of month). */
+    rentTiming: text().notNull().default("arrears"),
+    /** D-159 (Q-FIN13): agreed rent increases ({ everyMonths, percentBp }). */
+    escalation: jsonb().$type<{ everyMonths: number; percentBp: number }>(),
+    /** Right-of-use asset added (or taken off) by renewals. */
+    remeasurementPaisa: paisaColumn().notNull().default(0),
+    terminatedOn: date({ mode: "string" }),
     status: leaseStatus().notNull().default("active"),
     note: text(),
     /** The recognition entry: Dr right-of-use assets / Cr lease liabilities. */
@@ -590,13 +597,49 @@ export const leases = pgTable(
     index("leases_landlord_id_idx").on(t.landlordId),
     index("leases_journal_entry_id_idx").on(t.journalEntryId),
     index("leases_created_by_idx").on(t.createdBy),
-    check("leases_term_ck", sql`${t.termMonths} between 2 and 360`),
+    check("leases_term_ck", sql`${t.termMonths} between 2 and 720`),
+    check("leases_rent_timing_ck", sql`${t.rentTiming} in ('arrears', 'advance')`),
     check("leases_rent_ck", sql`${t.monthlyRentPaisa} > 0 and ${t.presentValuePaisa} > 0`),
     check("leases_rate_ck", sql`${t.discountRateBp} between 0 and 5000`),
   ],
 );
 
 /** The schedule, fixed when the lease is recorded; each month is booked once, in order. */
+/** D-159 (Q-FIN13): renewals (re-measurements) and early terminations of a lease. */
+export const leaseChanges = pgTable(
+  "lease_changes",
+  {
+    id: id(),
+    leaseId: uuid()
+      .notNull()
+      .references(() => leases.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    kind: text().notNull(),
+    effectiveMonth: text().notNull(),
+    liabilityBeforePaisa: paisaColumn().notNull(),
+    liabilityAfterPaisa: paisaColumn().notNull(),
+    rightOfUseAdjustmentPaisa: paisaColumn().notNull().default(0),
+    penaltyPaisa: paisaColumn().notNull().default(0),
+    gainPaisa: paisaColumn().notNull().default(0),
+    reason: text().notNull(),
+    details: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    journalEntryId: uuid().references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("lease_changes_lease_idx").on(t.leaseId, t.createdAt),
+    index("lease_changes_branch_id_idx").on(t.branchId),
+    index("lease_changes_journal_entry_id_idx").on(t.journalEntryId),
+    index("lease_changes_created_by_idx").on(t.createdBy),
+    check("lease_changes_kind_ck", sql`${t.kind} in ('renewal', 'termination')`),
+  ],
+);
+
 export const leaseMonths = pgTable(
   "lease_months",
   {
