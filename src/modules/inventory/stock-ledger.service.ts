@@ -32,7 +32,14 @@ import * as ledgerRepository from "./stock-ledger.repository";
 import type { VariantCostRow } from "./stock-ledger.repository";
 
 export type StockInType =
-  "opening" | "purchase" | "sale_return" | "transfer_in" | "adjustment" | "count" | "repack_in";
+  | "opening"
+  | "purchase"
+  | "sale_return"
+  | "transfer_in"
+  | "adjustment"
+  | "count"
+  | "repack_in"
+  | "production_in";
 
 export type StockOutType =
   | "sale"
@@ -41,7 +48,8 @@ export type StockOutType =
   | "adjustment"
   | "count"
   | "repack_out"
-  | "destruction";
+  | "destruction"
+  | "production_out";
 
 /** The document behind a movement. */
 export interface MovementRef {

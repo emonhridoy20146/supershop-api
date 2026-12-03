@@ -117,8 +117,8 @@ const MOVEMENT_COLUMNS: { key: string; label: string; types: readonly StockMovem
   },
   {
     key: "other",
-    label: "Repacks and other",
-    types: ["opening", "repack_in", "repack_out", "relocation"],
+    label: "Repacks, production and other",
+    types: ["opening", "repack_in", "repack_out", "production_in", "production_out", "relocation"],
   },
 ];
 
