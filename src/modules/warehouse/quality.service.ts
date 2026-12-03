@@ -210,69 +210,15 @@ export async function create(
   if (receipt.status !== "posted") {
     throw ruleError(BUSINESS_RULES.RECEIPT_NOT_POSTED, "Post the receipt before checking it");
   }
-  const row = await db.transaction(async (tx) => {
-    await ledger.lockVariants(tx, receipt.branchId, [item.variantId]);
-    await repository.lockReceiptItem(tx, item.id);
-    const received = item.qtyMilli + item.freeQtyMilli;
-    const totals = (await repository.checkedTotals(tx, [item.id])).get(item.id);
-    const checked = totals ? totals.accept + totals.reject + totals.quarantine : 0;
-    if (checked + body.qtyMilli > received) {
-      throw ruleError(
-        BUSINESS_RULES.QUALITY_QTY_EXCEEDED,
-        `Only ${formatQty(milliQty(received - checked))} of line ${item.lineNo} is left to check`,
-        { receivedMilli: received, checkedMilli: checked },
-      );
-    }
-    const now = new Date();
-    const check = await repository.insertQualityCheck(tx, {
+  const row = await db.transaction((tx) =>
+    recordQualityCheck(tx, context, {
       id: body.id,
-      branchId: receipt.branchId,
-      goodsReceiptItemId: item.id,
+      itemId: item.id,
       result: body.result,
       qtyMilli: body.qtyMilli,
       reason: body.reason,
-      checkedAt: now,
-      checkedBy: context.actor.id,
-    });
-    let movedTo: string | null = null;
-    if (body.result !== "accept") {
-      const target =
-        body.result === "reject"
-          ? await damagedLocation(tx, receipt.branchId)
-          : await quarantineLocation(tx, context, receipt.branchId);
-      await ledger.relocate(tx, context, {
-        branchId: receipt.branchId,
-        fromLocationId: receipt.locationId,
-        toLocationId: target.id,
-        variantId: item.variantId,
-        qtyMilli: body.qtyMilli,
-        batchId: item.batchId,
-        ref: {
-          refType: "quality_check",
-          refId: check.id,
-          businessDate: businessDateOf(now),
-          note: `${body.result === "reject" ? "Rejected" : "Quarantined"} on receipt ${receipt.number ?? ""}`.trim(),
-        },
-      });
-      await putaway.reduceForReceiptItem(tx, item.id, body.qtyMilli);
-      movedTo = target.code;
-    }
-    await audit.record(tx, context, {
-      action: "quality.checked",
-      entityType: "quality_check",
-      entityId: check.id,
-      branchId: receipt.branchId,
-      after: {
-        goodsReceiptId: receipt.id,
-        lineNo: item.lineNo,
-        result: check.result,
-        qtyMilli: check.qtyMilli,
-        reason: check.reason,
-        movedTo,
-      },
-    });
-    return check;
-  });
+    }),
+  );
   return { check: await toDto(db, row), created: true };
 }
 
@@ -393,4 +339,86 @@ export async function receiptSummary(
       };
     }),
   };
+}
+
+/**
+ * Records a check of a posted receipt line inside the caller's transaction (WMS-09): rejected
+ * goods move to damaged, quarantined goods to the quarantine location. Also used when posting a
+ * receipt quarantines lines whose label is not compliant (PUR-12).
+ */
+export async function recordQualityCheck(
+  tx: Tx,
+  context: AuthedContext,
+  body: {
+    readonly id: string;
+    readonly itemId: string;
+    readonly result: "accept" | "reject" | "quarantine";
+    readonly qtyMilli: number;
+    readonly reason: string | null;
+  },
+) {
+  const found = await repository.findReceiptItem(tx, body.itemId);
+  if (!found) throw notFound("Receipt line");
+  const { item, receipt } = found;
+  await ledger.lockVariants(tx, receipt.branchId, [item.variantId]);
+  await repository.lockReceiptItem(tx, item.id);
+  const received = item.qtyMilli + item.freeQtyMilli;
+  const totals = (await repository.checkedTotals(tx, [item.id])).get(item.id);
+  const checked = totals ? totals.accept + totals.reject + totals.quarantine : 0;
+  if (checked + body.qtyMilli > received) {
+    throw ruleError(
+      BUSINESS_RULES.QUALITY_QTY_EXCEEDED,
+      `Only ${formatQty(milliQty(received - checked))} of line ${item.lineNo} is left to check`,
+      { receivedMilli: received, checkedMilli: checked },
+    );
+  }
+  const now = new Date();
+  const check = await repository.insertQualityCheck(tx, {
+    id: body.id,
+    branchId: receipt.branchId,
+    goodsReceiptItemId: item.id,
+    result: body.result,
+    qtyMilli: body.qtyMilli,
+    reason: body.reason,
+    checkedAt: now,
+    checkedBy: context.actor.id,
+  });
+  let movedTo: string | null = null;
+  if (body.result !== "accept") {
+    const target =
+      body.result === "reject"
+        ? await damagedLocation(tx, receipt.branchId)
+        : await quarantineLocation(tx, context, receipt.branchId);
+    await ledger.relocate(tx, context, {
+      branchId: receipt.branchId,
+      fromLocationId: receipt.locationId,
+      toLocationId: target.id,
+      variantId: item.variantId,
+      qtyMilli: body.qtyMilli,
+      batchId: item.batchId,
+      ref: {
+        refType: "quality_check",
+        refId: check.id,
+        businessDate: businessDateOf(now),
+        note: `${body.result === "reject" ? "Rejected" : "Quarantined"} on receipt ${receipt.number ?? ""}`.trim(),
+      },
+    });
+    await putaway.reduceForReceiptItem(tx, item.id, body.qtyMilli);
+    movedTo = target.code;
+  }
+  await audit.record(tx, context, {
+    action: "quality.checked",
+    entityType: "quality_check",
+    entityId: check.id,
+    branchId: receipt.branchId,
+    after: {
+      goodsReceiptId: receipt.id,
+      lineNo: item.lineNo,
+      result: check.result,
+      qtyMilli: check.qtyMilli,
+      reason: check.reason,
+      movedTo,
+    },
+  });
+  return check;
 }

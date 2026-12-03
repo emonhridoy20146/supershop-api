@@ -370,3 +370,35 @@ export const purchaseReturnItems = pgTable(
     ),
   ],
 );
+
+/**
+ * PUR-12 (D-148): what a receipt line's label says, checked against the product master while
+ * the receipt is a draft; `issues` lists what is non-compliant (shared `labelIssues`).
+ */
+export const goodsReceiptLabelChecks = pgTable(
+  "goods_receipt_label_checks",
+  {
+    goodsReceiptItemId: uuid()
+      .primaryKey()
+      .references(() => goodsReceiptItems.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    mrpPaisa: paisaColumn(),
+    mfgDate: date({ mode: "string" }),
+    expiryDate: date({ mode: "string" }),
+    bstiNo: text(),
+    bfsaNo: text(),
+    note: text(),
+    issues: jsonb().$type<string[]>().notNull().default([]),
+    checkedAt: timestamptz().notNull().defaultNow(),
+    checkedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("goods_receipt_label_checks_branch_id_idx").on(t.branchId),
+    index("goods_receipt_label_checks_checked_by_idx").on(t.checkedBy),
+    check("goods_receipt_label_checks_mrp_ck", sql`${t.mrpPaisa} is null or ${t.mrpPaisa} > 0`),
+  ],
+);

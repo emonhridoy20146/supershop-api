@@ -561,6 +561,13 @@
       "when": 1796265866894,
       "tag": "0079_user_scopes_supplier_otp",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1796267565827,
+      "tag": "0080_label_checks_farm",
+      "breakpoints": true
     }
   ]
 }

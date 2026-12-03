@@ -77,6 +77,7 @@ import {
 import * as receiptsRepository from "./goods-receipts.repository";
 import type { GoodsReceiptItemRow, GoodsReceiptRow } from "./goods-receipts.repository";
 import * as purchaseOrders from "./purchase-orders.service";
+import * as labelChecks from "./label-checks.service";
 
 const OWNER_TYPE = "goods_receipt";
 const MAX_ATTACHMENTS = 20;
@@ -856,6 +857,8 @@ export async function post(
       }
     }
     const items = await receiptsRepository.receiptItems(tx, id);
+    // PUR-12: unchecked or non-compliant labels may stop the posting; else they are quarantined.
+    const toQuarantine = await labelChecks.assertPostable(tx, current, items);
     // Restrictions may have been set since the draft (CAT-22: banned packaging is never received).
     await checkLineVariants(
       tx,
@@ -1026,6 +1029,7 @@ export async function post(
     });
     // SRM-07: the notices this receipt was made from are now received.
     await asnLinks.markAsnsReceived(tx, id);
+    await labelChecks.quarantineFailing(tx, context, toQuarantine);
     await audit.record(tx, context, {
       action: "goods_receipt.posted",
       entityType: "goods_receipt",

@@ -49,6 +49,10 @@ export const suppliers = pgTable(
     portalShowStock: boolean().notNull().default(false),
     /** SRM-09: supplies on consignment (its goods stay its own until sold). */
     isConsignment: boolean().notNull().default(false),
+    /** PUR-13: a farmer, onboarded without trade papers (D-148). */
+    isFarmer: boolean().notNull().default(false),
+    /** A farmer's national ID (masked in DTOs without `farm.manage`). */
+    nidNo: text(),
     isActive: boolean().notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

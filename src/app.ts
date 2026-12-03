@@ -118,6 +118,12 @@ import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
 import { departmentsRouter, designationsRouter, employeesRouter } from "./modules/hr/hr.routes";
 import { legalEntitiesRouter } from "./modules/org/legal-entities.routes";
 import {
+  farmBenchmarksRouter,
+  farmCollectionsRouter,
+  farmersRouter,
+  farmPayoutsRouter,
+} from "./modules/procurement/farm.routes";
+import {
   attendanceRouter,
   holidaysRouter,
   leaveRouter,
@@ -311,6 +317,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/departments", departmentsRouter);
   app.use("/api/v1/designations", designationsRouter);
   app.use("/api/v1/legal-entities", legalEntitiesRouter);
+  app.use("/api/v1/farmers", farmersRouter);
+  app.use("/api/v1/farm-benchmarks", farmBenchmarksRouter);
+  app.use("/api/v1/farm-collections", farmCollectionsRouter);
+  app.use("/api/v1/farm-payouts", farmPayoutsRouter);
   app.use("/api/v1/employees", employeesRouter);
   app.use("/api/v1/rosters", rostersRouter);
   app.use("/api/v1/attendance", attendanceRouter);
