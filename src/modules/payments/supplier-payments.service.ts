@@ -302,6 +302,7 @@ export async function create(
       const withheld = await withholding.planForPayment(tx, {
         ruleIds: body.withholdingRuleIds ?? [],
         supplierId: supplier.id,
+        branchId,
         method: body.method,
         amountPaisa: body.amountPaisa,
         businessDate,

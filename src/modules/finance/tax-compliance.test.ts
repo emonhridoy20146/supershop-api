@@ -191,6 +191,18 @@ describe("leases (FIN-13) and rent withholding (FIN-19)", () => {
     const noPsr = await pay(500_000);
     expect(noPsr.status, JSON.stringify(noPsr.body)).toBe(201);
     expect(noPsr.body.data).toMatchObject({ withheldPaisa: 75_000 + 50_000, paidPaisa: 375_000 });
+    // D-159 (Q-FIN18): set to block, the same payment is refused until the PSR is recorded.
+    await request(app)
+      .put("/api/v1/settings/purchasing.psrMissing")
+      .set(headers)
+      .send({ value: "block", branchId })
+      .expect(200);
+    const blocked = await pay(500_000);
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(422);
+    expect(blocked.body.error.details).toMatchObject({
+      rule: "PSR_REQUIRED",
+      field: "withholdingRuleIds.1",
+    });
     const today = businessDateOf(new Date());
     const psr = await request(app)
       .patch(`/api/v1/suppliers/${landlordId}`)
@@ -199,6 +211,7 @@ describe("leases (FIN-13) and rent withholding (FIN-19)", () => {
     expect(psr.status, JSON.stringify(psr.body)).toBe(200);
     expect(psr.body.data.psrValidUntil).toBe("2099-06-30");
     const withPsr = await pay(500_000);
+    expect(withPsr.status, JSON.stringify(withPsr.body)).toBe(201);
     expect(withPsr.body.data).toMatchObject({ withheldPaisa: 75_000 + 25_000, paidPaisa: 400_000 });
     expect(await supplierBalance(landlordId)).toBe(0);
 

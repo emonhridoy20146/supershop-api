@@ -195,6 +195,7 @@ export async function planForPayment(
   input: {
     readonly ruleIds: readonly string[];
     readonly supplierId: string;
+    readonly branchId: string;
     readonly method: SupplierPaymentMethod;
     readonly amountPaisa: number;
     readonly businessDate: string;
@@ -211,6 +212,9 @@ export async function planForPayment(
   const supplier = await suppliersRepository.findSupplier(tx, input.supplierId);
   if (!supplier) throw notFound("Supplier");
   const rules = await repository.rulesById(tx, input.ruleIds);
+  const supplierHasPsr =
+    supplier.psrValidUntil !== null && supplier.psrValidUntil >= input.businessDate;
+  const psrMissing = await getSetting("purchasing.psrMissing", input.branchId, tx);
   const types = new Set<string>();
   return input.ruleIds.map((id, index) => {
     const rule = rules.find((row) => row.id === id);
@@ -233,13 +237,20 @@ export async function planForPayment(
     if (input.amountPaisa < rule.thresholdPaisa) {
       return refuse(`${rule.name} starts at ${formatBDT(paisa(rule.thresholdPaisa))}`);
     }
+    // FIN-18 (D-159, Q-FIN18): a TDS payment to a supplier without a PSR may be refused outright.
+    if (rule.type === "tds" && !supplierHasPsr && psrMissing === "block") {
+      throw ruleError(
+        BUSINESS_RULES.PSR_REQUIRED,
+        `${supplier.name} has no proof of return submission (PSR) covering ${input.businessDate}; record it on the supplier first`,
+        { field: `withholdingRuleIds.${index}`, supplierId: supplier.id },
+      );
+    }
     const rateBp = withholdingRateBp(rule, {
       supplierHasBin: Boolean(supplier.bin),
       supplierHasTin: Boolean(supplier.tin),
       viaBank: input.method !== "cash",
       // FIN-18: TDS needs a PSR covering the payment date, else the higher rate applies.
-      supplierHasPsr:
-        supplier.psrValidUntil !== null && supplier.psrValidUntil >= input.businessDate,
+      supplierHasPsr,
     });
     return { rule, rateBp, amountPaisa: percentOf(paisa(input.amountPaisa), rateBp) };
   });
