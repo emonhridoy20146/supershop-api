@@ -11,7 +11,9 @@ import {
   FIXED_ASSET_STATUSES,
   LANDED_COST_BASES,
   LANDED_COST_TYPES,
+  LEASE_STATUSES,
   LOAN_TYPES,
+  ADVANCE_TAX_KINDS,
   PETTY_CASH_ENTRY_TYPES,
   WITHHOLDING_TYPES,
 } from "@supershop/shared";
@@ -549,4 +551,110 @@ export const landedCostWeights = pgTable(
     weightMilli: milliColumn().notNull(),
   },
   (t) => [check("landed_cost_weights_ck", sql`${t.weightMilli} > 0`)],
+);
+
+// FIN-13 (D-150): leases under IFRS 16 ------------------------------------------------------------
+
+export const leaseStatus = pgEnum("lease_status", LEASE_STATUSES);
+
+export const leases = pgTable(
+  "leases",
+  {
+    id: id(),
+    code: text().notNull().unique("leases_code_uq"),
+    description: text().notNull(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    landlordId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    startOn: date({ mode: "string" }).notNull(),
+    termMonths: integer().notNull(),
+    monthlyRentPaisa: paisaColumn().notNull(),
+    discountRateBp: integer().notNull(),
+    presentValuePaisa: paisaColumn().notNull(),
+    status: leaseStatus().notNull().default("active"),
+    note: text(),
+    /** The recognition entry: Dr right-of-use assets / Cr lease liabilities. */
+    journalEntryId: uuid().references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("leases_branch_id_idx").on(t.branchId),
+    index("leases_landlord_id_idx").on(t.landlordId),
+    index("leases_journal_entry_id_idx").on(t.journalEntryId),
+    index("leases_created_by_idx").on(t.createdBy),
+    check("leases_term_ck", sql`${t.termMonths} between 2 and 360`),
+    check("leases_rent_ck", sql`${t.monthlyRentPaisa} > 0 and ${t.presentValuePaisa} > 0`),
+    check("leases_rate_ck", sql`${t.discountRateBp} between 0 and 5000`),
+  ],
+);
+
+/** The schedule, fixed when the lease is recorded; each month is booked once, in order. */
+export const leaseMonths = pgTable(
+  "lease_months",
+  {
+    id: id(),
+    leaseId: uuid()
+      .notNull()
+      .references(() => leases.id, restrict),
+    monthNo: integer().notNull(),
+    /** `YYYY-MM` */
+    month: text().notNull(),
+    openingPaisa: paisaColumn().notNull(),
+    interestPaisa: paisaColumn().notNull(),
+    rentPaisa: paisaColumn().notNull(),
+    principalPaisa: paisaColumn().notNull(),
+    closingPaisa: paisaColumn().notNull(),
+    depreciationPaisa: paisaColumn().notNull(),
+    bookedAt: timestamptz(),
+    journalEntryId: uuid().references(() => journalEntries.id, restrict),
+  },
+  (t) => [
+    unique("lease_months_uq").on(t.leaseId, t.monthNo),
+    unique("lease_months_month_uq").on(t.leaseId, t.month),
+    index("lease_months_journal_entry_id_idx").on(t.journalEntryId),
+  ],
+);
+
+// FIN-20 (D-150): advance tax collected by suppliers ---------------------------------------------
+
+export const advanceTaxKind = pgEnum("advance_tax_kind", ADVANCE_TAX_KINDS);
+
+export const advanceTaxEntries = pgTable(
+  "advance_tax_entries",
+  {
+    id: id(),
+    kind: advanceTaxKind().notNull(),
+    businessDate: date({ mode: "string" }).notNull(),
+    supplierId: uuid().references(() => suppliers.id, restrict),
+    branchId: uuid().references(() => branches.id, restrict),
+    goodsReceiptId: uuid(),
+    amountPaisa: paisaColumn().notNull(),
+    reference: text().notNull(),
+    note: text(),
+    journalEntryId: uuid()
+      .notNull()
+      .references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("advance_tax_entries_kind_date_idx").on(t.kind, t.businessDate),
+    index("advance_tax_entries_supplier_id_idx").on(t.supplierId),
+    index("advance_tax_entries_branch_id_idx").on(t.branchId),
+    index("advance_tax_entries_journal_entry_id_idx").on(t.journalEntryId),
+    index("advance_tax_entries_created_by_idx").on(t.createdBy),
+    check("advance_tax_entries_amount_ck", sql`${t.amountPaisa} > 0`),
+    check(
+      "advance_tax_entries_kind_ck",
+      sql`(${t.kind} = 'collected') = (${t.supplierId} is not null)`,
+    ),
+  ],
 );

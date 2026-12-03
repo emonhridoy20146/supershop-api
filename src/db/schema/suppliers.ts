@@ -44,6 +44,8 @@ export const suppliers = pgTable(
     bin: text(),
     tin: text(),
     tradeLicenceNo: text(),
+    /** FIN-18: the last day the supplier's PSR (proof of return submission) covers. */
+    psrValidUntil: date({ mode: "string" }),
     paymentTermsDays: integer().notNull().default(0),
     notes: text(),
     portalShowStock: boolean().notNull().default(false),

@@ -237,6 +237,9 @@ export async function planForPayment(
       supplierHasBin: Boolean(supplier.bin),
       supplierHasTin: Boolean(supplier.tin),
       viaBank: input.method !== "cash",
+      // FIN-18: TDS needs a PSR covering the payment date, else the higher rate applies.
+      supplierHasPsr:
+        supplier.psrValidUntil !== null && supplier.psrValidUntil >= input.businessDate,
     });
     return { rule, rateBp, amountPaisa: percentOf(paisa(input.amountPaisa), rateBp) };
   });

@@ -9,6 +9,7 @@ import {
   updateWithholdingRuleBodySchema,
   withholdingListQuerySchema,
   withholdingRuleListQuerySchema,
+  withholdingReturnQuerySchema,
 } from "@supershop/shared";
 import { Router, type Response } from "express";
 import { z } from "zod";
@@ -19,6 +20,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as exportsService from "./book-export.service";
 import * as fiscalYears from "./fiscal-years.service";
+import * as taxCompliance from "./tax-compliance.service";
 import * as withholding from "./withholding.service";
 
 const idSchemas = { params: idParamSchema };
@@ -103,6 +105,22 @@ withholdingsRouter.post(
   async (req, res) => {
     const { body } = input(req, depositSchemas);
     res.json({ data: await withholding.deposit(authedCtx(req), body) });
+  },
+);
+
+const returnSchemas = { query: withholdingReturnQuerySchema };
+/** FIN-18: the quarterly VDS or TDS return, as JSON or a spreadsheet. */
+withholdingsRouter.get(
+  "/quarterly-return",
+  requirePermission("withholding.view"),
+  validate(returnSchemas),
+  async (req, res) => {
+    const { query } = input(req, returnSchemas);
+    if (query.format === "json") {
+      res.json({ data: await taxCompliance.withholdingReturn(authedCtx(req), query) });
+      return;
+    }
+    sendFile(res, await taxCompliance.exportWithholdingReturn(authedCtx(req), query));
   },
 );
 
