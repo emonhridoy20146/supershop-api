@@ -217,11 +217,11 @@ export async function repay(
       );
     }
     if (paidOn < loan.startOn) throw invalid("paidOn", "Before the loan started");
-    const branchId = loan.branchId ?? context.branchId;
-    if (!branchId) throw invalid("cashAccountId", "Choose the branch paying it");
     const cash = await usableAccount(tx, body.cashAccountId, loan.branchId ?? "", {
       allowTill: false,
     });
+    // A business-wide loan is paid from a business-wide account (no branch's drawer is used).
+    const branchId = loan.branchId ?? cash.branchId ?? context.branchId ?? "";
     const total = addPaisa(paisa(next.principalPaisa), paisa(next.interestPaisa));
     await payOut(tx, {
       account: cash,

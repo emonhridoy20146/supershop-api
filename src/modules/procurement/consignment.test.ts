@@ -251,6 +251,9 @@ describe("consignment stock and settlement (SRM-09)", () => {
     // The supplier sees its settlements in the portal; another supplier does not.
     const portal = await supplierUser(owner.headers, supplier.id);
     const stranger = await supplierUser(owner.headers, ownSupplier.id);
+    expect((await get(portal, "/supplier-portal/me")).body.data).toMatchObject({
+      isConsignment: false,
+    });
     const mine = await get(portal, "/supplier-portal/consignment-settlements");
     expect(mine.body.data.map((row: { id: string }) => row.id)).toEqual([id]);
     expect(

@@ -85,6 +85,7 @@ function supplierDto(row: NonNullable<Awaited<ReturnType<typeof repository.suppl
     name: row.name,
     paymentTermsDays: row.payment_terms_days,
     showStock: row.portal_show_stock,
+    isConsignment: row.is_consignment,
   } satisfies PortalSupplierDto;
 }
 

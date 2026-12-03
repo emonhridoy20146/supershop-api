@@ -19,6 +19,7 @@ import { createDefaultLocations } from "../modules/inventory/default-locations";
 import { generatePassword, hashSecret } from "../lib/password";
 import { systemContext } from "../lib/request-context";
 import * as audit from "../modules/audit/audit.service";
+import { settingValue } from "../modules/org/settings.repository";
 import type { DbOrTx, Tx } from "./client";
 import { syncPermissions, syncSystemRoles } from "./permission-catalogue";
 import {
@@ -197,7 +198,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
         id: newId(),
         scope: "global" as const,
         key,
-        value: SETTING_DEFINITIONS[key].defaultValue,
+        value: settingValue(SETTING_DEFINITIONS[key].defaultValue),
       })),
     )
     .onConflictDoNothing()

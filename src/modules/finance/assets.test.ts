@@ -294,6 +294,39 @@ describe("loans (FIN-09)", () => {
     });
     expect(done.body.error.details.rule).toBe("LOAN_INSTALMENT");
     expect((await get(headers, "/loans?status=closed")).body.meta.total).toBe(1);
-    expect((await get(headers, "/loans")).body.meta.total).toBe(0);
+
+    // A business-wide loan is repaid from a business-wide bank account.
+    const headOffice = newId();
+    await post(headers, "/cash-accounts", {
+      id: headOffice,
+      type: "bank",
+      name: "Head office current",
+      branchId: null,
+      bankName: "Sonali Bank",
+      accountNo: "9876543210",
+      openingBalancePaisa: 1_000_000,
+    }).expect(201);
+    const company = newId();
+    await post(headers, "/loans", {
+      id: company,
+      code: "LN-CO-1",
+      type: "owner_loan",
+      lender: "Owner",
+      principalPaisa: 200_000,
+      rateBp: 0,
+      startOn: businessDateOf(new Date()),
+      termMonths: 2,
+      cashAccountId: headOffice,
+    }).expect(201);
+    const paidCompany = await request(app)
+      .post(`/api/v1/loans/${company}/repayments`)
+      .set(owner.headers)
+      .send({ installmentNo: 1, cashAccountId: headOffice });
+    expect(paidCompany.status, JSON.stringify(paidCompany.body)).toBe(200);
+    expect(paidCompany.body.data.outstandingPaisa).toBe(100_000);
+    // Only the business-wide loan is still running.
+    expect(
+      (await get(headers, "/loans")).body.data.map((loan: { code: string }) => loan.code),
+    ).toEqual(["LN-CO-1"]);
   });
 });

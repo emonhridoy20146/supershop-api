@@ -44,8 +44,9 @@ export async function supplier(tx: Tx, supplierId: string) {
     name: string;
     payment_terms_days: number;
     portal_show_stock: boolean;
+    is_consignment: boolean;
   }>(sql`
-    select id, code, name, payment_terms_days, portal_show_stock
+    select id, code, name, payment_terms_days, portal_show_stock, is_consignment
     from suppliers where id = ${supplierId}`);
   return numeric(result.rows)[0];
 }
