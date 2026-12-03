@@ -86,6 +86,24 @@ describe("seedDatabase", () => {
       expect(stored.every((row) => row.scope === "global" && row.branchId === null)).toBe(true);
     }));
 
+  it("gives system roles their default discount limits (D-159)", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      const limits = await tx
+        .select({
+          key: roles.key,
+          line: roles.maxLineDiscountBp,
+          bill: roles.maxBillDiscountBp,
+        })
+        .from(roles);
+      const of = (key: string) => limits.find((row) => row.key === key);
+      expect(of("cashier")).toMatchObject({ line: 500, bill: 200 });
+      expect(of("supervisor")).toMatchObject({ line: 1000, bill: 500 });
+      expect(of("manager")).toMatchObject({ line: 2000, bill: 1000 });
+      expect(of("owner")).toMatchObject({ line: 10_000, bill: 10_000 });
+      expect(of("picker")).toMatchObject({ line: 0, bill: 0 });
+    }));
+
   it("gives system roles their default permissions and the owner all staff permissions", () =>
     withRollback(async (tx) => {
       await seedDatabase(tx, OPTIONS);

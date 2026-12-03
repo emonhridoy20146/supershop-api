@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ROLE_DISCOUNT_LIMITS,
   DEFAULT_ROLE_PERMISSIONS,
   OWNER_ROLE,
   PERMISSIONS,
@@ -67,6 +68,7 @@ export async function syncSystemRoles(tx: DbOrTx): Promise<{ created: string[]; 
     const [existing] = await tx.select().from(roles).where(eq(roles.key, definition.key));
     if (!existing) {
       const id = newId();
+      const limits = DEFAULT_ROLE_DISCOUNT_LIMITS[definition.key as Role];
       await tx.insert(roles).values({
         id,
         key: definition.key,
@@ -74,6 +76,8 @@ export async function syncSystemRoles(tx: DbOrTx): Promise<{ created: string[]; 
         description: definition.description,
         audience: definition.audience,
         isSystem: true,
+        maxLineDiscountBp: limits?.lineBp ?? 0,
+        maxBillDiscountBp: limits?.billBp ?? 0,
       });
       await grant(tx, id, defaults);
       created.push(definition.key);
