@@ -6,7 +6,9 @@ import { db } from "../../db/client";
 import { products, variantBranch, variantCosts } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { uniqueBranchCode } from "../../test/builders";
+import { systemContext } from "../../lib/request-context";
 import { insertTestVariant } from "../inventory/test-helpers";
+import { applyOne } from "../pricing/price-changes.service";
 import { app, scene, staff, type Headers } from "../purchasing/test-support";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
@@ -21,15 +23,21 @@ function entityCode(): string {
     .slice(-6)}`;
 }
 
-async function bakery(headers: Headers, vatRegistered: boolean) {
+async function bakery(headers: Headers, vatRegistered: boolean, bin = "0001234567890") {
   const entityId = newId();
-  await post(headers, "/legal-entities", {
+  const entity = await post(headers, "/legal-entities", {
     id: entityId,
     code: entityCode(),
-    name: vatRegistered ? "Bakery Foods" : "Small Bakery",
-    bin: vatRegistered ? "0001234567890" : null,
+    name:
+      bin === "0001234567890"
+        ? vatRegistered
+          ? "Bakery Foods"
+          : "Small Bakery"
+        : `Bun House ${bin}`,
+    bin: vatRegistered ? bin : null,
     vatRegistered,
-  }).expect(201);
+  });
+  expect(entity.status, JSON.stringify(entity.body)).toBe(201);
   const branchId = newId();
   await post(headers, "/branches", {
     id: branchId,
@@ -198,6 +206,107 @@ describe("Mushak-4.3 input-output coefficients (VAT-13)", () => {
     ).not.toContain(newer);
     const again = await post(headers, `/vat-coefficients/${older}/cancel`, { reason: "x" });
     expect(again.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
+  });
+
+  it("refuses a price below the declared price until a new declaration is filed (D-159, Q-VAT13)", async () => {
+    const { owner } = await scene();
+    const branchId = await bakery(
+      owner.headers,
+      true,
+      `0002${newId()
+        .replace(/[^0-9]/g, "")
+        .slice(-9)
+        .padStart(9, "0")}`,
+    );
+    const headers = { ...owner.headers, "x-branch-id": branchId };
+    const bread = await insertTestVariant(db, { name: "Milk bun", pricePaisa: 3_000 });
+    await db.update(products).set({ vatRateBp: 1500 }).where(eq(products.id, bread.productId));
+    const flour = await insertTestVariant(db, { name: "Bun flour", saleType: "weight" });
+    const declare = async (unitCostPaisa: number, effectiveFrom: string) => {
+      const id = newId();
+      const created = await post(headers, "/vat-coefficients", {
+        id,
+        branchId,
+        outputVariantId: bread.variantId,
+        outputQtyMilli: 100_000,
+        effectiveFrom,
+        inputs: [{ variantId: flour.variantId, qtyMilli: 25_000, unitCostPaisa }],
+        valueAdditions: [{ kind: "labour", amountPaisa: 40_000 }],
+      });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      await post(headers, `/vat-coefficients/${id}/submit`, {
+        submittedOn: businessDateOf(new Date()),
+        reference: `CVAT-${id.slice(-4)}`,
+      }).expect(200);
+      return created.body.data as { id: string; unitPricePaisa: number };
+    };
+    // ৳6,000 per kg flour × 25 kg + ৳400 labour per 100 buns = ৳19.00 a bun excluding VAT.
+    const first = await declare(6_000, "2026-11-01");
+    expect(first.unitPricePaisa).toBe(1_900);
+    const change = (body: object) =>
+      post(headers, "/price-changes", { id: newId(), variantId: bread.variantId, ...body });
+
+    // ৳21 incl. 15 % VAT is ৳18.26 excluding VAT: refused at the branch, and as a base price
+    // (the branch has no price of its own), and as a price group's price.
+    const branchCut = await change({ branchId, newPricePaisa: 2_100 });
+    expect(branchCut.status, JSON.stringify(branchCut.body)).toBe(422);
+    expect(branchCut.body.error.details).toMatchObject({
+      rule: "PRICE_BELOW_DECLARED",
+      field: "newPricePaisa",
+      declarations: [
+        {
+          coefficientId: first.id,
+          branchId,
+          declaredUnitPricePaisa: 1_900,
+          sellingPriceExVatPaisa: 1_826,
+          minimumPricePaisa: 2_185,
+        },
+      ],
+    });
+    expect((await change({ newPricePaisa: 2_100 })).body.error.details.rule).toBe(
+      "PRICE_BELOW_DECLARED",
+    );
+    // ৳21.85 is the lowest price the declaration allows.
+    await change({ branchId, newPricePaisa: 2_185 }).expect(201);
+    // With the branch's own price set, a base price cut no longer sells below it there.
+    const baseCut = await change({ newPricePaisa: 2_000 });
+    expect(baseCut.status, JSON.stringify(baseCut.body)).toBe(201);
+    // A scheduled cut is checked against the declaration in force on its day.
+    const later = new Date(Date.now() + 40 * 24 * 3_600_000);
+    const scheduled = await change({ branchId, newPricePaisa: 2_000, effectiveAt: later });
+    expect(scheduled.body.error.details.rule).toBe("PRICE_BELOW_DECLARED");
+
+    // A new declaration starting before that day allows it.
+    const tomorrow = businessDateOf(new Date(Date.now() + 24 * 3_600_000));
+    const second = await declare(4_800, tomorrow);
+    expect(second.unitPricePaisa).toBe(1_600);
+    const allowed = await change({ branchId, newPricePaisa: 2_000, effectiveAt: later });
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(201);
+    // Today the first declaration is still in force.
+    expect((await change({ branchId, newPricePaisa: 2_000 })).body.error.details.rule).toBe(
+      "PRICE_BELOW_DECLARED",
+    );
+
+    // Set to warn only, the cut goes through (the price check flags it); a scheduled cut that
+    // falls below once refusing is back fails when due.
+    await put(headers, "/settings/sales.belowDeclaredPrice", { value: "warn" }).expect(200);
+    let failing: string;
+    try {
+      await change({ branchId, newPricePaisa: 2_000 }).expect(201);
+      const scheduledLow = await change({ branchId, newPricePaisa: 1_500, effectiveAt: later });
+      expect(scheduledLow.status, JSON.stringify(scheduledLow.body)).toBe(201);
+      failing = scheduledLow.body.data.id;
+    } finally {
+      await put(headers, "/settings/sales.belowDeclaredPrice", { value: "refuse" }).expect(200);
+    }
+    expect(await applyOne(systemContext("test-run"), failing, later)).toBe("failed");
+    const failed = await get(headers, `/price-changes?variantId=${bread.variantId}&status=failed`);
+    expect(failed.body.data).toEqual([
+      expect.objectContaining({
+        id: failing,
+        failureReason: expect.stringContaining("Mushak-4.3 declared price"),
+      }),
+    ]);
   });
 
   it("refuses submission for an entity without VAT registration, and stays in branch scope", async () => {

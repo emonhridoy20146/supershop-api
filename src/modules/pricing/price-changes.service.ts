@@ -1,6 +1,7 @@
 import {
   BUSINESS_RULES,
   businessDateEnd,
+  businessDateOf,
   businessDateStart,
   CONFLICT_REASONS,
   formatBDT,
@@ -15,7 +16,9 @@ import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as variantsRepository from "../catalog/variants.repository";
 import type { VariantRow } from "../catalog/variants.repository";
+import { getSetting } from "../org/settings.service";
 import { checkBranchAccess } from "../users/access.service";
+import { declaredPriceProblems } from "../vat/vat-coefficients.service";
 import * as priceChangesRepository from "./price-changes.repository";
 import * as groupsRepository from "./price-groups.repository";
 import { assertCompanyWide } from "./price-groups.service";
@@ -132,6 +135,35 @@ function sameLine(row: PriceChangeRow, line: PriceChangeLine): boolean {
   );
 }
 
+/**
+ * D-159 (Q-VAT13): the problem with a price below a Mushak-4.3 declaration in force on the day it
+ * takes effect, when the business refuses such prices (`sales.belowDeclaredPrice`).
+ */
+async function declaredPriceProblem(
+  tx: Tx,
+  change: {
+    readonly variantId: string;
+    readonly branchId: string | null;
+    readonly priceGroupId: string | null;
+    readonly newPricePaisa: number | null;
+  },
+  at: Date,
+) {
+  if ((await getSetting("sales.belowDeclaredPrice", undefined, tx)) !== "refuse") return null;
+  const [first, ...rest] = await declaredPriceProblems(tx, {
+    variantId: change.variantId,
+    branchId: change.branchId,
+    priceGroupId: change.priceGroupId,
+    pricePaisa: change.newPricePaisa,
+    date: businessDateOf(at),
+  });
+  if (!first) return null;
+  return {
+    message: `${formatBDT(paisa(change.newPricePaisa ?? 0))} is below the Mushak-4.3 declared price (${formatBDT(paisa(first.declaredUnitPricePaisa))} excluding VAT, at least ${formatBDT(paisa(first.minimumPricePaisa))} with VAT); file a new declaration first`,
+    problems: [first, ...rest],
+  };
+}
+
 function mrpProblem(variant: VariantRow, newPricePaisa: number | null): string | null {
   if (newPricePaisa === null || variant.mrpPaisa === null || newPricePaisa <= variant.mrpPaisa) {
     return null;
@@ -230,6 +262,20 @@ async function writeChange(
       sku: variant.sku,
       mrpPaisa: variant.mrpPaisa,
       pricePaisa: line.newPricePaisa,
+    });
+  }
+  const declared = await declaredPriceProblem(
+    tx,
+    { ...line, priceGroupId: groupOf(line) },
+    options.effectiveAt ?? options.now,
+  );
+  if (declared) {
+    throw ruleError(BUSINESS_RULES.PRICE_BELOW_DECLARED, declared.message, {
+      field: `${options.path}newPricePaisa`,
+      variantId: variant.id,
+      sku: variant.sku,
+      pricePaisa: line.newPricePaisa,
+      declarations: declared.problems,
     });
   }
   await assertGroups(tx, context, [groupOf(line)]);
@@ -494,7 +540,7 @@ export interface DueRunResult {
  * Applies one due change in its own transaction. Returns null when another worker has it or it
  * is no longer scheduled. A change whose price is now above the MRP is marked failed instead.
  */
-async function applyOne(
+export async function applyOne(
   context: RequestContext,
   id: string,
   now: Date,
@@ -512,7 +558,9 @@ async function applyOne(
     const problem =
       group && !group.isActive
         ? `Price group ${group.code} was deactivated before the change was due`
-        : mrpProblem(variant, change.newPricePaisa);
+        : (mrpProblem(variant, change.newPricePaisa) ??
+          (await declaredPriceProblem(tx, change, now))?.message ??
+          null);
     if (problem) {
       await priceChangesRepository.updateChange(tx, id, {
         status: "failed",

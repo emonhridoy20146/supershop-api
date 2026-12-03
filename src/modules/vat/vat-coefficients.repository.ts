@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   products,
@@ -198,4 +199,53 @@ export async function sellingPrices(
     if (price !== undefined) result.set(`${pair.branchId}:${pair.variantId}`, price);
   }
   return result;
+}
+
+/**
+ * The declarations of these SKUs in force on `date`, per branch and SKU: submitted and started,
+ * or superseded by one that has not started by then.
+ */
+export async function inForceOn(
+  database: DbOrTx,
+  variantIds: readonly string[],
+  date: string,
+): Promise<{ id: string; branchId: string; outputVariantId: string; unitPricePaisa: number }[]> {
+  if (variantIds.length === 0) return [];
+  const successor = alias(vatCoefficients, "successor");
+  return database
+    .selectDistinctOn([vatCoefficients.branchId, vatCoefficients.outputVariantId], {
+      id: vatCoefficients.id,
+      branchId: vatCoefficients.branchId,
+      outputVariantId: vatCoefficients.outputVariantId,
+      unitPricePaisa: vatCoefficients.unitPricePaisa,
+    })
+    .from(vatCoefficients)
+    .leftJoin(successor, eq(successor.id, vatCoefficients.supersededById))
+    .where(
+      and(
+        inArray(vatCoefficients.outputVariantId, [...new Set(variantIds)]),
+        lte(vatCoefficients.effectiveFrom, date),
+        or(
+          eq(vatCoefficients.status, "submitted"),
+          and(eq(vatCoefficients.status, "superseded"), gt(successor.effectiveFrom, date)),
+        ),
+      ),
+    )
+    .orderBy(
+      vatCoefficients.branchId,
+      vatCoefficients.outputVariantId,
+      desc(vatCoefficients.effectiveFrom),
+    );
+}
+
+/** The SKU's branch price overrides that are set. */
+export async function overriddenBranches(
+  database: DbOrTx,
+  variantId: string,
+): Promise<Set<string>> {
+  const rows = await database
+    .select({ branchId: variantBranch.branchId })
+    .from(variantBranch)
+    .where(and(eq(variantBranch.variantId, variantId), isNotNull(variantBranch.pricePaisa)));
+  return new Set(rows.map((row) => row.branchId));
 }

@@ -11,6 +11,7 @@ import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
   VALUE_ADDITION_KIND_LABELS,
+  addPaisa,
   businessDateOf,
   coefficientTotals,
   formatBDT,
@@ -18,6 +19,7 @@ import {
   formatQty,
   milliQty,
   paisa,
+  percentOf,
   subtractPaisa,
   vatFromInclusive,
   type VatCoefficientDto,
@@ -445,6 +447,70 @@ export async function priceCheck(
       ];
     })
     .sort((a, b) => a.differencePaisa - b.differencePaisa);
+}
+
+/** A new selling price that, excluding VAT, falls below a Mushak-4.3 declaration in force. */
+export interface DeclaredPriceProblem {
+  readonly coefficientId: string;
+  readonly branchId: string;
+  readonly declaredUnitPricePaisa: number;
+  readonly sellingPriceExVatPaisa: number;
+  /** The lowest VAT-inclusive price the declaration allows. */
+  readonly minimumPricePaisa: number;
+}
+
+/**
+ * D-159 (Q-VAT13): the branches where `pricePaisa` would sell the SKU below its declared price on
+ * `date`. A branch price counts at that branch; a base price at every declaring branch without an
+ * override of its own; a price group's price at every declaring branch.
+ */
+export async function declaredPriceProblems(
+  database: DbOrTx,
+  change: {
+    readonly variantId: string;
+    readonly branchId: string | null;
+    readonly priceGroupId: string | null;
+    readonly pricePaisa: number | null;
+    readonly date: string;
+  },
+): Promise<DeclaredPriceProblem[]> {
+  if (change.pricePaisa === null) return [];
+  const declared = (await repository.inForceOn(database, [change.variantId], change.date)).filter(
+    (row) => change.branchId === null || row.branchId === change.branchId,
+  );
+  if (declared.length === 0) return [];
+  const overridden =
+    change.branchId === null && change.priceGroupId === null
+      ? await repository.overriddenBranches(database, change.variantId)
+      : new Set<string>();
+  const facts = (await repository.variantFacts(database, [change.variantId])).get(change.variantId);
+  if (!facts) return [];
+  const price = paisa(change.pricePaisa);
+  const exVat = subtractPaisa(price, vatFromInclusive(price, facts.vatRateBp));
+  return declared
+    .filter((row) => !overridden.has(row.branchId) && exVat < row.unitPricePaisa)
+    .map((row) => ({
+      coefficientId: row.id,
+      branchId: row.branchId,
+      declaredUnitPricePaisa: row.unitPricePaisa,
+      sellingPriceExVatPaisa: exVat,
+      minimumPricePaisa: minimumInclusivePrice(row.unitPricePaisa, facts.vatRateBp),
+    }));
+}
+
+/** The lowest VAT-inclusive price whose VAT-exclusive part is at least `exVatPaisa`. */
+function minimumInclusivePrice(exVatPaisa: number, vatRateBp: number): number {
+  let price = addPaisa(paisa(exVatPaisa), percentOf(paisa(exVatPaisa), vatRateBp));
+  // Rounding of the inclusive split can leave the first guess a paisa short or long.
+  while (subtractPaisa(price, vatFromInclusive(price, vatRateBp)) < exVatPaisa) {
+    price = addPaisa(price, paisa(1));
+  }
+  for (;;) {
+    const lower = subtractPaisa(price, paisa(1));
+    if (lower < 0 || subtractPaisa(lower, vatFromInclusive(lower, vatRateBp)) < exVatPaisa) break;
+    price = lower;
+  }
+  return price;
 }
 
 /** The declaration printed in the Mushak-4.3 layout. */
