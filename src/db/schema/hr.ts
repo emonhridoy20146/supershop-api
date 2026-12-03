@@ -8,6 +8,7 @@ import {
   ATTENDANCE_STATUSES,
   EMPLOYEE_GENDERS,
   EMPLOYEE_STATUSES,
+  FINAL_SETTLEMENT_STATUSES,
   HR_CASE_STATUSES,
   LEAVE_REQUEST_STATUSES,
   PAYROLL_RUN_STATUSES,
@@ -349,6 +350,8 @@ export const payrollRuns = pgTable(
     period: text().notNull(),
     branchId: uuid().references(() => branches.id, restrict),
     status: payrollRunStatus().notNull().default("draft"),
+    /** The run pays a festival bonus to those with the service for it (D-145). */
+    festivalBonus: boolean().notNull().default(false),
     grossPaisa: paisaColumn().notNull().default(0),
     deductionsPaisa: paisaColumn().notNull().default(0),
     netPaisa: paisaColumn().notNull().default(0),
@@ -362,10 +365,9 @@ export const payrollRuns = pgTable(
     paidAt: timestamptz(),
   },
   (t) => [
-    uniqueIndex("payroll_runs_period_uq").on(
-      t.period,
-      sql`coalesce(${t.branchId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
-    ),
+    uniqueIndex("payroll_runs_period_uq")
+      .on(t.period, sql`coalesce(${t.branchId}, '00000000-0000-0000-0000-000000000000'::uuid)`)
+      .where(sql`${t.status} <> 'cancelled'`),
     index("payroll_runs_branch_id_idx").on(t.branchId),
     index("payroll_runs_journal_entry_id_idx").on(t.journalEntryId),
     index("payroll_runs_created_by_idx").on(t.createdBy),
@@ -490,6 +492,72 @@ export const commissionEarnings = pgTable(
     index("commission_earnings_payslip_id_idx").on(t.payslipId),
     check("commission_earnings_amount_ck", sql`${t.amountPaisa} >= 0`),
   ],
+);
+
+export const finalSettlementStatus = pgEnum(
+  "final_settlement_status",
+  FINAL_SETTLEMENT_STATUSES,
+);
+
+/** HRM-10: the dues on separation — salary not yet paid, leave, service benefit, notice. */
+export const finalSettlements = pgTable(
+  "final_settlements",
+  {
+    id: id(),
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    separationType: separationType().notNull(),
+    leftOn: date({ mode: "string" }).notNull(),
+    serviceYears: integer().notNull(),
+    grossPaisa: paisaColumn().notNull(),
+    deductionsPaisa: paisaColumn().notNull(),
+    netPaisa: paisaColumn().notNull(),
+    status: finalSettlementStatus().notNull().default("draft"),
+    /** HRM-16: final dues within 30 working days of the last day. */
+    payByOn: date({ mode: "string" }).notNull(),
+    note: text(),
+    journalEntryId: uuid().references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    approvedAt: timestamptz(),
+    approvedBy: uuid().references(() => users.id, restrict),
+    paidAt: timestamptz(),
+    paymentRef: text(),
+  },
+  (t) => [
+    uniqueIndex("final_settlements_live_uq")
+      .on(t.employeeId)
+      .where(sql`${t.status} <> 'cancelled'`),
+    index("final_settlements_employee_id_idx").on(t.employeeId),
+    index("final_settlements_branch_status_idx").on(t.branchId, t.status),
+    index("final_settlements_journal_entry_id_idx").on(t.journalEntryId),
+    index("final_settlements_created_by_idx").on(t.createdBy),
+    index("final_settlements_approved_by_idx").on(t.approvedBy),
+    check(
+      "final_settlements_amounts_ck",
+      sql`${t.grossPaisa} >= 0 and ${t.deductionsPaisa} >= 0 and ${t.netPaisa} = ${t.grossPaisa} - ${t.deductionsPaisa}`,
+    ),
+    check("final_settlements_years_ck", sql`${t.serviceYears} >= 0`),
+  ],
+);
+
+/** Earnings (positive) and deductions (negative) of a final settlement. */
+export const finalSettlementLines = pgTable(
+  "final_settlement_lines",
+  {
+    id: id(),
+    settlementId: uuid()
+      .notNull()
+      .references(() => finalSettlements.id, restrict),
+    code: text().notNull(),
+    label: text().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+  },
+  (t) => [index("final_settlement_lines_settlement_idx").on(t.settlementId)],
 );
 
 /** HRM-14/18: written consents the law asks for (night work for women, digital wages). */

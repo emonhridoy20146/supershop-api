@@ -124,6 +124,12 @@ import {
   rostersRouter,
 } from "./modules/hr/time.routes";
 import {
+  advancesRouter,
+  payrollRunsRouter,
+  payslipsRouter,
+  settlementsRouter,
+} from "./modules/hr/payroll.routes";
+import {
   debitNotesRouter,
   rebatesRouter,
   supplierClaimsRouter,
@@ -309,6 +315,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/leave-types", leaveTypesRouter);
   app.use("/api/v1/leave", leaveRouter);
   app.use("/api/v1/holidays", holidaysRouter);
+  app.use("/api/v1/payroll-runs", payrollRunsRouter);
+  app.use("/api/v1/payslips", payslipsRouter);
+  app.use("/api/v1/employee-advances", advancesRouter);
+  app.use("/api/v1/final-settlements", settlementsRouter);
   app.use("/api/v1/supplier-documents", supplierDocumentsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);

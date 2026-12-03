@@ -540,6 +540,13 @@
       "when": 1796255969308,
       "tag": "0076_hr_core",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796259481244,
+      "tag": "0077_payroll_settlements",
+      "breakpoints": true
     }
   ]
 }
