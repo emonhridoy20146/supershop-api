@@ -102,6 +102,17 @@ attendanceRouter.get(
 );
 
 const clockSchemas = { body: clockBodySchema };
+attendanceRouter.get(
+  "/me",
+  requirePermission("hr.self"),
+  validate(listSchemas),
+  async (req, res) => {
+    const { query } = input(req, listSchemas);
+    const { rows, total } = await time.ownAttendance(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
 attendanceRouter.post(
   "/clock",
   requirePermission("hr.self"),

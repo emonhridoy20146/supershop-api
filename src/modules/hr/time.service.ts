@@ -485,6 +485,21 @@ export async function listAttendance(
   return { rows: await attendanceDtos(db, result.rows), total: result.total };
 }
 
+/** HRM-11: the caller's own attendance (self-service). */
+export async function ownAttendance(
+  context: AuthedContext,
+  query: z.output<typeof attendanceQuerySchema>,
+): Promise<{ rows: AttendanceDto[]; total: number }> {
+  const employee = await ownEmployee(context);
+  const { page, pageSize, sort, status, from, to } = query;
+  const result = await repository.listAttendance(
+    db,
+    { scope: "all", employeeId: employee.id, status, from, to },
+    { page, pageSize, sort },
+  );
+  return { rows: await attendanceDtos(db, result.rows), total: result.total };
+}
+
 const DEVICE_CODE = [
   "no",
   "ac-no",

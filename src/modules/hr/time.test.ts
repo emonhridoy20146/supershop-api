@@ -121,6 +121,13 @@ describe("rosters and attendance (HRM-03, HRM-04, HRM-13, INT-07)", () => {
     expect(again.body.error.details.rule).toBe("CLOCK_STATE");
     const out = await post(jamal.headers, "/attendance/clock", { action: "out", source: "pos" });
     expect(out.body.data.clockOut).not.toBeNull();
+    // Self-service: one's own attendance, without attendance.view.
+    const own = await get(jamal.headers, `/attendance/me?from=${today}&to=${today}`);
+    expect(own.status, JSON.stringify(own.body)).toBe(200);
+    expect(own.body.data).toEqual([
+      expect.objectContaining({ id: clockedIn.body.data.id, status: "late" }),
+    ]);
+    expect((await get(jamal.headers, "/attendance")).status).toBe(403);
 
     // A phone clock-in without a set area waits for approval; with one, it must be inside.
     const phone = await post(rahima.headers, "/attendance/clock", {
