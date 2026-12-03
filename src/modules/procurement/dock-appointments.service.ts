@@ -13,6 +13,7 @@ import {
   businessDateOf,
   dockSlots,
   type DockAppointmentDto,
+  type DockBranchDto,
   type DockSlot,
   type bookDockAppointmentBodySchema,
   type dockAppointmentListQuerySchema,
@@ -68,6 +69,29 @@ export async function slots(branchId: string, date: string): Promise<DockSlot[]>
   if (!branch?.isActive) throw notFound("Branch");
   const config = await getSetting("purchasing.dock", branchId);
   return dockSlots(config, date, await dayBookings(db, branchId, date));
+}
+
+/** Active branches whose dock takes bookings (reference data: no supplier rows). */
+export async function bookableBranches(): Promise<DockBranchDto[]> {
+  const rows = await db
+    .select({ id: branches.id, code: branches.code, name: branches.name })
+    .from(branches)
+    .where(eq(branches.isActive, true))
+    .orderBy(asc(branches.code));
+  const out: DockBranchDto[] = [];
+  for (const row of rows) {
+    const config = await getSetting("purchasing.dock", row.id);
+    if (!config.enabled) continue;
+    out.push({
+      ...row,
+      slotMinutes: config.slotMinutes,
+      opensAt: config.opensAt,
+      closesAt: config.closesAt,
+      closedWeekdays: config.closedWeekdays,
+      bookAheadDays: config.bookAheadDays,
+    });
+  }
+  return out;
 }
 
 export async function dtos(database: DbOrTx, rows: readonly Row[]): Promise<DockAppointmentDto[]> {

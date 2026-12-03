@@ -3,8 +3,11 @@
  * appointments (SUP-16) and product proposals (SUP-13). Reads run inside `asSupplier()` (RLS);
  * writes run as the application role, scoped to the signed-in supplier.
  */
+import { businessDateOf } from "@supershop/shared";
 import type {
   DockAppointmentDto,
+  DockBranchDto,
+  PortalCatalogItemDto,
   PortalPriceListDto,
   ProductProposalDto,
   bookDockAppointmentBodySchema,
@@ -112,7 +115,52 @@ export async function proposeCosts(
   return { priceList: await myPriceList(supplierId, id), created };
 }
 
+/** The products the supplier supplies, with the cost in force (no stock or sales figures). */
+export async function catalog(context: AuthedContext): Promise<PortalCatalogItemDto[]> {
+  const supplierId = await supplierIdOf(context);
+  const today = businessDateOf(new Date());
+  return asSupplier(supplierId, async (tx) => {
+    const result = await tx.execute<{
+      variant_id: string;
+      sku: string;
+      name: string;
+      product_name: string;
+      unit_code: string | null;
+      supplier_sku: string | null;
+      cost: string | null;
+    }>(sql`
+      select v.id as variant_id, v.sku, v.name, p.name as product_name, u.code as unit_code,
+        sp.supplier_sku,
+        (select i.cost_paisa from supplier_price_list_items i
+          join supplier_price_lists l on l.id = i.price_list_id
+          where l.supplier_id = ${supplierId} and l.status = 'approved'
+            and l.effective_from <= ${today}::date and i.variant_id = v.id
+          order by l.effective_from desc, l.created_at desc limit 1)::text as cost
+      from supplier_products sp
+      join variants v on v.id = sp.variant_id
+      join products p on p.id = v.product_id
+      left join units u on u.id = p.base_unit_id
+      where sp.supplier_id = ${supplierId} and v.status = 'active' and p.status = 'active'
+      order by p.name, v.sku`);
+    return result.rows.map((row) => ({
+      variantId: row.variant_id,
+      sku: row.sku,
+      name: row.name,
+      productName: row.product_name,
+      unitCode: row.unit_code,
+      supplierSku: row.supplier_sku,
+      currentCostPaisa: row.cost === null ? null : Number(row.cost),
+    }));
+  });
+}
+
 // SUP-16 ------------------------------------------------------------------------------------------
+
+/** Branches that take delivery bookings, with their dock hours. */
+export async function dockBranches(context: AuthedContext): Promise<DockBranchDto[]> {
+  await supplierIdOf(context);
+  return dock.bookableBranches();
+}
 
 export async function dockSlots(context: AuthedContext, branchId: string, date: string) {
   await supplierIdOf(context);

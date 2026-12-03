@@ -126,6 +126,16 @@ describe("new products and cost proposals (SUP-13, SUP-17)", () => {
     expect(staffView.body.data).toMatchObject({ proposedBySupplier: true, status: "submitted" });
     await post(approver.headers, `/supplier-price-lists/${listId}/approve`, {}).expect(200);
     expect((await portalGet(portal, `/price-lists/${listId}`)).body.data.status).toBe("approved");
+    // The catalog: the item is supplied; the new cost starts later, so none is in force yet.
+    const catalog = await portalGet(portal, "/catalog");
+    expect(catalog.status, JSON.stringify(catalog.body)).toBe(200);
+    expect(catalog.body.data).toEqual([
+      expect.objectContaining({
+        variantId: pickle.variantId,
+        supplierSku: "RP-400",
+        currentCostPaisa: null,
+      }),
+    ]);
 
     // Another supplier sees none of it.
     const outsider = await supplierUser(owner.headers, (await buildSupplier(db)).id);
@@ -203,6 +213,15 @@ describe("delivery appointments (SUP-16)", () => {
         },
       })
       .expect(200);
+    const bookable = await portalGet(portal, "/dock-branches");
+    expect(bookable.body.data).toContainEqual(
+      expect.objectContaining({
+        id: branch.id,
+        opensAt: "09:00",
+        closesAt: "13:00",
+        bookAheadDays: 7,
+      }),
+    );
     const slots = await portalGet(portal, `/dock-slots?branchId=${branch.id}&date=${day}`);
     expect(slots.body.data.map((slot: { startTime: string }) => slot.startTime)).toEqual([
       "09:00",

@@ -211,11 +211,7 @@ export async function vatReturn(
   const branchIds = await entitiesRepository.branchIdsOf(db, entity.id);
   const { from, to } = monthRange(query.month);
   const [figures, adjustmentRows, dueDay] = await Promise.all([
-    summary(
-      context,
-      { month: query.month },
-      { branchIds, vatRegistered: identity.vatRegistered },
-    ),
+    summary(context, { month: query.month }, { branchIds, vatRegistered: identity.vatRegistered }),
     adjustmentTotals(db, { branchIds, from, to }),
     statutoryValue("vat.returnDueDay", to),
   ]);

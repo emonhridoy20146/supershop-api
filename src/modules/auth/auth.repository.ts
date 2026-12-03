@@ -1,13 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import {
-  branches,
-  otpCodes,
-  roles,
-  suppliers,
-  userRoles,
-  users,
-} from "../../db/schema";
+import { branches, otpCodes, roles, suppliers, userRoles, users } from "../../db/schema";
 
 export const LOCKOUT_THRESHOLD = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -129,10 +122,7 @@ const branchColumns = { id: branches.id, code: branches.code, name: branches.nam
  * The active branches a user may act in: every branch for an owner, else the branches of their
  * access — explicit ones and those of their regions and legal entities (AUTH-11).
  */
-export async function activeBranchesOf(
-  database: DbOrTx,
-  branchIds: ReadonlySet<string> | "all",
-) {
+export async function activeBranchesOf(database: DbOrTx, branchIds: ReadonlySet<string> | "all") {
   if (branchIds !== "all" && branchIds.size === 0) return [];
   return database
     .select(branchColumns)

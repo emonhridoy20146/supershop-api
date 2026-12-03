@@ -18,12 +18,7 @@ import {
 import { eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import {
-  goodsReceiptItems,
-  goodsReceiptLabelChecks,
-  products,
-  variants,
-} from "../../db/schema";
+import { goodsReceiptItems, goodsReceiptLabelChecks, products, variants } from "../../db/schema";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";

@@ -512,6 +512,23 @@ supplierPortalRouter.post(
   },
 );
 
+// SUP-17: the products the supplier supplies (for cost proposals), and its proposals.
+supplierPortalRouter.get(
+  "/catalog",
+  requirePermission("supplier_portal.respond"),
+  async (req, res) => {
+    res.json({ data: await proposals.catalog(authedCtx(req)) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/dock-branches",
+  requirePermission("supplier_portal.asn"),
+  async (req, res) => {
+    res.json({ data: await proposals.dockBranches(authedCtx(req)) });
+  },
+);
+
 // SUP-17: cost-change proposals (price lists sent for approval).
 supplierPortalRouter.get(
   "/price-lists",
