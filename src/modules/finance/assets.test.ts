@@ -242,10 +242,13 @@ describe("loans (FIN-09)", () => {
       rateBp: 1200,
       startOn: businessDateOf(new Date()),
       termMonths: 3,
+      repaymentMethod: "equal_principal",
       cashAccountId: account.id,
     });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(created.body.data).toMatchObject({
+      repaymentMethod: "equal_principal",
+      emiPaisa: null,
       outstandingPaisa: 1_200_000,
       liabilityAccount: { code: "2400" },
       nextDue: { installmentNo: 1, principalPaisa: 400_000, interestPaisa: 12_000 },
@@ -328,5 +331,30 @@ describe("loans (FIN-09)", () => {
     expect(
       (await get(headers, "/loans")).body.data.map((loan: { code: string }) => loan.code),
     ).toEqual(["LN-CO-1"]);
+  });
+
+  it("repays by the same payment every month by default (EMI, D-159 Q-FIN1)", async () => {
+    const { owner, branch } = await scene();
+    const headers = { ...owner.headers, "x-branch-id": branch.id };
+    const account = await bank(headers, branch.id);
+    const emi = await post(headers, "/loans", {
+      id: newId(),
+      code: "LN-EMI-1",
+      type: "bank_loan",
+      lender: "Sonali Bank, Madhupur",
+      branchId: branch.id,
+      principalPaisa: 1_200_000,
+      rateBp: 1200,
+      startOn: businessDateOf(new Date()),
+      termMonths: 3,
+      cashAccountId: account.id,
+    });
+    expect(emi.status, JSON.stringify(emi.body)).toBe(201);
+    expect(emi.body.data).toMatchObject({ repaymentMethod: "emi", emiPaisa: 408_027 });
+    const rows = emi.body.data.schedule as { principalPaisa: number; interestPaisa: number }[];
+    expect(rows.slice(0, 2).map((row) => row.principalPaisa + row.interestPaisa)).toEqual([
+      408_027, 408_027,
+    ]);
+    expect(rows.reduce((sum, row) => sum + row.principalPaisa, 0)).toBe(1_200_000);
   });
 });

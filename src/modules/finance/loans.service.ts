@@ -8,6 +8,7 @@ import {
   CONFLICT_REASONS,
   addPaisa,
   businessDateOf,
+  loanEmi,
   loanSchedule,
   paisa,
   type LoanDto,
@@ -77,6 +78,15 @@ async function toDtos(database: DbOrTx, rows: readonly LoanRow[]): Promise<LoanD
       rateBp: row.rateBp,
       startOn: row.startOn,
       termMonths: row.termMonths,
+      repaymentMethod: row.repaymentMethod === "equal_principal" ? "equal_principal" : "emi",
+      emiPaisa:
+        row.repaymentMethod === "equal_principal"
+          ? null
+          : loanEmi({
+              principalPaisa: row.principalPaisa,
+              rateBp: row.rateBp,
+              termMonths: row.termMonths,
+            }),
       liabilityAccount: { id: account.id, code: account.code, name: account.name },
       isActive: row.isActive,
       note: row.note,
@@ -152,7 +162,7 @@ export async function create(
     const cash = await usableAccount(tx, body.cashAccountId, body.branchId ?? "", {
       allowTill: false,
     });
-    const schedule = loanSchedule(body);
+    const schedule = loanSchedule({ ...body, method: body.repaymentMethod });
     await repository.insertLoan(
       tx,
       {
@@ -165,6 +175,7 @@ export async function create(
         rateBp: body.rateBp,
         startOn: body.startOn,
         termMonths: body.termMonths,
+        repaymentMethod: body.repaymentMethod,
         liabilityAccountId: liabilityId,
         note: body.note,
         createdBy: context.actor.id,

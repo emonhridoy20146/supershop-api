@@ -420,6 +420,8 @@ export const loans = pgTable(
     rateBp: integer().notNull(),
     startOn: date({ mode: "string" }).notNull(),
     termMonths: integer().notNull(),
+    /** D-159 (Q-FIN1): `emi` or `equal_principal`. */
+    repaymentMethod: text().notNull().default("emi"),
     liabilityAccountId: uuid()
       .notNull()
       .references(() => accounts.id, restrict),
