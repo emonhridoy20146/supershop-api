@@ -104,8 +104,15 @@ describe("leases (FIN-13) and rent withholding (FIN-19)", () => {
     expect(sameCode.body.error.details[0].path).toBe("code");
 
     // Months are booked in order and once.
+    // An earlier month still open: the lease is skipped and reported, not the whole run refused.
     const skipped = await post(headers, "/leases/run", { month: "2026-08" });
-    expect(skipped.body.error.details.rule).toBe("LEASE_MONTH");
+    expect(skipped.status, JSON.stringify(skipped.body)).toBe(200);
+    expect(skipped.body.data.booked).not.toContain(leaseId);
+    expect(skipped.body.data.skipped).toContainEqual({
+      leaseId,
+      code,
+      firstUnbookedMonth: "2026-07",
+    });
     const july = await post(headers, "/leases/run", { month: "2026-07" });
     expect(july.status, JSON.stringify(july.body)).toBe(200);
     expect(july.body.data.booked).toContain(leaseId);

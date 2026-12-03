@@ -17,6 +17,7 @@ import {
   periodBounds,
   subtractPaisa,
   type LeaseDto,
+  type LeaseRunResultDto,
   type LeaseTaxRowDto,
   type createLeaseBodySchema,
   type leaseListQuerySchema,
@@ -241,10 +242,7 @@ export async function create(
  * Books one month of every lease the caller sees that falls in it: depreciation, interest and
  * the rent billed to the landlord. A lease's months are booked in order and once.
  */
-export async function bookMonth(
-  context: AuthedContext,
-  month: string,
-): Promise<{ booked: string[] }> {
+export async function bookMonth(context: AuthedContext, month: string): Promise<LeaseRunResultDto> {
   const scope = context.actor.branchIds;
   const due = await db
     .select({ lease: leases, month: leaseMonths })
@@ -263,20 +261,24 @@ export async function bookMonth(
   }
   const { to } = periodBounds(month);
   const booked: string[] = [];
+  const skipped: LeaseRunResultDto["skipped"][number][] = [];
   for (const { lease, month: row } of due) {
-    await db.transaction(async (tx) => {
-      const earlier = await tx
-        .select({ id: leaseMonths.id })
+    const done = await db.transaction(async (tx) => {
+      // Lock the lease so two runs of the same month book it once.
+      await tx.select({ id: leases.id }).from(leases).where(eq(leases.id, lease.id)).for("update");
+      const [earliest] = await tx
+        .select({ id: leaseMonths.id, month: leaseMonths.month })
         .from(leaseMonths)
         .where(and(eq(leaseMonths.leaseId, lease.id), isNull(leaseMonths.bookedAt)))
         .orderBy(asc(leaseMonths.monthNo))
         .limit(1);
-      if (earlier[0]?.id !== row.id) {
-        throw ruleError(
-          BUSINESS_RULES.LEASE_MONTH,
-          `Book the earlier months of lease ${lease.code} first`,
-          { leaseId: lease.id },
-        );
+      if (earliest?.id !== row.id) {
+        // An earlier month is still open (or this one was booked meanwhile): report, don't
+        // hold up the other leases.
+        if (earliest) {
+          skipped.push({ leaseId: lease.id, code: lease.code, firstUnbookedMonth: earliest.month });
+        }
+        return false;
       }
       const journalEntryId = await posting.post(tx, context, {
         sourceType: "lease_month",
@@ -322,10 +324,11 @@ export async function bookMonth(
           rentPaisa: row.rentPaisa,
         },
       });
+      return true;
     });
-    booked.push(lease.id);
+    if (done) booked.push(lease.id);
   }
-  return { booked };
+  return { booked, skipped };
 }
 
 /** FIN-13: book expense against the cash rent of the same months, per lease, for a tax year. */
