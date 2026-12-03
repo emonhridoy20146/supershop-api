@@ -410,14 +410,17 @@ export async function settle(
       branchId: body.branchId,
       memo: `Consignment settlement ${number}`,
       lines: [
-        { account: "consignment_payable", debitPaisa: amountPaisa + supplierBornePaisa },
+        {
+          account: "consignment_payable",
+          debitPaisa: addPaisa(paisa(amountPaisa), paisa(supplierBornePaisa)),
+        },
         { account: vatClaimable ? "input_vat" : "cogs", debitPaisa: vatPaisa },
-        { account: "accounts_payable", creditPaisa: amountPaisa + vatPaisa },
+        { account: "accounts_payable", creditPaisa: addPaisa(paisa(amountPaisa), paisa(vatPaisa)) },
         { account: "shrinkage", creditPaisa: supplierBornePaisa, memo: "Borne by the supplier" },
       ],
     });
     // All of it borne by the supplier: nothing is billed.
-    if (amountPaisa + vatPaisa > 0) {
+    if (addPaisa(paisa(amountPaisa), paisa(vatPaisa)) > 0) {
       await supplierLedger.post(tx, context, {
         supplierId: body.supplierId,
         branchId: body.branchId,
