@@ -335,6 +335,21 @@ describe("payroll (HRM-06, HRM-07, HRM-08, HRM-16)", () => {
       cashAccountId: safeId,
     });
     expect(wrong.body.error.details.rule).toBe("PAYMENT_ACCOUNT_INVALID");
+    // HRM-18: no bank wages without the worker's written consent.
+    const noConsent = await post(approver.headers, `/payroll-runs/${runId}/payments`, {
+      id: newId(),
+      method: "bank",
+      cashAccountId: bankId,
+    });
+    expect(noConsent.body.error.details).toMatchObject({
+      rule: "DIGITAL_WAGE_CONSENT",
+      employeeIds: [rahima.id],
+    });
+    await post(owner.headers, `/employees/${rahima.id}/consents`, {
+      id: newId(),
+      kind: "digital_wage",
+      grantedOn: "2026-01-01",
+    }).expect(201);
     const bankBatch = newId();
     const paidBank = await post(approver.headers, `/payroll-runs/${runId}/payments`, {
       id: bankBatch,

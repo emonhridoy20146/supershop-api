@@ -130,6 +130,11 @@ import {
 } from "./modules/finance/budgets.routes";
 import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
 import { departmentsRouter, designationsRouter, employeesRouter } from "./modules/hr/hr.routes";
+import {
+  employeeConsentsRouter,
+  hrCasesRouter,
+  hrCommitteeRouter,
+} from "./modules/hr/compliance.routes";
 import { legalEntitiesRouter } from "./modules/org/legal-entities.routes";
 import { paymentBatchesRouter } from "./modules/payments/payment-batches.routes";
 import {
@@ -346,6 +351,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/farm-collections", farmCollectionsRouter);
   app.use("/api/v1/farm-payouts", farmPayoutsRouter);
   app.use("/api/v1/employees", employeesRouter);
+  app.use("/api/v1/employees", employeeConsentsRouter);
+  app.use("/api/v1/hr-committee", hrCommitteeRouter);
+  app.use("/api/v1/hr-cases", hrCasesRouter);
   app.use("/api/v1/rosters", rostersRouter);
   app.use("/api/v1/attendance", attendanceRouter);
   app.use("/api/v1/leave-types", leaveTypesRouter);

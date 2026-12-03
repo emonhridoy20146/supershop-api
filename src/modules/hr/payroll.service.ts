@@ -10,6 +10,7 @@ import {
   CONFLICT_REASONS,
   addPaisa,
   addWorkingDays,
+  consentCovers,
   businessDateOf,
   formatBDT,
   formatTakaPlain,
@@ -41,6 +42,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { findOriginal } from "../accounting/posting.repository";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import * as complianceRepository from "./compliance.repository";
 import { idTaken } from "../inventory/doc-support";
 import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/scope";
 import { payOut, usableAccount } from "../payments/cash-out";
@@ -790,6 +792,28 @@ export async function pay(
         `Pay ${body.method} salaries from a ${METHOD_ACCOUNT[body.method]} account`,
         { field: "cashAccountId" },
       );
+    }
+    // HRM-18: wages by bank or wallet only with each worker's written consent.
+    if (body.method !== "cash") {
+      const consents = await complianceRepository.consentsOf(
+        tx,
+        chosen.map((slip) => slip.employeeId),
+      );
+      const lacking = [...new Set(chosen.map((slip) => slip.employeeId))].filter(
+        (employeeId) =>
+          !consentCovers(
+            consents.filter((row) => row.employeeId === employeeId),
+            "digital_wage",
+            paidOn,
+          ),
+      );
+      if (lacking.length > 0) {
+        throw ruleError(
+          BUSINESS_RULES.DIGITAL_WAGE_CONSENT,
+          `${lacking.length} worker(s) have not agreed in writing to be paid by ${body.method}`,
+          { employeeIds: lacking },
+        );
+      }
     }
     const total = addPaisa(paisa(0), ...chosen.map((slip) => paisa(slip.netPaisa)));
     const accountBranch = account.branchId ?? locked.branchId ?? single ?? context.branchId;

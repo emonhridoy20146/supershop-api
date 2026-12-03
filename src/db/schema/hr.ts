@@ -595,11 +595,17 @@ export const hrCases = pgTable(
     number: text().notNull().unique("hr_cases_number_uq"),
     receivedOn: date({ mode: "string" }).notNull(),
     complainantEmployeeId: uuid().references(() => employees.id, restrict),
+    /** D-153: a complainant or respondent who is not an employee. */
+    complainantName: text(),
     respondentEmployeeId: uuid().references(() => employees.id, restrict),
+    respondentName: text(),
     summary: text().notNull(),
     status: hrCaseStatus().notNull().default("received"),
     outcome: text(),
     closedOn: date({ mode: "string" }),
+    /** The last day of the inquiry: 30 working days, 60 once extended. */
+    dueOn: date({ mode: "string" }),
+    extended: boolean().notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     createdBy: uuid().references(() => users.id, restrict),
@@ -627,5 +633,35 @@ export const hrCaseEvents = pgTable(
   (t) => [
     index("hr_case_events_case_idx").on(t.caseId, t.at),
     index("hr_case_events_by_idx").on(t.by),
+  ],
+);
+
+/**
+ * HRM-19 (D-153): the complaint committee's members over time. Its make-up is checked against
+ * the High Court guideline (shared `committeeProblems`) and shown, not enforced row by row.
+ */
+export const hrCommitteeMembers = pgTable(
+  "hr_committee_members",
+  {
+    id: id(),
+    employeeId: uuid().references(() => employees.id, restrict),
+    name: text().notNull(),
+    gender: employeeGender().notNull(),
+    role: text().notNull(),
+    organisation: text(),
+    phone: text(),
+    fromDate: date({ mode: "string" }).notNull(),
+    toDate: date({ mode: "string" }),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("hr_committee_members_employee_id_idx").on(t.employeeId),
+    index("hr_committee_members_created_by_idx").on(t.createdBy),
+    check("hr_committee_members_role_ck", sql`${t.role} in ('chair', 'member', 'external_member')`),
+    check(
+      "hr_committee_members_dates_ck",
+      sql`${t.toDate} is null or ${t.toDate} >= ${t.fromDate}`,
+    ),
   ],
 );

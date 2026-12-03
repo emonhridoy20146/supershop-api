@@ -617,6 +617,13 @@
       "when": 1796279841827,
       "tag": "0087_vat_coefficient_cancel",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1796280957783,
+      "tag": "0088_hr_compliance",
+      "breakpoints": true
     }
   ]
 }

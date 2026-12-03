@@ -14,6 +14,8 @@ import {
   punchesToDays,
   rosterWeekProblems,
   shiftMinutes,
+  shiftTouchesNight,
+  consentCovers,
   type AttendanceDto,
   type AttendanceImportResultDto,
   type HolidayDto,
@@ -40,6 +42,7 @@ import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import * as complianceRepository from "./compliance.repository";
 import { detectFormat, readTable } from "../imports/tabular";
 import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/scope";
 import { getSetting } from "../org/settings.service";
@@ -140,6 +143,40 @@ export async function setRoster(
       throw invalid(`entries.${index}.employeeId`, "Not a current employee of this branch");
     }
   });
+  // HRM-14: a woman works between 10 pm and 6 am only with her written consent for the day.
+  const night = body.entries.filter(
+    (entry) =>
+      entry.kind === "shift" &&
+      people.get(entry.employeeId)?.gender === "female" &&
+      shiftTouchesNight(entry.shiftStart, entry.shiftEnd),
+  );
+  if (night.length > 0) {
+    const consents = await complianceRepository.consentsOf(
+      db,
+      night.map((entry) => entry.employeeId),
+    );
+    const missing = night.filter(
+      (entry) =>
+        !consentCovers(
+          consents.filter((row) => row.employeeId === entry.employeeId),
+          "night_work",
+          entry.workDate,
+        ),
+    );
+    const first = missing[0];
+    if (first) {
+      throw ruleError(
+        BUSINESS_RULES.NIGHT_WORK_CONSENT,
+        `${people.get(first.employeeId)?.name ?? "This employee"} has no written consent to work between 10 pm and 6 am`,
+        {
+          shifts: missing.map((entry) => ({
+            employeeId: entry.employeeId,
+            workDate: entry.workDate,
+          })),
+        },
+      );
+    }
+  }
   await db.transaction(async (tx) => {
     for (const entry of body.entries) {
       if (entry.kind === "clear") {
