@@ -526,3 +526,22 @@ export async function linkSupplierProducts(
     )
     .onConflictDoNothing();
 }
+
+/** Which of these variants the supplier supplies (has a supplier-product link). */
+export async function supplierVariantIds(
+  database: DbOrTx,
+  supplierId: string,
+  variantIds: readonly string[],
+): Promise<Set<string>> {
+  if (variantIds.length === 0) return new Set();
+  const rows = await database
+    .select({ variantId: supplierProducts.variantId })
+    .from(supplierProducts)
+    .where(
+      and(
+        eq(supplierProducts.supplierId, supplierId),
+        inArray(supplierProducts.variantId, [...variantIds]),
+      ),
+    );
+  return new Set(rows.map((row) => row.variantId));
+}

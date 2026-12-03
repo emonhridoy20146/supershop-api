@@ -15,6 +15,7 @@ import {
   type createSupplierPriceListBodySchema,
   type supplierPriceListListQuerySchema,
   type updateSupplierPriceListBodySchema,
+  type proposePriceListBodySchema,
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx } from "../../db/client";
@@ -22,6 +23,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { notify } from "../notifications/notify";
 import { idTaken, invalidState } from "../inventory/doc-support";
 import { lineVariants, requireLineVariant } from "../inventory/scope";
 import { checkLineVariants, supplierRefs, userRefs } from "../purchasing/common";
@@ -69,6 +71,7 @@ async function toDtos(
       }));
     return {
       id: row.id,
+      proposedBySupplier: row.proposedBySupplier,
       supplier,
       effectiveFrom: row.effectiveFrom,
       status: row.status,
@@ -125,6 +128,7 @@ const itemRows = (priceListId: string, lines: Lines) =>
 export async function create(
   context: AuthedContext,
   body: z.output<typeof createSupplierPriceListBodySchema>,
+  options: { proposedBySupplier?: boolean } = {},
 ): Promise<{ priceList: SupplierPriceListDto; created: boolean }> {
   const existing = await repository.findPriceList(db, body.id);
   if (existing) {
@@ -143,6 +147,7 @@ export async function create(
         status: "draft",
         note: body.note,
         fileId: body.fileId,
+        proposedBySupplier: options.proposedBySupplier ?? false,
         createdBy: context.actor.id,
       },
       itemRows(body.id, body.lines),
@@ -296,4 +301,50 @@ export async function currentCosts(
   return [...costs]
     .map(([variantId, cost]) => ({ variant: requireLineVariant(variantMap, variantId), ...cost }))
     .sort((a, b) => a.variant.sku.localeCompare(b.variant.sku));
+}
+
+/**
+ * SUP-17 (D-152): the supplier proposes new costs from the portal — a price list of its own
+ * products, sent straight for approval by purchasing (approval as for any price list).
+ */
+export async function propose(
+  context: AuthedContext,
+  supplierId: string,
+  body: z.output<typeof proposePriceListBodySchema>,
+): Promise<{ id: string; created: boolean }> {
+  const existing = await repository.findPriceList(db, body.id);
+  if (existing) {
+    if (existing.supplierId !== supplierId) throw idTaken();
+    return { id: existing.id, created: false };
+  }
+  if (body.effectiveFrom < businessDateOf(new Date())) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: "effectiveFrom", message: "Propose costs from today or later" },
+    ]);
+  }
+  const own = await repository.supplierVariantIds(
+    db,
+    supplierId,
+    body.lines.map((line) => line.variantId),
+  );
+  const index = body.lines.findIndex((line) => !own.has(line.variantId));
+  if (index >= 0) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: `lines.${index}.variantId`, message: "Propose costs only for products you supply" },
+    ]);
+  }
+  await create(context, { ...body, supplierId, fileId: null }, { proposedBySupplier: true });
+  await submit(context, body.id);
+  await db.transaction((tx) =>
+    notify(tx, {
+      audience: { roleKey: "purchaser" },
+      branchId: null,
+      type: "price_list.proposed",
+      title: `A supplier proposed new costs from ${body.effectiveFrom}`,
+      body: body.note,
+      link: `/purchasing/price-lists/${body.id}`,
+      data: { priceListId: body.id },
+    }),
+  );
+  return { id: body.id, created: true };
 }

@@ -603,6 +603,13 @@
       "when": 1796277830530,
       "tag": "0085_supplier_compliance",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1796278939725,
+      "tag": "0086_supplier_collaboration",
+      "breakpoints": true
     }
   ]
 }

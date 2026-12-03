@@ -1,4 +1,10 @@
 import {
+  bookDockAppointmentBodySchema,
+  createProductProposalBodySchema,
+  dockAppointmentListQuerySchema,
+  dockSlotsQuerySchema,
+  productProposalListQuerySchema,
+  proposePriceListBodySchema,
   acceptClaimBodySchema,
   complianceRequestListQuerySchema,
   createComplianceRequestBodySchema,
@@ -11,6 +17,7 @@ import {
   createAsnBodySchema,
   createSupplierDocumentBodySchema,
   idParamSchema,
+  idSchema,
   portalDateListQuerySchema,
   portalLedgerQuerySchema,
   portalPurchaseOrderListQuerySchema,
@@ -22,6 +29,7 @@ import {
   supplierDocumentListQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
+import { z } from "zod";
 import { listMeta } from "../../lib/pagination";
 import { sendPdf } from "../../lib/pdf";
 import { sendStoredFile } from "../../lib/send-file";
@@ -31,6 +39,7 @@ import { input, validate } from "../../middleware/validate";
 import * as portalBills from "./bills.service";
 import * as collaboration from "./collaboration.service";
 import * as deductions from "./deductions.service";
+import * as proposals from "./proposals.service";
 import * as portalUsers from "./portal-users.service";
 import * as portal from "./portal.service";
 
@@ -500,5 +509,152 @@ supplierPortalRouter.post(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await deductions.withdrawComplianceUpdate(authedCtx(req), params.id) });
+  },
+);
+
+// SUP-17: cost-change proposals (price lists sent for approval).
+supplierPortalRouter.get(
+  "/price-lists",
+  requirePermission("supplier_portal.respond"),
+  async (req, res) => {
+    res.json({ data: await proposals.myPriceLists(authedCtx(req)) });
+  },
+);
+
+const proposeCostsSchemas = { body: proposePriceListBodySchema };
+supplierPortalRouter.post(
+  "/price-lists",
+  requirePermission("supplier_portal.respond"),
+  validate(proposeCostsSchemas),
+  async (req, res) => {
+    const { body } = input(req, proposeCostsSchemas);
+    const { priceList, created } = await proposals.proposeCosts(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: priceList });
+  },
+);
+
+supplierPortalRouter.get(
+  "/price-lists/:id",
+  requirePermission("supplier_portal.respond"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await proposals.getPriceList(authedCtx(req), params.id) });
+  },
+);
+
+// SUP-16: delivery appointments.
+const slotSchemas = { query: dockSlotsQuerySchema };
+supplierPortalRouter.get(
+  "/dock-slots",
+  requirePermission("supplier_portal.asn"),
+  validate(slotSchemas),
+  async (req, res) => {
+    const { query } = input(req, slotSchemas);
+    res.json({ data: await proposals.dockSlots(authedCtx(req), query.branchId, query.date) });
+  },
+);
+
+const appointmentListSchemas = { query: dockAppointmentListQuerySchema };
+supplierPortalRouter.get(
+  "/dock-appointments",
+  requirePermission("supplier_portal.asn"),
+  validate(appointmentListSchemas),
+  async (req, res) => {
+    const { query } = input(req, appointmentListSchemas);
+    const { rows, total } = await proposals.myAppointments(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const bookSchemas = { body: bookDockAppointmentBodySchema };
+supplierPortalRouter.post(
+  "/dock-appointments",
+  requirePermission("supplier_portal.asn"),
+  validate(bookSchemas),
+  async (req, res) => {
+    const { body } = input(req, bookSchemas);
+    const { appointment, created } = await proposals.bookDelivery(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: appointment });
+  },
+);
+
+supplierPortalRouter.get(
+  "/dock-appointments/:id",
+  requirePermission("supplier_portal.asn"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await proposals.getAppointment(authedCtx(req), params.id) });
+  },
+);
+
+const cancelAppointmentSchemas = { params: idParamSchema, body: reasonBodySchema };
+supplierPortalRouter.post(
+  "/dock-appointments/:id/cancel",
+  requirePermission("supplier_portal.asn"),
+  validate(cancelAppointmentSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, cancelAppointmentSchemas);
+    res.json({ data: await proposals.cancelDelivery(authedCtx(req), params.id, body.reason) });
+  },
+);
+
+// SUP-13: new-product proposals.
+const proposalListSchemas = { query: productProposalListQuerySchema };
+supplierPortalRouter.get(
+  "/product-proposals",
+  requirePermission("supplier_portal.respond"),
+  validate(proposalListSchemas),
+  async (req, res) => {
+    const { query } = input(req, proposalListSchemas);
+    const { rows, total } = await proposals.myProposals(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const proposeProductSchemas = { body: createProductProposalBodySchema };
+supplierPortalRouter.post(
+  "/product-proposals",
+  requirePermission("supplier_portal.respond"),
+  validate(proposeProductSchemas),
+  async (req, res) => {
+    const { body } = input(req, proposeProductSchemas);
+    const { proposal, created } = await proposals.proposeProduct(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: proposal });
+  },
+);
+
+supplierPortalRouter.get(
+  "/product-proposals/:id",
+  requirePermission("supplier_portal.respond"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await proposals.getProposal(authedCtx(req), params.id) });
+  },
+);
+
+const proposalImageSchemas = {
+  params: z.strictObject({ id: idSchema, fileId: idSchema }),
+};
+supplierPortalRouter.get(
+  "/product-proposals/:id/images/:fileId",
+  requirePermission("supplier_portal.respond"),
+  validate(proposalImageSchemas),
+  async (req, res) => {
+    const { params } = input(req, proposalImageSchemas);
+    const { file, bytes } = await proposals.proposalImage(authedCtx(req), params.id, params.fileId);
+    sendStoredFile(res, file, bytes);
+  },
+);
+
+supplierPortalRouter.post(
+  "/product-proposals/:id/withdraw",
+  requirePermission("supplier_portal.respond"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await proposals.withdrawProposal(authedCtx(req), params.id) });
   },
 );

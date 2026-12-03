@@ -5,6 +5,8 @@
  */
 import {
   ASN_STATUSES,
+  DOCK_APPOINTMENT_STATUSES,
+  PRODUCT_PROPOSAL_STATUSES,
   REQUISITION_STATUSES,
   RFQ_STATUSES,
   SUPPLIER_CLAIM_STATUSES,
@@ -26,6 +28,7 @@ import {
   smallint,
   text,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { journalEntries } from "./accounting";
@@ -425,6 +428,8 @@ export const supplierPriceLists = pgTable(
     status: supplierPriceListStatus().notNull().default("draft"),
     note: text(),
     fileId: uuid().references(() => files.id, restrict),
+    /** SUP-17: sent by the supplier from the portal (a cost-change proposal). */
+    proposedBySupplier: boolean().notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     createdBy: uuid().references(() => users.id, restrict),
@@ -570,5 +575,107 @@ export const consignmentSettlementMovements = pgTable(
   (t) => [
     unique("consignment_settlement_movements_movement_uq").on(t.movementId),
     index("consignment_settlement_movements_settlement_idx").on(t.settlementId),
+  ],
+);
+
+export const dockAppointmentStatus = pgEnum("dock_appointment_status", DOCK_APPOINTMENT_STATUSES);
+export const productProposalStatus = pgEnum("product_proposal_status", PRODUCT_PROPOSAL_STATUSES);
+
+/**
+ * SUP-16 (D-152): a supplier's delivery slot at a branch's receiving dock. Times are Bangladesh
+ * clock times on `date`; `starts_at` is the instant, for ordering and "is it past". Capacity
+ * (`purchasing.dock`) is checked under an advisory lock per branch and day.
+ */
+export const dockAppointments = pgTable(
+  "dock_appointments",
+  {
+    id: id(),
+    number: text().notNull().unique("dock_appointments_number_uq"),
+    supplierId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    date: date({ mode: "string" }).notNull(),
+    startTime: text().notNull(),
+    endTime: text().notNull(),
+    startsAt: timestamptz().notNull(),
+    status: dockAppointmentStatus().notNull().default("booked"),
+    asnId: uuid().references(() => asns.id, restrict),
+    purchaseOrderId: uuid().references(() => purchaseOrders.id, restrict),
+    vehicleNo: text(),
+    driverName: text(),
+    driverPhone: text(),
+    note: text(),
+    cancelReason: text(),
+    statusChangedAt: timestamptz(),
+    statusChangedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("dock_appointments_branch_date_idx").on(t.branchId, t.date),
+    index("dock_appointments_supplier_idx").on(t.supplierId, t.startsAt),
+    index("dock_appointments_asn_id_idx").on(t.asnId),
+    index("dock_appointments_purchase_order_id_idx").on(t.purchaseOrderId),
+    index("dock_appointments_status_changed_by_idx").on(t.statusChangedBy),
+    index("dock_appointments_created_by_idx").on(t.createdBy),
+    check(
+      "dock_appointments_time_ck",
+      sql`${t.startTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' and ${t.endTime} > ${t.startTime}`,
+    ),
+  ],
+);
+
+/**
+ * SUP-13 (D-152): a supplier's proposal of a new product. Staff create (or choose) the catalog
+ * item and approve the proposal against it; the supplier is then linked to the item.
+ */
+export const productProposals = pgTable(
+  "product_proposals",
+  {
+    id: id(),
+    number: text().notNull().unique("product_proposals_number_uq"),
+    supplierId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    name: text().notNull(),
+    brand: text(),
+    barcode: text(),
+    supplierSku: text(),
+    packDescription: text().notNull(),
+    shelfLifeDays: integer(),
+    proposedCostPaisa: paisaColumn().notNull(),
+    proposedMrpPaisa: paisaColumn(),
+    categoryHint: text(),
+    description: text(),
+    imageFileIds: jsonb().$type<string[]>().notNull().default([]),
+    status: productProposalStatus().notNull().default("submitted"),
+    variantId: uuid().references(() => variants.id, restrict),
+    decisionNote: text(),
+    decidedAt: timestamptz(),
+    decidedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("product_proposals_supplier_idx").on(t.supplierId, t.status),
+    index("product_proposals_variant_id_idx").on(t.variantId),
+    index("product_proposals_decided_by_idx").on(t.decidedBy),
+    index("product_proposals_created_by_idx").on(t.createdBy),
+    uniqueIndex("product_proposals_open_barcode_uq")
+      .on(t.supplierId, t.barcode)
+      .where(sql`${t.status} = 'submitted' and ${t.barcode} is not null`),
+    check(
+      "product_proposals_ck",
+      sql`${t.proposedCostPaisa} > 0 and (${t.status} = 'approved') = (${t.variantId} is not null)`,
+    ),
   ],
 );
