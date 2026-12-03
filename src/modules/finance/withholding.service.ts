@@ -28,7 +28,6 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { PdfLayout } from "../../lib/pdf-layout";
-import * as documentsRepository from "../vat/vat-documents.repository";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import { accountsByKey, ensureSystemAccounts } from "../accounting/posting.repository";
 import * as posting from "../accounting/posting.service";
@@ -42,6 +41,7 @@ import * as suppliersRepository from "../suppliers/suppliers.repository";
 import { accountRefs } from "./assets.repository";
 import * as repository from "./withholding.repository";
 import type { WithholdingRow, WithholdingRuleRow } from "./withholding.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -452,11 +452,12 @@ export async function certificatePdf(
   id: string,
 ): Promise<{ bytes: Buffer; fileName: string }> {
   const dto = await get(context, id);
-  const identity = await documentsRepository.businessIdentity(db);
+  // ORG-13: the withholding entity is the legal entity of the paying branch.
+  const identity = await sellerIdentity(db, dto.branch.id);
   const business = {
-    name: identity?.legal_name ?? identity?.name ?? "",
-    bin: identity?.bin ?? null,
-    address: identity?.address ?? null,
+    name: identity.legalName ?? identity.name,
+    bin: identity.bin,
+    address: identity.address,
   };
   if (dto.voided) throw invalid("id", "A voided withholding has no certificate");
   const supplier = await suppliersRepository.findSupplier(db, dto.supplier.id);

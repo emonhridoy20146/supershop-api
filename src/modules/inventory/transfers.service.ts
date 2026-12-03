@@ -43,6 +43,7 @@ import * as ledger from "./stock-ledger.service";
 import * as links from "../warehouse/transfer-links.repository";
 import * as transfersRepository from "./transfers.repository";
 import type { TransferItemBatchRow, TransferItemRow, TransferRow } from "./transfers.repository";
+import { entityOfBranches } from "../org/legal-entities.repository";
 
 const REF_TYPE = "transfer";
 
@@ -265,6 +266,14 @@ export async function createIn(
   body: CreateTransferInput,
 ): Promise<{ number: string }> {
   await requireActiveBranches(tx, [body.fromBranchId, body.toBranchId]);
+  // ORG-13: goods moving to another company are a sale, not a transfer.
+  const entities = await entityOfBranches(tx, [body.fromBranchId, body.toBranchId]);
+  if (entities.get(body.fromBranchId) !== entities.get(body.toBranchId)) {
+    throw ruleError(
+      BUSINESS_RULES.LEGAL_ENTITY_MISMATCH,
+      "The branches belong to different legal entities; sell the goods instead of transferring",
+    );
+  }
   const variants = await stockVariants(
     tx,
     body.lines.map((line) => line.variantId),

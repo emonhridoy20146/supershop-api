@@ -1,8 +1,9 @@
 import type { TransferStatus } from "@supershop/shared";
 import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, business, transferItemBatches, transferItems, transfers } from "../../db/schema";
+import { branches, transferItemBatches, transferItems, transfers } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
+import { sellerIdentity } from "../org/seller-identity";
 
 export type TransferRow = typeof transfers.$inferSelect;
 export type TransferItemRow = typeof transferItems.$inferSelect;
@@ -168,10 +169,12 @@ export async function listTransfers(
 
 /** VAT-10: the business and the two branches as printed on the Mushak-6.5 challan. */
 export async function challanParties(database: DbOrTx, branchIds: readonly string[]) {
-  const [owner] = await database
-    .select({ name: business.legalName, tradeName: business.name, bin: business.bin })
-    .from(business)
-    .limit(1);
+  // ORG-13: both branches belong to one legal entity (transfers across entities are refused).
+  const [first] = branchIds;
+  const identity = first ? await sellerIdentity(database, first) : undefined;
+  const owner = identity
+    ? { name: identity.legalName, tradeName: identity.name, bin: identity.bin }
+    : undefined;
   const rows = await database
     .select({
       id: branches.id,

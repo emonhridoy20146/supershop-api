@@ -1,19 +1,25 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { auditLog, branches, business, receiptLinks } from "../../db/schema";
+import { sellerIdentity } from "../org/seller-identity";
 
-export async function businessProfile(database: DbOrTx) {
-  const [row] = await database
-    .select({
-      name: business.name,
-      address: business.address,
-      phone: business.phone,
-      bin: business.bin,
-      tradeLicenceNo: business.tradeLicenceNo,
-    })
-    .from(business)
-    .limit(1);
-  return row;
+/**
+ * The seller printed on a branch's receipts: its legal entity (ORG-13). Undefined while the main
+ * entity's business profile is not filled in yet (ORG-01).
+ */
+export async function businessProfile(database: DbOrTx, branchId: string) {
+  const identity = await sellerIdentity(database, branchId);
+  if (identity.isDefault) {
+    const [profile] = await database.select({ id: business.id }).from(business).limit(1);
+    if (!profile) return undefined;
+  }
+  return {
+    name: identity.name,
+    address: identity.address,
+    phone: identity.phone,
+    bin: identity.bin,
+    tradeLicenceNo: identity.tradeLicenceNo,
+  };
 }
 
 export async function branchProfile(database: DbOrTx, id: string) {

@@ -22,7 +22,7 @@ import {
   type VatReturnDto,
 } from "@supershop/shared";
 import { db } from "../../db/client";
-import { forbidden } from "../../lib/errors";
+import { forbidden, notFound } from "../../lib/errors";
 import { PdfLayout } from "../../lib/pdf-layout";
 import type { AuthedContext } from "../../lib/request-context";
 import { CONTENT_TYPES, writeXlsx } from "../imports/tabular";
@@ -33,6 +33,8 @@ import { adjustmentTotals } from "./input-credit.repository";
 import * as documentsRepository from "./vat-documents.repository";
 import type { Mushak610SourceRow } from "./vat-documents.repository";
 import { summary } from "./vat.service";
+import * as entitiesRepository from "../org/legal-entities.repository";
+import { entityIdentity } from "../org/seller-identity";
 
 function rowDto(row: Mushak610SourceRow): Mushak610RowDto {
   return {
@@ -194,17 +196,27 @@ export async function exportMushak610(
 
 export async function vatReturn(
   context: AuthedContext,
-  query: { month: string },
+  query: { month: string; legalEntityId?: string | undefined },
 ): Promise<VatReturnDto> {
-  // The return is filed for the whole business (one BIN): only a user of every branch files it.
+  // A return is filed per legal entity (one BIN, ORG-13) by a user of every branch.
   if (listBranchScope(context, undefined) !== "all") {
     throw forbidden("The VAT return covers every branch; ask a user with access to all branches");
   }
+  const entity = query.legalEntityId
+    ? await entitiesRepository.findEntity(db, query.legalEntityId)
+    : await entitiesRepository.defaultEntity(db);
+  if (!entity) throw notFound("Legal entity");
+  const identity = await entityIdentity(db, entity.id);
+  if (!identity) throw notFound("Legal entity");
+  const branchIds = await entitiesRepository.branchIdsOf(db, entity.id);
   const { from, to } = monthRange(query.month);
-  const [figures, adjustmentRows, identity, dueDay] = await Promise.all([
-    summary(context, { month: query.month }),
-    adjustmentTotals(db, { branchIds: "all", from, to }),
-    documentsRepository.businessIdentity(db),
+  const [figures, adjustmentRows, dueDay] = await Promise.all([
+    summary(
+      context,
+      { month: query.month },
+      { branchIds, vatRegistered: identity.vatRegistered },
+    ),
+    adjustmentTotals(db, { branchIds, from, to }),
     statutoryValue("vat.returnDueDay", to),
   ]);
   const adjusted = (reason: string) =>
@@ -226,10 +238,11 @@ export async function vatReturn(
     to,
     dueDate: vatReturnDueDate(query.month, dueDay),
     business: {
-      name: identity?.legal_name ?? identity?.name ?? "",
-      bin: identity?.bin ?? null,
-      vatRegistered: identity?.vat_registered ?? false,
+      name: identity.legalName ?? identity.name,
+      bin: identity.bin,
+      vatRegistered: identity.vatRegistered,
     },
+    legalEntity: { id: entity.id, code: entity.code, name: entity.name },
     supplies: {
       byRate: figures.output.sales,
       zeroRatedPaisa: figures.output.zeroRatedSalesPaisa,

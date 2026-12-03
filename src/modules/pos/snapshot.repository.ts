@@ -5,7 +5,6 @@ import {
   barcodes,
   branches,
   bundleComponents,
-  business,
   categories,
   coupons,
   creditAccounts,
@@ -33,6 +32,7 @@ import {
   variants,
   priceGroupPrices,
 } from "../../db/schema";
+import { sellerIdentity } from "../org/seller-identity";
 
 const parent = alias(categories, "parent_category");
 const grandparent = alias(categories, "grandparent_category");
@@ -354,9 +354,9 @@ export function purchasedSince(
     .groupBy(saleItems.variantId);
 }
 
-export async function vatRegistered(database: DbOrTx): Promise<boolean> {
-  const [row] = await database.select({ vat: business.vatRegistered }).from(business).limit(1);
-  return row?.vat ?? false;
+/** ORG-13: VAT registration of the legal entity the branch trades under. */
+export async function vatRegistered(database: DbOrTx, branchId: string): Promise<boolean> {
+  return (await sellerIdentity(database, branchId)).vatRegistered;
 }
 
 /** The most generous discount limits among the user's active roles (D-068). */

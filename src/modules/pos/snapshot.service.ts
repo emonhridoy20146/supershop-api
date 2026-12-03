@@ -339,7 +339,7 @@ export async function pricingRules(
   /** `userId: null` for a shopper (storefront): no manual discounts. */
   options: { readonly branchId: string; readonly userId: string | null },
 ): Promise<PricingRules> {
-  const vatRegistered = await snapshotRepository.vatRegistered(database);
+  const vatRegistered = await snapshotRepository.vatRegistered(database, options.branchId);
   const cashRoundingStepPaisa = await getSetting(
     "sales.cashRoundingStepPaisa",
     options.branchId,

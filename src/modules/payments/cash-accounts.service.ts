@@ -42,6 +42,7 @@ import { listBranchScope } from "../purchasing/common";
 import * as cashRepository from "./cash-accounts.repository";
 import type { CashAccountView, TransferView } from "./cash-accounts.repository";
 import * as mfsRepository from "./mfs.repository";
+import { assertAccountEntity } from "./cash-out";
 
 function toDto(view: CashAccountView): CashAccountDto {
   const { account } = view;
@@ -368,6 +369,8 @@ export async function createTransfer(
     checkTransferAccount(from, branchId, "fromAccountId");
     checkTransferAccount(to, branchId, "toAccountId");
     if (!from || !to) throw notFound("Cash account");
+    await assertAccountEntity(tx, from, branchId);
+    await assertAccountEntity(tx, to, branchId);
     if (NO_OVERDRAFT.has(from.type)) {
       const balance = await cashRepository.balanceOf(tx, from.id);
       if (balance < body.amountPaisa) {

@@ -4,11 +4,12 @@
  * leaves through the payer's open drawer; a safe or wallet never goes below zero.
  */
 import { BUSINESS_RULES, formatBDT, paisa } from "@supershop/shared";
-import type { Tx } from "../../db/client";
+import type { DbOrTx, Tx } from "../../db/client";
 import { notFound, ruleError } from "../../lib/errors";
 import { expectedCashOf, lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
 import * as cashRepository from "./cash-accounts.repository";
 import type { CashAccountRow } from "./cash-accounts.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 export async function usableAccount(
   tx: Tx,
@@ -32,6 +33,7 @@ export async function usableAccount(
       },
     );
   }
+  await assertAccountEntity(tx, account, branchId);
   if (account.type === "till" && !options.allowTill) {
     throw ruleError(
       BUSINESS_RULES.PAYMENT_ACCOUNT_INVALID,
@@ -40,6 +42,26 @@ export async function usableAccount(
     );
   }
   return account;
+}
+
+/**
+ * ORG-13 (D-146): a company-level account (no branch) belongs to the main legal entity; a branch
+ * of another entity uses its own accounts.
+ */
+export async function assertAccountEntity(
+  database: DbOrTx,
+  account: CashAccountRow,
+  branchId: string,
+): Promise<void> {
+  if (account.branchId !== null || branchId === "") return;
+  const identity = await sellerIdentity(database, branchId);
+  if (!identity.isDefault) {
+    throw ruleError(
+      BUSINESS_RULES.LEGAL_ENTITY_MISMATCH,
+      `${account.name} belongs to the main entity; use an account of ${identity.name}`,
+      { field: "cashAccountId" },
+    );
+  }
 }
 
 /** Takes the money out; the caller posts the journal entry and the audit row. */

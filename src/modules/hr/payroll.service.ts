@@ -46,13 +46,13 @@ import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/s
 import { payOut, usableAccount } from "../payments/cash-out";
 import { userRefs } from "../purchasing/common";
 import { statutoryValue } from "../statutory/statutory.service";
-import * as documentsRepository from "../vat/vat-documents.repository";
 import * as hrRepository from "./hr.repository";
 import type { EmployeeRow } from "./hr.repository";
 import { computePay, payInputs, payRules, type PayLine } from "./pay-calc";
 import * as repository from "./payroll.repository";
 import type { AdvanceRow, PayrollRunRow, PayslipLineRow, PayslipRow } from "./payroll.repository";
 import * as timeRepository from "./time.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -910,13 +910,14 @@ export async function payslipPdf(
   id: string,
 ): Promise<{ bytes: Buffer; fileName: string }> {
   const dto = await getPayslip(context, id);
-  const identity = await documentsRepository.businessIdentity(db);
-  const businessName = identity?.legal_name ?? identity?.name ?? "";
+  // ORG-13: the employer is the legal entity of the employee's branch.
+  const identity = await sellerIdentity(db, dto.branch.id);
+  const businessName = identity.legalName ?? identity.name;
   const title = `Payslip · ${dto.period}`;
   const layout = new PdfLayout(title, businessName);
   layout.header({
     businessName,
-    businessLines: [identity?.address ?? null],
+    businessLines: [identity.address],
     title,
     subtitleLines: [dto.runStatus === "draft" ? "DRAFT — not approved" : null],
   });

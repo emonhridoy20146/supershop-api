@@ -8,6 +8,7 @@ import {
   SHOP_CLOSING_TIME,
   type BranchDto,
   type createBranchBodySchema,
+  type LegalEntityRefDto,
   type RegionRefDto,
   type updateBranchBodySchema,
 } from "@supershop/shared";
@@ -29,6 +30,8 @@ import { createDefaultLocations } from "../inventory/default-locations";
 import * as branchesRepository from "./branches.repository";
 import type { BranchRow } from "./branches.repository";
 import { createBranchSeries, setBranchInvoicePrefix } from "./number-series.service";
+import { branchHasPostings, entityRefs } from "./legal-entities.repository";
+import { entityForBranch } from "./legal-entities.service";
 import { regionRefs, regionSubtreeIds, requireActiveRegion } from "./regions.service";
 
 type CreateBranchInput = z.output<typeof createBranchBodySchema>;
@@ -61,7 +64,12 @@ export async function requireActiveBranches(
   return rows.map(({ id, code, name }) => ({ id, code, name }));
 }
 
-function toDto(row: BranchRow, terminalCount: number, region: RegionRefDto | null): BranchDto {
+function toDto(
+  row: BranchRow,
+  terminalCount: number,
+  region: RegionRefDto | null,
+  legalEntity: LegalEntityRefDto | undefined,
+): BranchDto {
   return {
     id: row.id,
     code: row.code,
@@ -92,21 +100,31 @@ function toDto(row: BranchRow, terminalCount: number, region: RegionRefDto | nul
       status: closingRuleStatus(row, businessDateOf(new Date())),
     },
     nearSensitiveSite: row.nearSensitiveSite,
+    ...(legalEntity ? { legalEntity } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
 async function withCounts(rows: readonly BranchRow[]): Promise<BranchDto[]> {
-  const [counts, regions] = await Promise.all([
+  const [counts, regions, entities] = await Promise.all([
     branchesRepository.terminalCounts(
       db,
       rows.map((row) => row.id),
     ),
     regionRefs(rows.map((row) => row.regionId)),
+    entityRefs(
+      db,
+      rows.map((row) => row.legalEntityId),
+    ),
   ]);
   return rows.map((row) =>
-    toDto(row, counts.get(row.id) ?? 0, row.regionId ? (regions.get(row.regionId) ?? null) : null),
+    toDto(
+      row,
+      counts.get(row.id) ?? 0,
+      row.regionId ? (regions.get(row.regionId) ?? null) : null,
+      entities.get(row.legalEntityId),
+    ),
   );
 }
 
@@ -146,6 +164,7 @@ function snapshot(row: BranchRow) {
     closingRuleExemptionRef: row.closingRuleExemptionRef,
     closingRuleExemptUntil: row.closingRuleExemptUntil,
     nearSensitiveSite: row.nearSensitiveSite,
+    legalEntityId: row.legalEntityId,
   };
 }
 
@@ -162,6 +181,7 @@ export async function list(
     status: "active" | "inactive" | "all";
     q?: string | undefined;
     regionId?: string | undefined;
+    legalEntityId?: string | undefined;
     page: number;
     pageSize: number;
     sort: { field: "code" | "name" | "createdAt"; direction: "asc" | "desc" };
@@ -209,6 +229,9 @@ export async function create(
       const now = new Date();
       const branch = await branchesRepository.insertBranch(tx, {
         ...body,
+        ...(await entityForBranch(tx, body.legalEntityId).then((legalEntityId) =>
+          legalEntityId ? { legalEntityId } : {},
+        )),
         createdAt: now,
         updatedAt: now,
         createdBy: context.actor.id,
@@ -268,6 +291,21 @@ export async function update(
   }
   if (changes.regionId && changes.regionId !== current.regionId) {
     await requireActiveRegion(changes.regionId, "regionId");
+  }
+  // ORG-13: a branch changes company only before anything is posted in its books.
+  if (changes.legalEntityId && changes.legalEntityId !== current.legalEntityId) {
+    if (context.actor.branchIds !== "all") {
+      throw forbidden("Moving a branch to another entity needs access to every branch");
+    }
+    await entityForBranch(db, changes.legalEntityId);
+    if (await branchHasPostings(db, id)) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        {
+          path: "legalEntityId",
+          message: "The branch already has postings under its entity; open a new branch instead",
+        },
+      ]);
+    }
   }
   const row = await db.transaction(async (tx) => {
     const updated = await branchesRepository.updateBranch(tx, id, {

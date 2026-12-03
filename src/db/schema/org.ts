@@ -120,6 +120,47 @@ export const regions = pgTable(
   ],
 );
 
+/**
+ * ORG-13 (D-146): companies of one owner, each with its own BIN and VAT route; every branch
+ * belongs to one. The default (main) entity's identity is the business profile; a branch inserted
+ * without an entity gets the default one (trigger, migration 0078).
+ */
+export const legalEntities = pgTable(
+  "legal_entities",
+  {
+    id: id(),
+    code: text().notNull().unique("legal_entities_code_uq"),
+    name: text().notNull(),
+    legalName: text(),
+    bin: text(),
+    tin: text(),
+    tradeLicenceNo: text(),
+    address: text(),
+    phone: text(),
+    vatRegistered: boolean().notNull().default(false),
+    isDefault: boolean().notNull().default(false),
+    isActive: boolean().notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("legal_entities_default_uq")
+      .on(t.isDefault)
+      .where(sql`${t.isDefault}`),
+    uniqueIndex("legal_entities_bin_uq")
+      .on(t.bin)
+      .where(sql`${t.bin} is not null`),
+    uniqueIndex("legal_entities_name_lower_uq").on(sql`lower(${t.name})`),
+    index("legal_entities_created_by_idx").on(t.createdBy),
+    index("legal_entities_updated_by_idx").on(t.updatedBy),
+    check("legal_entities_code_ck", sql`${t.code} ~ '^[A-Z0-9]{2,8}$'`),
+    check("legal_entities_bin_ck", sql`${t.bin} ~ '^[0-9]{9}([0-9]{4})?$'`),
+    check("legal_entities_default_active_ck", sql`not ${t.isDefault} or ${t.isActive}`),
+  ],
+);
+
 /** WMS-01 */
 export const branchType = pgEnum("branch_type", BRANCH_TYPES);
 
@@ -136,6 +177,11 @@ export const branches = pgTable(
     isActive: boolean().notNull().default(true),
     // Profile (ORG-10)
     regionId: uuid().references(() => regions.id, restrict),
+    /** ORG-13: set to the default entity on insert when not given (trigger). */
+    legalEntityId: uuid()
+      .notNull()
+      .default(sql`null`)
+      .references(() => legalEntities.id, restrict),
     format: branchFormat(),
     sizeClass: branchSizeClass(),
     sellingAreaSqft: integer(),
@@ -165,6 +211,7 @@ export const branches = pgTable(
     index("branches_created_by_idx").on(t.createdBy),
     index("branches_updated_by_idx").on(t.updatedBy),
     index("branches_region_id_idx").on(t.regionId),
+    index("branches_legal_entity_id_idx").on(t.legalEntityId),
     check("branches_code_ck", sql`${t.code} ~ '^[A-Z0-9]{2,4}$'`),
     check("branches_invoice_prefix_ck", sql`${t.invoicePrefix} ~ '^[A-Z0-9]{0,6}$'`),
     check("branches_bin_ck", sql`${t.bin} ~ '^[0-9]{9}([0-9]{4})?$'`),

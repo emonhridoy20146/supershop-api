@@ -52,6 +52,7 @@ import {
 import type { PurchaseOrderDocument } from "./purchase-order-pdf";
 import * as ordersRepository from "./purchase-orders.repository";
 import type { PurchaseOrderItemRow, PurchaseOrderRow } from "./purchase-orders.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 export interface OrderLineInput {
   readonly variantId: string;
@@ -730,8 +731,9 @@ export function findOrder(database: DbOrTx, id: string): Promise<PurchaseOrderRo
  * scoped to the order's supplier, D-124).
  */
 export async function documentOf(row: PurchaseOrderRow, withCosts: boolean, database: DbOrTx = db) {
-  const [business, branch, supplier, items] = await Promise.all([
+  const [business, seller, branch, supplier, items] = await Promise.all([
     findBusiness(database),
+    sellerIdentity(database, row.branchId),
     findBranch(database, row.branchId),
     findSupplier(database, row.supplierId),
     ordersRepository.orderItems(database, row.id),
@@ -753,14 +755,15 @@ export async function documentOf(row: PurchaseOrderRow, withCosts: boolean, data
     orderDate: row.orderDate,
     expectedDate: row.expectedDate,
     notes: row.notes,
+    // ORG-13: the legal entity the ordering branch trades under.
     business: {
-      name: business?.name ?? branch.name,
-      legalName: business?.legalName ?? null,
-      address: business?.address ?? null,
-      phone: business?.phone ?? null,
-      email: business?.email ?? null,
+      name: seller.isDefault ? (business?.name ?? branch.name) : seller.name,
+      legalName: seller.legalName,
+      address: seller.address,
+      phone: seller.phone,
+      email: seller.isDefault ? (business?.email ?? null) : null,
       // A branch registered for VAT on its own orders under its own BIN (ORG-12).
-      bin: branch.bin ?? business?.bin ?? null,
+      bin: branch.bin ?? seller.bin,
     },
     branch: { code: branch.code, name: branch.name, address: branch.address, phone: branch.phone },
     supplier: {

@@ -2,7 +2,6 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-o
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   branches,
-  business,
   coupons,
   customers,
   promotions,
@@ -19,6 +18,7 @@ import {
   invoiceChainHeads,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
+import { sellerIdentity } from "../org/seller-identity";
 
 export type SaleRow = typeof sales.$inferSelect;
 
@@ -82,14 +82,14 @@ export function promotionsOf(database: DbOrTx, saleId: string) {
     .orderBy(asc(promotions.name));
 }
 
+/** The BIN on a branch's invoices: its own (unit registration), else its legal entity's (ORG-13). */
 export async function branchBin(database: DbOrTx, branchId: string): Promise<string | null> {
   const [row] = await database
-    .select({ branchBin: branches.bin, businessBin: business.bin })
+    .select({ branchBin: branches.bin })
     .from(branches)
-    .leftJoin(business, sql`true`)
     .where(eq(branches.id, branchId))
     .limit(1);
-  return row?.branchBin ?? row?.businessBin ?? null;
+  return row?.branchBin ?? (await sellerIdentity(database, branchId)).bin;
 }
 
 export async function insertSale(tx: Tx, row: typeof sales.$inferInsert): Promise<void> {

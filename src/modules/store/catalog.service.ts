@@ -35,6 +35,7 @@ import { findBusiness } from "../org/business.repository";
 import { getSetting } from "../org/settings.service";
 import * as snapshot from "../pos/snapshot.service";
 import * as storeRepository from "./store.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 /**
  * VAT-22 (D-126): the home-delivery fee is its own VATable line on the invoice, at the business's
@@ -435,7 +436,7 @@ export async function product(branchId: string, slug: string): Promise<StoreProd
  * the fee at the business's standard rate (none when not VAT-registered).
  */
 export async function deliveryVatOf(
-  order: { deliveryFeePaisa: number; saleId: string | null },
+  order: { deliveryFeePaisa: number; saleId: string | null; branchId: string },
   database: DbOrTx = db,
 ): Promise<{ deliveryVatRateBp: number; deliveryVatPaisa: number }> {
   if (order.deliveryFeePaisa <= 0) return { deliveryVatRateBp: 0, deliveryVatPaisa: 0 };
@@ -448,7 +449,9 @@ export async function deliveryVatOf(
     return { deliveryVatRateBp: vat > 0 ? (row?.rate ?? 0) : 0, deliveryVatPaisa: vat };
   }
   const shop = await findBusiness(database);
-  if (!shop?.vatRegistered) return { deliveryVatRateBp: 0, deliveryVatPaisa: 0 };
+  // ORG-13: VAT on delivery follows the registration of the fulfilling branch's entity.
+  const seller = await sellerIdentity(database, order.branchId);
+  if (!shop || !seller.vatRegistered) return { deliveryVatRateBp: 0, deliveryVatPaisa: 0 };
   return {
     deliveryVatRateBp: shop.defaultVatRateBp,
     deliveryVatPaisa: Number(

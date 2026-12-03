@@ -42,6 +42,7 @@ import { statutoryValue } from "../statutory/statutory.service";
 import { adjustmentTotals } from "./input-credit.repository";
 import * as vatRepository from "./vat.repository";
 import type { VatNoteView } from "./vat.repository";
+import { sellerIdentity } from "../org/seller-identity";
 
 function scopeOf(context: AuthedContext, branchId: string | undefined) {
   if (branchId) assertBranchInScope(context, branchId);
@@ -254,14 +255,24 @@ export async function exportRegister(
 export async function summary(
   context: AuthedContext,
   query: { month: string; branchId?: string | undefined },
+  /** ORG-13: a legal entity's branches and registration (the VAT return of that entity). */
+  entity?: { readonly branchIds: readonly string[]; readonly vatRegistered: boolean },
 ): Promise<VatSummaryDto> {
   const { from, to } = monthRange(query.month);
-  const scope = { branchIds: scopeOf(context, query.branchId), from, to };
+  const scope = {
+    branchIds: entity ? entity.branchIds : scopeOf(context, query.branchId),
+    from,
+    to,
+  };
   const [output, input, notes, registered, adjustmentRows] = await Promise.all([
     vatRepository.outputByRate(db, scope),
     vatRepository.inputTotals(db, scope),
     vatRepository.countNotes(db, scope),
-    vatRepository.vatRegistered(db),
+    entity
+      ? Promise.resolve(entity.vatRegistered)
+      : query.branchId
+        ? sellerIdentity(db, query.branchId).then((identity) => identity.vatRegistered)
+        : vatRepository.vatRegistered(db),
     adjustmentTotals(db, scope),
   ]);
   const byRate = (kind: "sale" | "return"): VatRateLineDto[] => {

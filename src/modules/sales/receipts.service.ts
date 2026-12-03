@@ -43,7 +43,7 @@ async function build(
   const branch = await receiptsRepository.branchProfile(database, sale.branchId);
   if (!branch) throw new AppError("INTERNAL", `branch ${sale.branchId} missing`);
   // Before the business profile is filled in (ORG-01), the branch's name heads the receipt.
-  const company = (await receiptsRepository.businessProfile(database)) ?? {
+  const company = (await receiptsRepository.businessProfile(database, sale.branchId)) ?? {
     name: branch.name,
     address: branch.address,
     phone: branch.phone,

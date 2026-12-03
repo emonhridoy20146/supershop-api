@@ -547,6 +547,13 @@
       "when": 1796259481244,
       "tag": "0077_payroll_settlements",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796262989832,
+      "tag": "0078_legal_entities",
+      "breakpoints": true
     }
   ]
 }
