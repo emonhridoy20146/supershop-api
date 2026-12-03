@@ -1,0 +1,2 @@
+ALTER TABLE "vat_coefficients" DROP CONSTRAINT "vat_coefficients_submitted_ck";--> statement-breakpoint
+ALTER TABLE "vat_coefficients" ADD CONSTRAINT "vat_coefficients_submitted_ck" CHECK ("vat_coefficients"."status" = 'cancelled' or ("vat_coefficients"."status" in ('submitted', 'superseded')) = ("vat_coefficients"."submitted_on" is not null));

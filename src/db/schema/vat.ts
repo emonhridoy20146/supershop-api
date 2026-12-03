@@ -178,7 +178,8 @@ export const vatCoefficients = pgTable(
     ),
     check(
       "vat_coefficients_submitted_ck",
-      sql`(${t.status} in ('submitted', 'superseded')) = (${t.submittedOn} is not null)`,
+      // A cancelled declaration keeps its submission data if it had any (D-151).
+      sql`${t.status} = 'cancelled' or (${t.status} in ('submitted', 'superseded')) = (${t.submittedOn} is not null)`,
     ),
   ],
 );

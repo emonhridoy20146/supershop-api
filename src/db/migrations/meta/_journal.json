@@ -610,6 +610,13 @@
       "when": 1796278939725,
       "tag": "0086_supplier_collaboration",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1796279841827,
+      "tag": "0087_vat_coefficient_cancel",
+      "breakpoints": true
     }
   ]
 }

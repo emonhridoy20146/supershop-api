@@ -183,6 +183,19 @@ describe("Mushak-4.3 input-output coefficients (VAT-13)", () => {
     );
     expect(inForce.body.data.map((row: { id: string }) => row.id)).toEqual([newer]);
     await post(headers, `/vat-coefficients/${older}/cancel`, { reason: "Wrong start" }).expect(200);
+    // The declaration in force can be withdrawn too; it keeps its submission data.
+    const withdrawn = await post(headers, `/vat-coefficients/${newer}/cancel`, {
+      reason: "Recipe changed",
+    });
+    expect(withdrawn.status, JSON.stringify(withdrawn.body)).toBe(200);
+    expect(withdrawn.body.data).toMatchObject({
+      status: "cancelled",
+      submissionRef: "CVAT-DHK-4502",
+      cancelReason: "Recipe changed",
+    });
+    expect(
+      (await check()).map((row: { coefficientId: string }) => row.coefficientId),
+    ).not.toContain(newer);
     const again = await post(headers, `/vat-coefficients/${older}/cancel`, { reason: "x" });
     expect(again.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
   });
