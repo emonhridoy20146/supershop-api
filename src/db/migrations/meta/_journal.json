@@ -533,6 +533,13 @@
       "when": 1796254940062,
       "tag": "0075_supplier_payment_withholding",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796255969308,
+      "tag": "0076_hr_core",
+      "breakpoints": true
     }
   ]
 }

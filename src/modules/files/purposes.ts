@@ -84,6 +84,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["supplier_portal.documents", "supplier.manage"],
     image: { maxWidth: 2400, maxHeight: 2400 },
   },
+  // HRM-01: an employee's appointment letter, NID copy, certificates — personal data.
+  employee_document: {
+    maxBytes: FILE_PURPOSE_LIMITS.employee_document.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.employee_document.visibility,
+    accepts: ["pdf", "jpeg", "png"],
+    uploadAnyOf: ["employee.manage"],
+    image: { maxWidth: 2400, maxHeight: 2400 },
+  },
 };
 
 /**
@@ -97,4 +105,5 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   adjustment: "stock.view",
   destruction: "stock.view",
   supplier_document: "supplier.view",
+  employee_document: "employee.view",
 };

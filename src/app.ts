@@ -115,6 +115,7 @@ import {
   pettyCashRouter,
 } from "./modules/finance/budgets.routes";
 import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
+import { departmentsRouter, designationsRouter, employeesRouter } from "./modules/hr/hr.routes";
 import {
   debitNotesRouter,
   rebatesRouter,
@@ -293,6 +294,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/withholdings", withholdingsRouter);
   app.use("/api/v1/fiscal-years", fiscalYearsRouter);
   app.use("/api/v1/book-exports", bookExportsRouter);
+  app.use("/api/v1/departments", departmentsRouter);
+  app.use("/api/v1/designations", designationsRouter);
+  app.use("/api/v1/employees", employeesRouter);
   app.use("/api/v1/supplier-documents", supplierDocumentsRouter);
   app.use("/api/v1/customer-payments", customerPaymentsRouter);
   app.use("/api/v1/shifts", shiftsRouter);
