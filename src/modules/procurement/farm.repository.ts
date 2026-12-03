@@ -258,6 +258,45 @@ export async function insertPayout(
   await tx.insert(farmPayoutLines).values(lines);
 }
 
+export async function listPayouts(
+  database: DbOrTx,
+  filters: {
+    scope: ReadonlySet<string> | "all";
+    branchId?: string | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+  },
+  page: {
+    page: number;
+    pageSize: number;
+    sort: { field: "paidOn" | "createdAt"; direction: "asc" | "desc" };
+  },
+) {
+  const conditions: (SQL | undefined)[] = [];
+  if (filters.scope !== "all") {
+    if (filters.scope.size === 0) return { rows: [], total: 0 };
+    conditions.push(inArray(farmPayouts.branchId, [...filters.scope]));
+  }
+  if (filters.branchId) conditions.push(eq(farmPayouts.branchId, filters.branchId));
+  if (filters.from) conditions.push(gte(farmPayouts.paidOn, filters.from));
+  if (filters.to) conditions.push(lte(farmPayouts.paidOn, filters.to));
+  const where = and(...conditions);
+  const column = page.sort.field === "createdAt" ? farmPayouts.createdAt : farmPayouts.paidOn;
+  const direction = page.sort.direction === "asc" ? asc : desc;
+  const { limit, offset } = pageWindow(page);
+  const [rows, [total]] = await Promise.all([
+    database
+      .select()
+      .from(farmPayouts)
+      .where(where)
+      .orderBy(direction(column), desc(farmPayouts.createdAt))
+      .limit(limit)
+      .offset(offset),
+    database.select({ n: count() }).from(farmPayouts).where(where),
+  ]);
+  return { rows, total: total?.n ?? 0 };
+}
+
 export function payoutLines(database: DbOrTx, payoutId: string) {
   return database.select().from(farmPayoutLines).where(eq(farmPayoutLines.payoutId, payoutId));
 }

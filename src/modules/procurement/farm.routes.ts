@@ -5,6 +5,7 @@ import {
   createFarmerBodySchema,
   farmCollectionListQuerySchema,
   farmerListQuerySchema,
+  farmPayoutListQuerySchema,
   idParamSchema,
   setBenchmarksBodySchema,
 } from "@supershop/shared";
@@ -122,6 +123,18 @@ farmCollectionsRouter.get(
 /** /api/v1/farm-payouts — paying farmers to their mobile wallets. */
 export const farmPayoutsRouter: Router = Router();
 farmPayoutsRouter.use(requireAuth());
+
+const payoutListSchemas = { query: farmPayoutListQuerySchema };
+farmPayoutsRouter.get(
+  "/",
+  requirePermission("farm.payout"),
+  validate(payoutListSchemas),
+  async (req, res) => {
+    const { query } = input(req, payoutListSchemas);
+    const { rows, total } = await farm.listPayouts(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
 
 const createPayoutSchemas = { body: createFarmPayoutBodySchema };
 farmPayoutsRouter.post(

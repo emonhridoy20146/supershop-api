@@ -135,6 +135,9 @@ describe("farmer procurement (PUR-13)", () => {
     expect(payout.body.data.farmers).toHaveLength(2);
     expect(await supplierBalance(karim.id)).toBe(0);
     expect(await supplierBalance(rahela.id)).toBe(0);
+    const register = await get(headers, `/farm-payouts?branchId=${centre}`);
+    expect(register.body.meta.total).toBe(1);
+    expect(register.body.data[0]).toMatchObject({ id: payoutId, reference: "BKASH-BULK-0412" });
     // The same payout again pays nobody twice.
     await post(headers, "/farm-payouts", {
       id: payoutId,

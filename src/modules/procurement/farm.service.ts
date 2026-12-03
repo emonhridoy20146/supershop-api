@@ -28,6 +28,7 @@ import {
   type createFarmPayoutBodySchema,
   type createFarmerBodySchema,
   type farmCollectionListQuerySchema,
+  type farmPayoutListQuerySchema,
   type farmerListQuerySchema,
   type setBenchmarksBodySchema,
 } from "@supershop/shared";
@@ -460,6 +461,22 @@ export async function getPayout(context: AuthedContext, id: string): Promise<Far
   const row = await repository.findPayout(db, id);
   if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Farm payout");
   return payoutDto(db, row);
+}
+
+export async function listPayouts(
+  context: AuthedContext,
+  query: z.output<typeof farmPayoutListQuerySchema>,
+): Promise<{ rows: FarmPayoutDto[]; total: number }> {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const { page, pageSize, sort, ...filters } = query;
+  const result = await repository.listPayouts(
+    db,
+    { ...filters, scope: context.actor.branchIds },
+    { page, pageSize, sort },
+  );
+  const rows: FarmPayoutDto[] = [];
+  for (const row of result.rows) rows.push(await payoutDto(db, row));
+  return { rows, total: result.total };
 }
 
 /** Pays each farmer's share as a supplier payment by MFS (idempotent on each payment's id). */
