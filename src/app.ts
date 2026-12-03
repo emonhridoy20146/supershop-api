@@ -109,6 +109,7 @@ import {
 import { bankStatementsRouter } from "./modules/finance/bank-rec.routes";
 import { advanceTaxRouter, leasesRouter } from "./modules/finance/leases.routes";
 import { vatCoefficientsRouter } from "./modules/vat/vat-coefficients.routes";
+import { complianceRouter } from "./modules/compliance/compliance.routes";
 import {
   dockAppointmentsRouter,
   productProposalsRouter,
@@ -360,6 +361,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/employees", employeeTaxRouter);
   app.use("/api/v1/maternity-leaves", maternityLeavesRouter);
   app.use("/api/v1/salary-tax", salaryTaxRouter);
+  app.use("/api/v1/compliance", complianceRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);
   app.use("/api/v1/hr-cases", hrCasesRouter);
   app.use("/api/v1/rosters", rostersRouter);

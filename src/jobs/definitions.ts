@@ -21,6 +21,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { runRenewals } from "../modules/compliance/compliance.service";
 import { remindExpiring } from "../modules/procurement/supplier-documents.service";
 import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
@@ -198,6 +199,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     retryLimit: 3,
     run: async () => ({
       ...(await remindExpiring(systemContext(`job:supplier-document-expiry:${newId()}`))),
+    }),
+  },
+  {
+    name: "compliance-renewals",
+    label: "Licence and scale renewals",
+    description:
+      "Each morning, opens renewal tasks for licences and weighing scales nearing expiry and announces those expiring or expired (CMP-02).",
+    schedule: "50 8 * * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await runRenewals(systemContext(`job:compliance-renewals:${newId()}`))),
     }),
   },
   {
