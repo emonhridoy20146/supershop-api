@@ -867,13 +867,25 @@ export async function requestLeave(
       body.toDate,
       employee.branchId,
     );
+    // D-159 (Q-HR1): the employee's rostered days off are not charged as leave either.
+    const daysOff = (await getSetting("hr.leaveSkipsDayOff", employee.branchId, tx))
+      ? (
+          await repository.rosterBetween(tx, {
+            employeeIds: [employee.id],
+            from: body.fromDate,
+            to: body.toDate,
+          })
+        )
+          .filter((row) => row.roster.isDayOff)
+          .map((row) => row.roster.workDate)
+      : [];
     const days = leaveDays(
       body.fromDate,
       body.toDate,
-      new Set(holidays.map((row) => row.date)),
+      new Set([...holidays.map((row) => row.date), ...daysOff]),
       body.halfDay,
     );
-    if (days === 0) throw invalid("fromDate", "These days are all holidays");
+    if (days === 0) throw invalid("fromDate", "These days are all holidays or days off");
     if (type.isPaid) {
       const balance = (await balances(tx, employee.id, Number(body.fromDate.slice(0, 4)))).find(
         (row) => row.leaveType.id === type.id,

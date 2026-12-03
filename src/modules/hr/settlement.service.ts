@@ -35,6 +35,7 @@ import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import { getSetting } from "../org/settings.service";
 import { idTaken } from "../inventory/doc-support";
 import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/scope";
 import { payOut, usableAccount } from "../payments/cash-out";
@@ -165,11 +166,13 @@ async function dues(
   let month = paidUpTo ? nextPeriod(paidUpTo) : periodOf(employee.joinedOn);
   const lines: PayLine[] = [];
   const rules = await payRules(database, body.leftOn);
+  const absenceMethod = await getSetting("hr.absenceDeductionMethod", employee.branchId, database);
   while (month <= lastPeriod) {
     const { from, to, days } = periodBounds(month);
     const inputs = await payInputs(database, [employee.id], from, to);
     const pay = computePay({
       employee,
+      absenceMethod,
       inputs,
       from,
       to,

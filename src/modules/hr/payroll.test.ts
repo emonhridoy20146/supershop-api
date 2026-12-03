@@ -397,6 +397,90 @@ describe("payroll (HRM-06, HRM-07, HRM-08, HRM-16)", () => {
     ).toBe(403);
   });
 
+  it("leave skips rostered days off, and absence costs what the branch's method says (D-159)", async () => {
+    const { owner, branchId, person } = await world();
+    const period = addMonths(businessDateOf(new Date()), -1).slice(0, 7);
+    const { days } = periodBounds(period);
+    const day = (n: number) => `${period}-${String(n).padStart(2, "0")}`;
+    const karim = await person("Karim", addMonths(day(1), -24), {}, [
+      { component: "basic", amountPaisa: 1_200_000 },
+      { component: "house_rent", amountPaisa: 600_000 },
+    ]);
+    // Shifts on the 10th, 12th and 15th; the 11th and 14th are days off.
+    await put(owner.headers, "/rosters", {
+      branchId,
+      entries: [
+        ...[10, 12, 15].map((n) => ({
+          kind: "shift",
+          employeeId: karim.id,
+          workDate: day(n),
+          shiftStart: "09:00",
+          shiftEnd: "17:00",
+        })),
+        ...[11, 14].map((n) => ({ kind: "day_off", employeeId: karim.id, workDate: day(n) })),
+      ],
+    }).expect(200);
+    const annual = newId();
+    await post(owner.headers, "/leave-types", {
+      id: annual,
+      code: `AL${[...annual.replace(/-/g, "").slice(-6)].map((c) => String.fromCharCode(65 + (parseInt(c, 16) % 26))).join("")}`,
+      name: `Annual leave ${annual.slice(-4)}`,
+      daysPerYear: 14,
+    }).expect(201);
+    const leave = async (fromDate: string, toDate: string, days: number) => {
+      const asked = await post(owner.headers, "/leave", {
+        id: newId(),
+        employeeId: karim.id,
+        leaveTypeId: annual,
+        fromDate,
+        toDate,
+      });
+      expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+      expect(asked.body.data.days).toBe(days);
+      await post(owner.headers, `/leave/${asked.body.data.id}/decide`, {
+        decision: "approve",
+      }).expect(200);
+    };
+    // On by default: the 11th (day off) is not charged; the 12th is.
+    await leave(day(11), day(12), 1);
+    const onlyOff = await post(owner.headers, "/leave", {
+      id: newId(),
+      employeeId: karim.id,
+      leaveTypeId: annual,
+      fromDate: day(14),
+      toDate: day(14),
+    });
+    expect(onlyOff.body.error.details[0].path).toBe("fromDate");
+    // Switched off for the branch, the day off counts.
+    await put(owner.headers, "/settings/hr.leaveSkipsDayOff", {
+      value: false,
+      branchId,
+    }).expect(200);
+    await leave(day(14), day(15), 2);
+
+    // The 10th is the only absence: one day of basic ÷ days in the month by default …
+    const runId = newId();
+    const created = await post(owner.headers, "/payroll-runs", { id: runId, period, branchId });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const absenceOf = (run: { payslips: Slip[] }) => {
+      const slip = run.payslips.find((row) => row.employee.id === karim.id);
+      expect(slip?.absentDays).toBe(1);
+      return slip?.lines.find((line) => line.code === "absence")?.amountPaisa;
+    };
+    expect(absenceOf(created.body.data)).toBe(-proratePaisa(paisa(1_200_000), 2, days * 2));
+    // … gross ÷ 30 or basic ÷ 30 when the branch says so.
+    const withMethod = async (value: string) => {
+      await put(owner.headers, "/settings/hr.absenceDeductionMethod", { value, branchId }).expect(
+        200,
+      );
+      const again = await post(owner.headers, `/payroll-runs/${runId}/recalculate`);
+      expect(again.status, JSON.stringify(again.body)).toBe(200);
+      return absenceOf(again.body.data);
+    };
+    expect(await withMethod("gross_30")).toBe(-60_000);
+    expect(await withMethod("basic_30")).toBe(-40_000);
+  });
+
   it("settles an employee who leaves: dues, notice, advances, separation", async () => {
     const { owner, approver, branchId, bankId, person } = await world();
     const today = businessDateOf(new Date());

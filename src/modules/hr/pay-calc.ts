@@ -22,6 +22,7 @@ import {
   type SalaryTaxParams,
   type PayLineCode,
   type SalaryComponent,
+  type SettingValue,
 } from "@supershop/shared";
 import type { DbOrTx } from "../../db/client";
 import { statutoryValue } from "../statutory/statutory.service";
@@ -29,6 +30,9 @@ import * as hrRepository from "./hr.repository";
 import type { EmployeeRow } from "./hr.repository";
 import * as repository from "./payroll.repository";
 import * as timeRepository from "./time.repository";
+
+/** A month counted as 30 days by the ÷ 30 absence methods. */
+const ABSENCE_MONTH_DAYS = 30;
 
 export interface PayLine {
   readonly code: PayLineCode;
@@ -190,6 +194,8 @@ function halfDaysText(halfDays: number): string {
  */
 export function computePay(input: {
   readonly employee: EmployeeRow;
+  /** D-159 (Q-HR2): the employee's branch's `hr.absenceDeductionMethod`. */
+  readonly absenceMethod: SettingValue<"hr.absenceDeductionMethod">;
   readonly inputs: PayInputs;
   readonly from: string;
   readonly to: string;
@@ -319,7 +325,14 @@ export function computePay(input: {
   let earned = addPaisa(paisa(0), ...lines.map((line) => paisa(line.amountPaisa)));
   const cut = (code: "absence" | "unpaid_leave", label: string, halfDays: number) => {
     if (halfDays === 0) return;
-    const wanted = proratePaisa(basic, halfDays, input.periodDays * 2);
+    const wanted =
+      input.absenceMethod === "basic_days_in_month"
+        ? proratePaisa(basic, halfDays, input.periodDays * 2)
+        : proratePaisa(
+            input.absenceMethod === "gross_30" ? structureGross : basic,
+            halfDays,
+            ABSENCE_MONTH_DAYS * 2,
+          );
     const amount = wanted < earned ? wanted : earned;
     if (amount === 0) return;
     lines.push({ code, label, amountPaisa: -amount });

@@ -31,6 +31,7 @@ import {
   type payrollRunListQuerySchema,
   type payslipAdjustmentBodySchema,
   type payslipListQuerySchema,
+  type SettingValue,
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
@@ -42,6 +43,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { findOriginal } from "../accounting/posting.repository";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import { getSetting } from "../org/settings.service";
 import * as complianceRepository from "./compliance.repository";
 import { idTaken } from "../inventory/doc-support";
 import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/scope";
@@ -297,9 +299,14 @@ async function calculate(tx: Tx, run: PayrollRunRow): Promise<void> {
   const lines: Parameters<typeof repository.insertPayslips>[2] = [];
   let gross = paisa(0);
   let deductions = paisa(0);
+  const absenceMethods = new Map<string, SettingValue<"hr.absenceDeductionMethod">>();
+  for (const branchId of new Set(people.map((person) => person.branchId))) {
+    absenceMethods.set(branchId, await getSetting("hr.absenceDeductionMethod", branchId, tx));
+  }
   for (const person of people) {
     const pay = computePay({
       employee: person,
+      absenceMethod: absenceMethods.get(person.branchId) ?? "basic_days_in_month",
       inputs,
       from,
       to,
