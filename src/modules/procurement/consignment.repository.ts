@@ -71,6 +71,7 @@ export async function unsettledMovements(
       qtyMilli: stockMovements.qtyMilli,
       costPaisa: stockBatches.costPaisa,
       businessDate: stockMovements.businessDate,
+      type: stockMovements.type,
     })
     .from(stockMovements)
     .innerJoin(stockBatches, eq(stockBatches.id, stockMovements.batchId))

@@ -102,6 +102,11 @@ function toDto(
     bstiExpiresOn: row.bstiExpiresOn,
     notes: row.notes,
     portalShowStock: row.portalShowStock,
+    consignmentShrinkageBearer:
+      row.consignmentShrinkageBearer === "supplier" || row.consignmentShrinkageBearer === "shared"
+        ? row.consignmentShrinkageBearer
+        : "store",
+    consignmentSupplierShareBp: row.consignmentSupplierShareBp,
     accounts: accounts.map(toAccountDto),
     createdAt: row.createdAt.toISOString(),
   };
@@ -304,7 +309,10 @@ export async function create(
     return { supplier: await get(context, existing.id), created: false };
   }
 
-  assertMayChangeConsignment(context, body.isConsignment ? true : undefined);
+  assertMayChangeConsignment(
+    context,
+    body.isConsignment || body.consignmentShrinkageBearer !== "store" ? true : undefined,
+  );
   const today = businessDateOf(new Date());
   const openingDate = body.openingBalanceDate ?? today;
   if (openingDate > today) {
@@ -338,6 +346,9 @@ export async function create(
     notes: body.notes,
     portalShowStock: body.portalShowStock,
     isConsignment: body.isConsignment,
+    consignmentShrinkageBearer: body.consignmentShrinkageBearer,
+    consignmentSupplierShareBp:
+      body.consignmentShrinkageBearer === "shared" ? body.consignmentSupplierShareBp : 0,
   };
   try {
     await db.transaction(async (tx) => {
@@ -429,9 +440,30 @@ export async function update(
   ) {
     throw forbidden("Changing what the supplier sees in the portal needs supplier.portal.manage");
   }
-  assertMayChangeConsignment(context, body.isConsignment);
+  assertMayChangeConsignment(
+    context,
+    body.isConsignment ??
+      (body.consignmentShrinkageBearer !== undefined ||
+      body.consignmentSupplierShareBp !== undefined
+        ? true
+        : undefined),
+  );
   await db.transaction(async (tx) => {
     const current = await lockSupplier(tx, id);
+    // D-159 (Q-SRM2): a shared loss needs the supplier's share; otherwise it is 0.
+    const bearer = body.consignmentShrinkageBearer ?? current.consignmentShrinkageBearer;
+    const share = body.consignmentSupplierShareBp ?? current.consignmentSupplierShareBp;
+    if (bearer === "shared" && (share <= 0 || share >= 10_000)) {
+      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+        {
+          path: "consignmentSupplierShareBp",
+          message: "Give the supplier's share (between 0 and 100 %)",
+        },
+      ]);
+    }
+    if (bearer !== "shared" && body.consignmentShrinkageBearer !== undefined) {
+      body = { ...body, consignmentSupplierShareBp: 0 };
+    }
     assertFresh(current.updatedAt, body.ifUnmodifiedSince, "supplier");
     // SRM-09: a supplier stays on consignment while its goods are held or sales are unsettled.
     if (current.isConsignment && body.isConsignment === false) {

@@ -511,6 +511,14 @@ export const consignmentSettlements = pgTable(
     periodTo: date({ mode: "string" }).notNull(),
     amountPaisa: paisaColumn().notNull(),
     note: text(),
+    /** D-159 (Q-SRM2): losses the supplier bears (not billed). */
+    supplierBornePaisa: paisaColumn().notNull().default(0),
+    /** The supplier's Mushak-6.3 for the settlement, if any. */
+    mushakNo: text(),
+    mushakDate: date({ mode: "string" }),
+    mushakBin: text(),
+    vatPaisa: paisaColumn().notNull().default(0),
+    vatClaimable: boolean().notNull().default(false),
     journalEntryId: uuid().references(() => journalEntries.id, restrict),
     createdAt: createdAt(),
     createdBy: uuid()
@@ -547,6 +555,9 @@ export const consignmentSettlementItems = pgTable(
     soldMilli: milliColumn().notNull(),
     costPaisa: paisaColumn().notNull(),
     amountPaisa: paisaColumn().notNull(),
+    /** D-159 (Q-SRM2): units lost, net, and the part of their value the supplier bears. */
+    lostMilli: milliColumn().notNull().default(0),
+    supplierBornePaisa: paisaColumn().notNull().default(0),
   },
   (t) => [
     unique("consignment_settlement_items_uq").on(t.settlementId, t.variantId),

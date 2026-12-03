@@ -15,6 +15,7 @@ import {
   subtractPaisa,
   businessDateOf,
   divRoundHalfUp,
+  percentOf,
   lineAmount,
   milliQty,
   paisa,
@@ -38,6 +39,7 @@ import { idTaken } from "../inventory/doc-support";
 import { assertBranchInScope, branchRefs, isBranchVisible, lineVariants } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
 import { sumPaisa, supplierRefs, userRefs } from "../purchasing/common";
+import { getSetting } from "../org/settings.service";
 import * as supplierLedger from "../suppliers/supplier-ledger.service";
 import * as suppliersRepository from "../suppliers/suppliers.repository";
 import * as repository from "./consignment.repository";
@@ -52,21 +54,30 @@ interface Movement {
   readonly qtyMilli: number;
   readonly costPaisa: number;
   readonly businessDate: string;
+  /** The stock movement type; losses (adjustments, counts, destructions) may be the supplier's. */
+  readonly type?: string;
 }
 
 interface Summary {
   readonly variantId: string;
   readonly soldMilli: number;
+  /** Billed to us: what was used up, less the losses the supplier bears. */
   readonly amountPaisa: number;
   readonly costPaisa: number;
+  readonly lostMilli: number;
+  readonly supplierBornePaisa: number;
   readonly movements: readonly Movement[];
 }
 
+/** D-159 (Q-SRM2): movements that are losses rather than sales or use. */
+const LOSS_TYPES: ReadonlySet<string> = new Set(["adjustment", "count", "destruction"]);
+
 /**
  * Per SKU: units used up (outgoing movements count, sales returns and gains give back) and their
- * value at each batch's cost. A SKU whose net is not positive waits for a later settlement.
+ * value at each batch's cost. A SKU whose net is not positive waits for a later settlement. The
+ * supplier's share (`supplierShareBp`) of the net losses is not billed (D-159, Q-SRM2).
  */
-export function summarise(movements: readonly Movement[]): Summary[] {
+export function summarise(movements: readonly Movement[], supplierShareBp = 0): Summary[] {
   const bySku = new Map<string, Movement[]>();
   for (const movement of movements) {
     const list = bySku.get(movement.variantId) ?? [];
@@ -76,21 +87,54 @@ export function summarise(movements: readonly Movement[]): Summary[] {
   const summaries: Summary[] = [];
   for (const [variantId, list] of bySku) {
     let soldMilli = 0;
+    let lostMilli = 0;
     let used = paisa(0);
     let givenBack = paisa(0);
+    let lossUsed = paisa(0);
+    let lossBack = paisa(0);
     for (const movement of list) {
       const value = lineAmount(paisa(movement.costPaisa), milliQty(Math.abs(movement.qtyMilli)));
+      const loss = movement.type !== undefined && LOSS_TYPES.has(movement.type);
       soldMilli -= movement.qtyMilli;
-      if (movement.qtyMilli < 0) used = addPaisa(used, value);
-      else givenBack = addPaisa(givenBack, value);
+      if (loss) lostMilli -= movement.qtyMilli;
+      if (movement.qtyMilli < 0) {
+        used = addPaisa(used, value);
+        if (loss) lossUsed = addPaisa(lossUsed, value);
+      } else {
+        givenBack = addPaisa(givenBack, value);
+        if (loss) lossBack = addPaisa(lossBack, value);
+      }
     }
     if (soldMilli <= 0 || used <= givenBack) continue;
     // Positive here, so the subtraction cannot go below zero.
     const net = subtractPaisa(used, givenBack);
+    const lossNet = lossUsed > lossBack ? subtractPaisa(lossUsed, lossBack) : paisa(0);
+    const supplierBornePaisa = Math.min(
+      supplierShareBp > 0 ? percentOf(lossNet, supplierShareBp) : 0,
+      net,
+    );
     const costPaisa = Number(divRoundHalfUp(BigInt(net) * 1000n, BigInt(soldMilli)));
-    summaries.push({ variantId, soldMilli, amountPaisa: net, costPaisa, movements: list });
+    summaries.push({
+      variantId,
+      soldMilli,
+      amountPaisa: net - supplierBornePaisa,
+      costPaisa,
+      lostMilli: Math.max(lostMilli, 0),
+      supplierBornePaisa,
+      movements: list,
+    });
   }
   return summaries;
+}
+
+/** The supplier's share of losses under its consignment terms (D-159, Q-SRM2). */
+export function supplierShareBp(supplier: {
+  readonly consignmentShrinkageBearer: string;
+  readonly consignmentSupplierShareBp: number;
+}): number {
+  if (supplier.consignmentShrinkageBearer === "supplier") return 10_000;
+  if (supplier.consignmentShrinkageBearer === "shared") return supplier.consignmentSupplierShareBp;
+  return 0;
 }
 
 async function lineDtos(
@@ -100,6 +144,8 @@ async function lineDtos(
     soldMilli: number;
     costPaisa: number;
     amountPaisa: number;
+    lostMilli: number;
+    supplierBornePaisa: number;
   }[],
 ): Promise<ConsignmentLineDto[]> {
   const variants = await lineVariants(
@@ -116,6 +162,8 @@ async function lineDtos(
               soldMilli: line.soldMilli,
               costPaisa: line.costPaisa,
               amountPaisa: line.amountPaisa,
+              lostMilli: line.lostMilli,
+              supplierBornePaisa: line.supplierBornePaisa,
             },
           ]
         : [];
@@ -161,6 +209,17 @@ export async function settlementDtos(
       periodTo: row.periodTo,
       amountPaisa: row.amountPaisa,
       note: row.note,
+      supplierBornePaisa: row.supplierBornePaisa,
+      mushak:
+        row.mushakNo !== null && row.mushakDate !== null
+          ? {
+              no: row.mushakNo,
+              date: row.mushakDate,
+              bin: row.mushakBin,
+              vatPaisa: row.vatPaisa,
+              vatClaimable: row.vatClaimable,
+            }
+          : null,
       lines: await lineDtos(
         database,
         items.filter((item) => item.settlementId === row.id),
@@ -263,12 +322,14 @@ export async function pending(
   if (!supplier) throw notFound("Supplier");
   if (!branch) throw notFound("Branch");
   const last = await repository.lastSettlement(db, query.supplierId, query.branchId);
+  const terms = await suppliersRepository.findSupplier(db, query.supplierId);
   const summaries = summarise(
     await repository.unsettledMovements(db, {
       supplierId: query.supplierId,
       branchId: query.branchId,
       through,
     }),
+    terms ? supplierShareBp(terms) : 0,
   );
   return {
     supplier,
@@ -314,7 +375,7 @@ export async function settle(
       branchId: body.branchId,
       through: periodTo,
     });
-    const summaries = summarise(movements);
+    const summaries = summarise(movements, supplierShareBp(supplier));
     if (summaries.length === 0) {
       throw ruleError(
         BUSINESS_RULES.NOTHING_TO_SETTLE,
@@ -323,6 +384,14 @@ export async function settle(
       );
     }
     const amountPaisa = sumPaisa(summaries.map((line) => line.amountPaisa));
+    const supplierBornePaisa = sumPaisa(summaries.map((line) => line.supplierBornePaisa));
+    // D-159 (Q-SRM2): the supplier's Mushak-6.3; its VAT is input VAT when recoverable with a BIN.
+    const mushakBin = body.mushak ? (body.mushak.bin ?? supplier.bin) : null;
+    const vatPaisa = body.mushak?.vatPaisa ?? 0;
+    const vatClaimable =
+      vatPaisa > 0 &&
+      mushakBin !== null &&
+      (await getSetting("purchasing.inputVatRecoverable", undefined, tx));
     const settled = summaries.flatMap((line) => line.movements);
     const earliest = settled.reduce(
       (day, movement) => (movement.businessDate < day ? movement.businessDate : day),
@@ -341,20 +410,25 @@ export async function settle(
       branchId: body.branchId,
       memo: `Consignment settlement ${number}`,
       lines: [
-        { account: "consignment_payable", debitPaisa: amountPaisa },
-        { account: "accounts_payable", creditPaisa: amountPaisa },
+        { account: "consignment_payable", debitPaisa: amountPaisa + supplierBornePaisa },
+        { account: vatClaimable ? "input_vat" : "cogs", debitPaisa: vatPaisa },
+        { account: "accounts_payable", creditPaisa: amountPaisa + vatPaisa },
+        { account: "shrinkage", creditPaisa: supplierBornePaisa, memo: "Borne by the supplier" },
       ],
     });
-    await supplierLedger.post(tx, context, {
-      supplierId: body.supplierId,
-      branchId: body.branchId,
-      businessDate: today,
-      type: "consignment",
-      refType: REF_TYPE,
-      refId: body.id,
-      creditPaisa: amountPaisa,
-      note: `Consignment sales ${periodFrom} to ${periodTo}`,
-    });
+    // All of it borne by the supplier: nothing is billed.
+    if (amountPaisa + vatPaisa > 0) {
+      await supplierLedger.post(tx, context, {
+        supplierId: body.supplierId,
+        branchId: body.branchId,
+        businessDate: today,
+        type: "consignment",
+        refType: REF_TYPE,
+        refId: body.id,
+        creditPaisa: addPaisa(amountPaisa, paisa(vatPaisa)),
+        note: `Consignment sales ${periodFrom} to ${periodTo}`,
+      });
+    }
     await repository.insertSettlement(
       tx,
       {
@@ -366,6 +440,12 @@ export async function settle(
         periodTo,
         amountPaisa,
         note: body.note,
+        supplierBornePaisa,
+        mushakNo: body.mushak?.no ?? null,
+        mushakDate: body.mushak?.date ?? null,
+        mushakBin,
+        vatPaisa,
+        vatClaimable,
         journalEntryId,
         createdBy: context.actor.id,
       },
@@ -376,6 +456,8 @@ export async function settle(
         soldMilli: line.soldMilli,
         costPaisa: line.costPaisa,
         amountPaisa: line.amountPaisa,
+        lostMilli: line.lostMilli,
+        supplierBornePaisa: line.supplierBornePaisa,
       })),
       settled.map((movement) => ({
         id: newId(),

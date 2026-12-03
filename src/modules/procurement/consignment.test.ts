@@ -1,10 +1,10 @@
-import { priceCart, type PosCatalogDto } from "@supershop/shared";
+import { businessDateOf, priceCart, type PosCatalogDto } from "@supershop/shared";
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
 import { PG_ERROR } from "../../db/errors";
-import { consignmentSettlementMovements, stockBatches } from "../../db/schema";
+import { consignmentSettlementMovements, stockBatches, suppliers } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildSupplier, buildTerminal, systemRole } from "../../test/builders";
@@ -274,6 +274,85 @@ describe("consignment stock and settlement (SRM-09)", () => {
           .where(eq(consignmentSettlementMovements.settlementId, id)),
       );
     });
+  });
+
+  it("bills the store's share of losses and records the supplier's Mushak-6.3 (D-159, Q-SRM2)", async () => {
+    const world = await shop();
+    const { owner, approver, branch, supplier, ghee } = world;
+    await db.update(suppliers).set({ bin: "000777999" }).where(eq(suppliers.id, supplier.id));
+    const terms = await patch(owner.headers, `/suppliers/${supplier.id}`, {
+      isConsignment: true,
+      consignmentShrinkageBearer: "shared",
+    });
+    expect(terms.body.error.details[0].path).toBe("consignmentSupplierShareBp");
+    const marked = await patch(owner.headers, `/suppliers/${supplier.id}`, {
+      isConsignment: true,
+      consignmentShrinkageBearer: "shared",
+      consignmentSupplierShareBp: 5000,
+    });
+    expect(marked.body.data).toMatchObject({
+      consignmentShrinkageBearer: "shared",
+      consignmentSupplierShareBp: 5000,
+    });
+    const grn = receipt(world, { qtyMilli: 10_000, costPaisa: 5000 });
+    await api.createReceipt(owner.headers, grn);
+    expect((await api.postReceipt(owner.headers, grn.id, true)).status).toBe(200);
+    const [batch] = await db.select().from(stockBatches).where(eq(stockBatches.sourceId, grn.id));
+
+    // Two sold, two damaged: the supplier bears half of the damage.
+    expect(
+      (await sell(owner.headers, [{ variantId: ghee.variantId, qtyMilli: 2000 }])).status,
+    ).toBe(201);
+    const adjustmentId = newId();
+    await post(owner.headers, "/adjustments", {
+      id: adjustmentId,
+      reason: "damage",
+      lines: [{ variantId: ghee.variantId, qtyMilli: -2000, batchId: batch?.id }],
+    }).expect(201);
+    const submitted = await post(owner.headers, `/adjustments/${adjustmentId}/submit`);
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    if (submitted.body.data.status === "pending") {
+      await post(approver.headers, `/adjustments/${adjustmentId}/approve`, { note: null }).expect(
+        200,
+      );
+    }
+
+    await request(app)
+      .put("/api/v1/settings/purchasing.inputVatRecoverable")
+      .set(owner.headers)
+      .send({ value: true })
+      .expect(200);
+    try {
+      const id = newId();
+      const settled = await post(owner.headers, "/consignment/settlements", {
+        id,
+        supplierId: supplier.id,
+        branchId: branch.id,
+        mushak: { no: "6.3-CS-1", date: businessDateOf(new Date()), vatPaisa: 2_250 },
+      });
+      expect(settled.status, JSON.stringify(settled.body)).toBe(201);
+      // ৳100 sold + ৳100 damaged, of which the supplier bears ৳50: ৳150 billed, plus ৳22.50 VAT.
+      expect(settled.body.data).toMatchObject({
+        amountPaisa: 15_000,
+        supplierBornePaisa: 5_000,
+        mushak: { no: "6.3-CS-1", bin: "000777999", vatPaisa: 2_250, vatClaimable: true },
+        lines: [
+          { soldMilli: 4000, lostMilli: 2000, supplierBornePaisa: 5_000, amountPaisa: 15_000 },
+        ],
+      });
+      expect(await journal("consignment_settlement", id)).toEqual({
+        accounts_payable: -17_250,
+        consignment_payable: 20_000,
+        input_vat: 2_250,
+        shrinkage: -5_000,
+      });
+      expect(await supplierBalance(supplier.id)).toBe(17_250);
+    } finally {
+      await request(app)
+        .put("/api/v1/settings/purchasing.inputVatRecoverable")
+        .set(owner.headers)
+        .send({ value: false });
+    }
   });
 
   it("nets returns per SKU and leaves a SKU with nothing used up for later", () => {

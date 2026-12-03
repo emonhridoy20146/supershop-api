@@ -687,6 +687,13 @@
       "when": 1796296160251,
       "tag": "0097_claim_vat",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1796297953703,
+      "tag": "0098_consignment_terms",
+      "breakpoints": true
     }
   ]
 }

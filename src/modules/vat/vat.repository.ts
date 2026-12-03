@@ -55,6 +55,7 @@ function salesRegisterSql(scope: VatScope): SQL {
 function purchaseRegisterSql(scope: VatScope): SQL {
   const receiptBranch = branchFilter(sql`g.branch_id`, scope.branchIds);
   const returnBranch = branchFilter(sql`p.branch_id`, scope.branchIds);
+  const settlementBranch = branchFilter(sql`c.branch_id`, scope.branchIds);
   return sql`
     select 'receipt' as kind, g.id as document_id, g.number as document_number,
       g.business_date::text as business_date, g.branch_id, g.supplier_id,
@@ -72,7 +73,16 @@ function purchaseRegisterSql(scope: VatScope): SQL {
     from purchase_returns p
     left join goods_receipts g on g.id = p.goods_receipt_id
     where p.status = 'posted' and p.business_date between ${scope.from}::date and ${scope.to}::date
-      and ${returnBranch}`;
+      and ${returnBranch}
+    union all
+    -- D-159 (Q-SRM2): consignment goods are bought when settled, with the supplier's Mushak-6.3.
+    select 'receipt', c.id, c.number, (c.created_at at time zone 'Asia/Dhaka')::date::text,
+      c.branch_id, c.supplier_id, c.mushak_bin, c.mushak_no, c.mushak_no, c.mushak_date::text,
+      c.vat_claimable, c.amount_paisa::bigint, c.vat_paisa::bigint,
+      (c.amount_paisa + c.vat_paisa)::bigint
+    from consignment_settlements c
+    where (c.created_at at time zone 'Asia/Dhaka')::date between ${scope.from}::date and ${scope.to}::date
+      and ${settlementBranch}`;
 }
 
 export type SalesRegisterRow = {
