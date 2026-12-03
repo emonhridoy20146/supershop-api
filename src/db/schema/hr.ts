@@ -500,10 +500,7 @@ export const commissionEarnings = pgTable(
   ],
 );
 
-export const finalSettlementStatus = pgEnum(
-  "final_settlement_status",
-  FINAL_SETTLEMENT_STATUSES,
-);
+export const finalSettlementStatus = pgEnum("final_settlement_status", FINAL_SETTLEMENT_STATUSES);
 
 /** HRM-10: the dues on separation — salary not yet paid, leave, service benefit, notice. */
 export const finalSettlements = pgTable(

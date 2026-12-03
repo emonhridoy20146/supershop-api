@@ -22,6 +22,7 @@ import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
 import { runRenewals } from "../modules/compliance/compliance.service";
+import { watch as watchColdChain } from "../modules/cold-chain/cold-chain.service";
 import { remindExpiring } from "../modules/procurement/supplier-documents.service";
 import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
@@ -210,6 +211,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     retryLimit: 3,
     run: async () => ({
       ...(await runRenewals(systemContext(`job:compliance-renewals:${newId()}`))),
+    }),
+  },
+  {
+    name: "cold-chain-watch",
+    label: "Cold chain watch",
+    description:
+      "Every 15 minutes, opens a deviation for cold units whose temperature reading is overdue and escalates deviations nobody acknowledged (CLD-02).",
+    schedule: "*/15 * * * *",
+    retryLimit: 1,
+    run: async () => ({
+      ...(await watchColdChain(systemContext(`job:cold-chain-watch:${newId()}`))),
     }),
   },
   {

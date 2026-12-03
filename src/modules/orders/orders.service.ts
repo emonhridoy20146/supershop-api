@@ -47,6 +47,7 @@ import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import { assertDispatchReady } from "../cold-chain/cold-chain.service";
 import * as authRepository from "../auth/auth.repository";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as customersRepository from "../customers/customers.repository";
@@ -718,6 +719,8 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
         );
       }
     }
+    // CLD-03: chilled and frozen goods leave only after a passed cool-box check.
+    await assertDispatchReady(tx, current);
     await moved(tx, context, current, "out_for_delivery", {}, null, "order.dispatched");
     return { order: current, rider: await authRepository.findUser(tx, current.assignedTo) };
   });

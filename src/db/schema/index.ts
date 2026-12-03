@@ -26,3 +26,4 @@ export * from "./hr";
 export * from "./farm";
 export * from "./payment-batches";
 export * from "./compliance";
+export * from "./cold-chain";
