@@ -68,6 +68,11 @@ describe("data scope by region and legal entity (AUTH-11)", () => {
     // A branch opened later in the region is covered at once.
     const later = await newBranch("Dinajpur", { regionId: rangpur });
     expect(await seen()).toEqual([inRangpur, foods, later].sort());
+    // The branch switcher (/auth/me) offers them too.
+    const me = await get(manager.headers, "/auth/me");
+    expect(me.body.data.branches.map((row: { id: string }) => row.id).sort()).toEqual(
+      [inRangpur, foods, later].sort(),
+    );
 
     // Only a user who sees every branch grants regions and entities; nobody changes their own.
     const admin = await staff(branch.id, ["user.view", "user.update"]);

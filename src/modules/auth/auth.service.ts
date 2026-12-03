@@ -78,7 +78,7 @@ export async function buildMe(
     throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
   const access = await loadAccess(user, database);
   const [branches, business, customer] = await Promise.all([
-    authRepository.activeBranchesOf(database, user.id, access.isOwner),
+    authRepository.activeBranchesOf(database, access.branchIds),
     businessSummary(),
     user.customerId ? findCustomer(database, user.customerId) : undefined,
   ]);

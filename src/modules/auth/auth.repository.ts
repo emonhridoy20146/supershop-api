@@ -1,11 +1,10 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   branches,
   otpCodes,
   roles,
   suppliers,
-  userBranches,
   userRoles,
   users,
 } from "../../db/schema";
@@ -126,19 +125,24 @@ export async function updatePin(
 const branchColumns = { id: branches.id, code: branches.code, name: branches.name };
 
 /** Active branches for the branch switcher: all of them for an owner, else the assigned ones. */
-export function activeBranchesOf(database: DbOrTx, userId: string, isOwner: boolean) {
-  if (isOwner) {
-    return database
-      .select(branchColumns)
-      .from(branches)
-      .where(eq(branches.isActive, true))
-      .orderBy(asc(branches.code));
-  }
+/**
+ * The active branches a user may act in: every branch for an owner, else the branches of their
+ * access — explicit ones and those of their regions and legal entities (AUTH-11).
+ */
+export async function activeBranchesOf(
+  database: DbOrTx,
+  branchIds: ReadonlySet<string> | "all",
+) {
+  if (branchIds !== "all" && branchIds.size === 0) return [];
   return database
     .select(branchColumns)
-    .from(userBranches)
-    .innerJoin(branches, eq(branches.id, userBranches.branchId))
-    .where(and(eq(userBranches.userId, userId), eq(branches.isActive, true)))
+    .from(branches)
+    .where(
+      and(
+        eq(branches.isActive, true),
+        branchIds === "all" ? undefined : inArray(branches.id, [...branchIds]),
+      ),
+    )
     .orderBy(asc(branches.code));
 }
 
