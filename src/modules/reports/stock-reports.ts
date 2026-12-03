@@ -66,6 +66,8 @@ export const stockOnHand: ReportRunner = async (database, scope) => {
 /**
  * INV-08: every movement carries the unit cost it moved at (receipts at their cost, issues at
  * the average then), so Σ qty × cost up to a date is the weighted-average value on that date.
+ * A landed cost billed after the receipt (FIN-01, D-138) raises the average without moving stock:
+ * its capitalised part is added on the bill's date, as it was debited to the inventory account.
  */
 export const stockValuation: ReportRunner = async (database, scope) => {
   const rows = await rowsOf(
@@ -73,13 +75,25 @@ export const stockValuation: ReportRunner = async (database, scope) => {
     sql`
     select v.id as variant_id, v.sku, ${VARIANT_LABEL} as name, cat.name as category,
       sum(m.qty_milli)::text as qty,
-      round(sum(${costTimesQty(sql`m.unit_cost_paisa`, sql`m.qty_milli`)}))::text as value
-    from stock_movements m
+      round(sum(m.value))::text as value
+    from (
+      select sm.variant_id, sm.qty_milli,
+        ${costTimesQty(sql`sm.unit_cost_paisa`, sql`sm.qty_milli`)} as value
+      from stock_movements sm
+      where sm.business_date <= ${scope.asOf}::date and ${inBranches(sql`sm.branch_id`, scope.branchIds)}
+      union all
+      select gri.variant_id, 0, lcl.capitalised_paisa
+      from landed_cost_lines lcl
+      join landed_costs lc on lc.id = lcl.landed_cost_id
+      join goods_receipt_items gri on gri.id = lcl.goods_receipt_item_id
+      join goods_receipts gr on gr.id = gri.goods_receipt_id
+      where lcl.capitalised_paisa <> 0 and lc.business_date <= ${scope.asOf}::date
+        and ${inBranches(sql`gr.branch_id`, scope.branchIds)}
+    ) m
     join variants v on v.id = m.variant_id
     join products p on p.id = v.product_id
     join categories cat on cat.id = p.category_id
-    where m.business_date <= ${scope.asOf}::date and ${inBranches(sql`m.branch_id`, scope.branchIds)}
-      ${categoryFilter(scope.categoryId)}
+    where true ${categoryFilter(scope.categoryId)}
     group by v.id, v.sku, p.name, v.name, cat.name
     having sum(m.qty_milli) <> 0
     order by cat.name, name`,
