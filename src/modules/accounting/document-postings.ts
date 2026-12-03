@@ -92,6 +92,11 @@ export function returnLines(ret: {
   readonly cashPaisa: number;
   readonly cashRoundingPaisa: number;
   readonly storeCreditPaisa: number;
+  /** D-159: MFS, card and bank money sent back by the original method (out of its clearing). */
+  readonly originalMethod?: readonly {
+    readonly method: PaymentMethod;
+    readonly amountPaisa: number;
+  }[];
   readonly creditReductionPaisa: number;
   /** Cash on delivery still due that the customer is no longer asked for (D-122). */
   readonly codReductionPaisa?: number;
@@ -109,6 +114,11 @@ export function returnLines(ret: {
     { account: "accounts_receivable", creditPaisa: ret.creditReductionPaisa },
     { account: "cod_receivable", creditPaisa: ret.codReductionPaisa ?? 0 },
     { account: "loyalty_expense", creditPaisa: ret.pointsRestoredValuePaisa },
+    ...(ret.originalMethod ?? []).map((refund): PostingLine => ({
+      account: PAYMENT_ACCOUNT[refund.method],
+      creditPaisa: refund.amountPaisa,
+      memo: `Refunded by ${refund.method}`,
+    })),
   ];
   if (ret.cashRoundingPaisa < 0)
     lines.push({ account: "cash_rounding", creditPaisa: -ret.cashRoundingPaisa });

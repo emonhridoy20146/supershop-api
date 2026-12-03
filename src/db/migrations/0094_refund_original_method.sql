@@ -1,0 +1,1 @@
+ALTER TYPE "public"."refund_channel" ADD VALUE 'original_method' BEFORE 'cod';

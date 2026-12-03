@@ -842,7 +842,6 @@ async function refuseAtDoor(
       reason: `Refused at the door (order ${order.number}): ${[
         ...new Set(rejected.map((refusal) => ORDER_RETURN_REASON_LABELS[refusal.reason])),
       ].join(", ")}`,
-      nonCashRefundTo: "cash",
       approvalId: null,
     },
     counter: {
@@ -979,7 +978,6 @@ export async function takeBack(
           reason: `Online order ${order.number} back (${
             ORDER_RETURN_REASON_LABELS[body.reasonCode ?? "other"]
           }): ${body.reason}`,
-          nonCashRefundTo: "cash",
           approvalId: null,
         },
         counter: {

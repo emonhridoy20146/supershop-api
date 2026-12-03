@@ -1,5 +1,5 @@
 import { priceCart, type PosCatalogDto, type PricingCustomer } from "@supershop/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
@@ -268,11 +268,19 @@ describe("returns (POS-09)", () => {
       lines: [{ variantId: rice.variant.id, qtyMilli: 1000 }],
       payments: [{ method: "card", amountPaisa: 10_000, reference: "AUTH77" }],
     });
-    const kept = await giveBack(
+    // Store credit is not the branch's way (cash): a manager approves the choice (D-159).
+    const unapproved = await giveBack(
       world.manager.headers,
       byCard.id,
       [{ saleItemId: byCard.lines[0].id, qtyMilli: 1000 }],
       { nonCashRefundTo: "store_credit" },
+    );
+    expect(unapproved.body.error.details.rule).toBe("APPROVAL_REQUIRED");
+    const kept = await giveBack(
+      world.manager.headers,
+      byCard.id,
+      [{ saleItemId: byCard.lines[0].id, qtyMilli: 1000 }],
+      { nonCashRefundTo: "store_credit", approvalId: await approval(world, "return") },
     );
     expect(kept.body.data).toMatchObject({
       refundPaisa: 10_000,
@@ -299,6 +307,62 @@ describe("returns (POS-09)", () => {
       .from(customerStoreCredit)
       .where(eq(customerStoreCredit.customerId, customerId));
     expect(after?.balancePaisa).toBe(0);
+  });
+});
+
+describe("refunds of electronic payments (D-159, Q-PR6)", () => {
+  it("sends bKash money back by the original method when the branch says so", async () => {
+    const world = await scene();
+    const rice = await buildProduct(db, { variant: { pricePaisa: 10_000 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: rice.variant.id, qtyMilli: 10_000, unitCostPaisa: 8000 },
+    ]);
+    await request(app)
+      .put("/api/v1/settings/sales.electronicRefundMethod")
+      .set(world.owner.headers)
+      .send({ value: "original_method_manual", branchId: world.branch.id })
+      .expect(200);
+    const sale = await sell(world.cashier.headers, {
+      lines: [{ variantId: rice.variant.id, qtyMilli: 2000 }],
+      payments: [
+        { method: "cash", amountPaisa: 5_000 },
+        { method: "bkash", amountPaisa: 15_000, reference: "TRX9921" },
+      ],
+    });
+    const back = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: sale.lines[0].id, qtyMilli: 2000 },
+    ]);
+    expect(back.status, JSON.stringify(back.body)).toBe(201);
+    expect(back.body.data).toMatchObject({
+      refundPaisa: 20_000,
+      refunds: expect.arrayContaining([
+        { againstMethod: "bkash", to: "original_method", amountPaisa: 15_000 },
+        { againstMethod: "cash", to: "cash", amountPaisa: 5_000 },
+      ]),
+    });
+    // The bKash part comes out of MFS clearing, the cash part out of the till.
+    const lines = await db.execute<{ key: string; credit: string }>(
+      sql`select a.system_key as key, sum(l.credit_paisa)::text as credit
+        from journal_entries e join journal_lines l on l.journal_entry_id = e.id
+        join accounts a on a.id = l.account_id
+        where e.source_type = 'sale_return' and e.source_id = ${back.body.data.id}
+        group by 1`,
+    );
+    const credit = Object.fromEntries(lines.rows.map((row) => [row.key, Number(row.credit)]));
+    expect(credit).toMatchObject({ mfs_clearing: 15_000, cash_tills: 5_000 });
+
+    // Asking for cash instead needs a manager's approval.
+    const again = await sell(world.cashier.headers, {
+      lines: [{ variantId: rice.variant.id, qtyMilli: 1000 }],
+      payments: [{ method: "bkash", amountPaisa: 10_000, reference: "TRX9922" }],
+    });
+    const cash = await giveBack(
+      world.manager.headers,
+      again.id,
+      [{ saleItemId: again.lines[0].id, qtyMilli: 1000 }],
+      { nonCashRefundTo: "cash" },
+    );
+    expect(cash.body.error.details.rule).toBe("APPROVAL_REQUIRED");
   });
 });
 

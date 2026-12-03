@@ -10,6 +10,7 @@
 import {
   addPaisa,
   BUSINESS_RULES,
+  type RefundChannelValue,
   businessDateOf,
   CONFLICT_REASONS,
   lineAmount,
@@ -196,6 +197,17 @@ export interface ReturnCounter {
   readonly shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null;
 }
 
+/** Payment methods refunded by the branch's electronic refund setting (D-159). */
+const ELECTRONIC_METHODS: ReadonlySet<PaymentMethod> = new Set([
+  "bkash",
+  "nagad",
+  "rocket",
+  "bangla_qr",
+  "card",
+  "bank_points",
+  "bank",
+]);
+
 /**
  * Writes a return inside the caller's transaction: refund plan, points, credit, store credit,
  * cash (only with a shift), cash on delivery still due (D-122), stock back, the return, its
@@ -292,6 +304,10 @@ export async function writeReturn(
     sale.customerId && sale.creditPaisa > 0
       ? await creditLedgerRepository.findAccount(tx, sale.customerId)
       : undefined;
+  const electronicRefund = await getSetting("sales.electronicRefundMethod", branchId, tx);
+  const defaultChannel: RefundChannelValue =
+    electronicRefund === "original_method_manual" ? "original_method" : electronicRefund;
+  const refundChannel = body.nonCashRefundTo ?? defaultChannel;
   const plan = planRefund({
     refundPaisa: amount,
     sale: {
@@ -308,9 +324,31 @@ export async function writeReturn(
     },
     creditBalancePaisa: account ? account.balancePaisa : null,
     codDuePaisa: input.codDuePaisa,
-    nonCashRefundTo: body.nonCashRefundTo,
+    nonCashRefundTo: refundChannel,
     cashRoundingStepPaisa: await getSetting("sales.cashRoundingStepPaisa", branchId, tx),
   });
+  // D-159 (Q-PR6): MFS, card and bank money goes back the branch's way unless a manager approves
+  // another (the same approval may also cover the return window).
+  if (
+    refundChannel !== defaultChannel &&
+    plan.refunds.some((refund) => ELECTRONIC_METHODS.has(refund.againstMethod))
+  ) {
+    if (!body.approvalId) {
+      throw ruleError(
+        BUSINESS_RULES.APPROVAL_REQUIRED,
+        "A manager must approve refunding this payment another way than the branch's setting",
+        { defaultChannel, chosen: refundChannel },
+      );
+    }
+    await overridesService.consume(tx, {
+      id: body.approvalId,
+      types: ["return"],
+      branchId,
+      refType: "sale_return",
+      refId: body.id,
+      at: now,
+    });
+  }
 
   // Points earned on what comes back are taken back (only what the customer still has).
   let pointsReversed = 0;
@@ -482,7 +520,11 @@ export async function writeReturn(
     amountPaisa: amount,
     vatPaisa: vat,
     creditReducedPaisa: plan.creditReductionPaisa,
-    refundPaisa: addPaisa(paisa(plan.cashPaisa), paisa(plan.storeCreditPaisa)),
+    refundPaisa: addPaisa(
+      paisa(plan.cashPaisa),
+      paisa(plan.storeCreditPaisa),
+      paisa(plan.originalMethodPaisa),
+    ),
     cashRoundingPaisa: plan.cashRoundingPaisa,
     pointsReversed,
     pointsRestored: plan.pointsRestored,
@@ -504,6 +546,9 @@ export async function writeReturn(
       cashPaisa: plan.cashPaisa,
       cashRoundingPaisa: plan.cashRoundingPaisa,
       storeCreditPaisa: plan.storeCreditPaisa,
+      originalMethod: plan.refunds
+        .filter((refund) => refund.to === "original_method")
+        .map((refund) => ({ method: refund.againstMethod, amountPaisa: refund.amountPaisa })),
       creditReductionPaisa: plan.creditReductionPaisa,
       codReductionPaisa: plan.codReductionPaisa,
       pointsRestoredValuePaisa: plan.pointsRestoredValuePaisa,
