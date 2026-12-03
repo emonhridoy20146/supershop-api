@@ -17,10 +17,23 @@ function branchFilter(column: SQL, branchIds: readonly string[] | "all"): SQL {
   )})`;
 }
 
+/**
+ * A legal entity's name and BIN as printed on documents: the main entity's are the business
+ * profile's (alias `bz` must be the business row).
+ */
+function entityName(alias: SQL): SQL {
+  return sql`case when ${alias}.is_default then coalesce(bz.name, ${alias}.name) else ${alias}.name end`;
+}
+
+function entityBin(alias: SQL): SQL {
+  return sql`case when ${alias}.is_default then bz.bin else ${alias}.bin end`;
+}
+
 /** One row per document and VAT rate: sales (+ charges) positive, returns negative. */
 function salesRegisterSql(scope: VatScope): SQL {
   const saleBranch = branchFilter(sql`s.branch_id`, scope.branchIds);
   const returnBranch = branchFilter(sql`r.branch_id`, scope.branchIds);
+  const transferBranch = branchFilter(sql`t.from_branch_id`, scope.branchIds);
   return sql`
     select 'sale' as kind, s.id as document_id, s.invoice_no as document_number,
       null::text as original_invoice_no, s.business_date::text as business_date, s.branch_id,
@@ -48,7 +61,20 @@ function salesRegisterSql(scope: VatScope): SQL {
     join sales s on s.id = r.original_sale_id and s.sold_at = r.original_sold_at
     where r.business_date between ${scope.from}::date and ${scope.to}::date and ${returnBranch}
     group by r.id, r.number, s.invoice_no, r.business_date, r.branch_id, s.buyer_name, s.buyer_bin,
-      i.vat_rate_bp, i.vat_exempt`;
+      i.vat_rate_bp, i.vat_exempt
+    union all
+    -- D-159 (Q-ORG13): sales to the owner's other legal entities, on the seller's Mushak-6.3.
+    select 'sale', t.id, t.invoice_no, null::text, t.dispatch_date::text, t.from_branch_id,
+      ${entityName(sql`be`)}, ${entityBin(sql`be`)}, ti.vat_rate_bp, false,
+      sum(ti.net_paisa)::bigint, sum(ti.vat_paisa)::bigint, sum(ti.net_paisa + ti.vat_paisa)::bigint
+    from transfers t
+    join transfer_items ti on ti.transfer_id = t.id and ti.dispatched_milli > 0
+    join legal_entities be on be.id = t.buyer_entity_id
+    cross join (select name, bin from business limit 1) bz
+    where t.invoice_no is not null
+      and t.dispatch_date between ${scope.from}::date and ${scope.to}::date and ${transferBranch}
+    group by t.id, t.invoice_no, t.dispatch_date, t.from_branch_id, be.is_default, be.name, be.bin,
+      bz.name, bz.bin, ti.vat_rate_bp`;
 }
 
 /** Posted receipts positive, posted purchase returns negative. */
@@ -56,6 +82,7 @@ function purchaseRegisterSql(scope: VatScope): SQL {
   const receiptBranch = branchFilter(sql`g.branch_id`, scope.branchIds);
   const returnBranch = branchFilter(sql`p.branch_id`, scope.branchIds);
   const settlementBranch = branchFilter(sql`c.branch_id`, scope.branchIds);
+  const transferBranch = branchFilter(sql`t.to_branch_id`, scope.branchIds);
   return sql`
     select 'receipt' as kind, g.id as document_id, g.number as document_number,
       g.business_date::text as business_date, g.branch_id, g.supplier_id,
@@ -82,7 +109,19 @@ function purchaseRegisterSql(scope: VatScope): SQL {
       (c.amount_paisa + c.vat_paisa)::bigint
     from consignment_settlements c
     where (c.created_at at time zone 'Asia/Dhaka')::date between ${scope.from}::date and ${scope.to}::date
-      and ${settlementBranch}`;
+      and ${settlementBranch}
+    union all
+    -- D-159 (Q-ORG13): goods bought from the owner's other legal entities (the "supplier" is the
+    -- selling entity), on its Mushak-6.3, from the day it was issued.
+    select 'receipt', t.id, t.number, t.dispatch_date::text, t.to_branch_id, t.seller_entity_id,
+      ${entityBin(sql`se`)}, t.invoice_no, t.invoice_no, t.dispatch_date::text,
+      coalesce(t.vat_claimable, false), t.taxable_paisa::bigint, t.vat_paisa::bigint,
+      t.total_paisa::bigint
+    from transfers t
+    join legal_entities se on se.id = t.seller_entity_id
+    cross join (select name, bin from business limit 1) bz
+    where t.invoice_no is not null
+      and t.dispatch_date between ${scope.from}::date and ${scope.to}::date and ${transferBranch}`;
 }
 
 export type SalesRegisterRow = {
@@ -161,10 +200,13 @@ export async function purchaseRegister(
   const direction = page.descending ? sql`desc` : sql`asc`;
   const rows = await database.execute<PurchaseRegisterRow>(sql`
     select reg.*, b.code as branch_code, b.name as branch_name,
-      sp.code as supplier_code, sp.name as supplier_name
+      coalesce(sp.code, le.code) as supplier_code,
+      coalesce(sp.name, ${entityName(sql`le`)}) as supplier_name
     from (${inner}) reg
     join branches b on b.id = reg.branch_id
-    join suppliers sp on sp.id = reg.supplier_id
+    left join suppliers sp on sp.id = reg.supplier_id
+    left join legal_entities le on le.id = reg.supplier_id
+    cross join (select name, bin from business limit 1) bz
     order by reg.business_date ${direction}, reg.document_number ${direction} nulls last
     limit ${page.limit} offset ${page.offset}`);
   const [totals] = (

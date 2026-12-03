@@ -45,6 +45,7 @@ import * as links from "../warehouse/transfer-links.repository";
 import * as transfersRepository from "./transfers.repository";
 import type { TransferItemBatchRow, TransferItemRow, TransferRow } from "./transfers.repository";
 import { entityOfBranches } from "../org/legal-entities.repository";
+import * as intercompany from "./intercompany.service";
 
 const REF_TYPE = "transfer";
 
@@ -106,6 +107,7 @@ async function toDtos(context: AuthedContext, rows: readonly TransferRow[]) {
     ),
   ]);
   const withCost = canSeeCost(context);
+  const sales = await intercompany.salesOf(db, rows);
   const partsByItem = new Map<string, TransferItemBatchRow[]>();
   for (const part of parts) {
     const list = partsByItem.get(part.transferItemId) ?? [];
@@ -145,6 +147,14 @@ async function toDtos(context: AuthedContext, rows: readonly TransferRow[]) {
           batch: toBatchRef(batches, part.batchId),
           qtyMilli: part.qtyMilli,
         })),
+        ...(row.sellerEntityId
+          ? {
+              unitPricePaisa: item.unitPricePaisa,
+              vatRateBp: item.vatRateBp,
+              netPaisa: item.netPaisa,
+              vatPaisa: item.vatPaisa,
+            }
+          : {}),
       })),
       ...(withCost ? { valuePaisa: moved ? movedValue(own) : null } : {}),
       shortageAdjustment: row.shortageAdjustmentId
@@ -162,6 +172,7 @@ async function toDtos(context: AuthedContext, rows: readonly TransferRow[]) {
       challanNo: row.challanNo,
       vehicleNo: row.vehicleNo,
       carrierName: row.carrierName,
+      intercompany: sales.get(row.id) ?? null,
       updatedAt: row.updatedAt.toISOString(),
     };
   });
@@ -241,7 +252,11 @@ export interface CreateTransferInput {
   fromBranchId: string;
   toBranchId: string;
   notes: string | null;
-  lines: readonly { variantId: string; qtyMilli: number }[];
+  lines: readonly {
+    variantId: string;
+    qtyMilli: number;
+    unitPricePaisa?: number | null | undefined;
+  }[];
 }
 
 export async function create(
@@ -267,14 +282,11 @@ export async function createIn(
   body: CreateTransferInput,
 ): Promise<{ number: string }> {
   await requireActiveBranches(tx, [body.fromBranchId, body.toBranchId]);
-  // ORG-13: goods moving to another company are a sale, not a transfer.
+  // ORG-13, D-159 (Q-ORG13): goods moving to another company are sold to it.
   const entities = await entityOfBranches(tx, [body.fromBranchId, body.toBranchId]);
-  if (entities.get(body.fromBranchId) !== entities.get(body.toBranchId)) {
-    throw ruleError(
-      BUSINESS_RULES.LEGAL_ENTITY_MISMATCH,
-      "The branches belong to different legal entities; sell the goods instead of transferring",
-    );
-  }
+  const sellerEntityId = entities.get(body.fromBranchId) ?? null;
+  const buyerEntityId = entities.get(body.toBranchId) ?? null;
+  const intercompany = sellerEntityId !== buyerEntityId;
   const variants = await stockVariants(
     tx,
     body.lines.map((line) => line.variantId),
@@ -297,6 +309,7 @@ export async function createIn(
       status: "requested",
       notes: body.notes,
       requestedBy: context.actor.id,
+      ...(intercompany ? { sellerEntityId, buyerEntityId } : {}),
     },
     body.lines.map((line, index) => ({
       id: newId(),
@@ -304,6 +317,7 @@ export async function createIn(
       lineNo: index + 1,
       variantId: line.variantId,
       qtyMilli: line.qtyMilli,
+      unitPricePaisa: intercompany ? (line.unitPricePaisa ?? null) : null,
     })),
   );
   await audit.record(tx, context, {
@@ -361,6 +375,8 @@ export interface DispatchTransferInput {
     batchId: string | null;
     /** D-159 (Q-SER1): one per piece of a serial-tracked product. */
     serialNos?: readonly string[];
+    /** D-159 (Q-ORG13): an inter-company sale's unit price excluding VAT. */
+    unitPricePaisa?: number | null | undefined;
   }[];
 }
 
@@ -380,7 +396,7 @@ export async function dispatchIn(
   context: AuthedContext,
   id: string,
   body: DispatchTransferInput,
-): Promise<{ challanNo: string }> {
+): Promise<{ challanNo: string | null; invoiceNo: string | null }> {
   const transfer = await lockVisible(tx, context, id);
   if (!isBranchVisible(context, transfer.fromBranchId)) {
     throw forbidden("Only the sending branch can dispatch this transfer");
@@ -468,8 +484,17 @@ export async function dispatchIn(
     refId: id,
     transferId: id,
   });
+  // D-159 (Q-ORG13): to another legal entity the goods are sold, with the seller's Mushak-6.3.
+  const sale = intercompany.isIntercompany(transfer)
+    ? await intercompany.dispatch(tx, context, {
+        transfer,
+        prices: new Map(body.lines.map((line) => [line.itemId, line.unitPricePaisa])),
+        businessDate,
+        costPaisa: valuePaisa,
+      })
+    : null;
   // ACC-02: the goods leave the sender's inventory and are in transit (no branch) at cost.
-  if (valuePaisa > 0) {
+  if (!sale && valuePaisa > 0) {
     await posting.post(tx, context, {
       sourceType: "transfer_dispatch",
       sourceId: id,
@@ -482,12 +507,15 @@ export async function dispatchIn(
       ],
     });
   }
-  // VAT-10: the Mushak-6.5 challan that travels with the goods, numbered by the sender.
-  const challanNo = await issueNumber(tx, {
-    branchId: transfer.fromBranchId,
-    docType: "vat_transfer_challan",
-    businessDate,
-  });
+  // VAT-10: the Mushak-6.5 challan that travels with the goods, numbered by the sender (a sale to
+  // another entity travels with its Mushak-6.3 instead).
+  const challanNo = sale
+    ? null
+    : await issueNumber(tx, {
+        branchId: transfer.fromBranchId,
+        docType: "vat_transfer_challan",
+        businessDate,
+      });
   await transfersRepository.updateTransfer(tx, id, {
     status: "dispatched",
     challanNo,
@@ -508,13 +536,14 @@ export async function dispatchIn(
       status: "dispatched",
       number: transfer.number,
       challanNo,
+      invoiceNo: sale?.invoiceNo ?? null,
       location: location.code,
       valuePaisa,
       lines: body.lines.filter((line) => line.qtyMilli > 0).length,
     },
   });
   await links.syncReplenishment(tx, id, "dispatched");
-  return { challanNo };
+  return { challanNo, invoiceNo: sale?.invoiceNo ?? null };
 }
 
 /**
@@ -569,6 +598,7 @@ export async function receiveIn(
   }
   const location = await resolveLocation(tx, transfer.toBranchId, body.toLocationId);
   const businessDate = today();
+  const sold = intercompany.isIntercompany(transfer);
   const parts = await transfersRepository.itemBatchesOf(
     tx,
     items.map((item) => item.id),
@@ -603,7 +633,10 @@ export async function receiveIn(
     const dispatched = item.dispatchedMilli ?? 0;
     const received = lines.get(item.id)?.receivedMilli ?? 0;
     const arrived: { batchId: string | null; qtyMilli: number; expiryDate: string | null }[] = [];
-    for (const part of parts.filter((candidate) => candidate.transferItemId === item.id)) {
+    const ownParts = parts.filter((candidate) => candidate.transferItemId === item.id);
+    // D-159 (Q-ORG13): bought goods come in at the inter-company price, not the seller's cost.
+    const boughtAt = sold ? intercompany.partValues(item, ownParts) : null;
+    for (const part of ownParts) {
       const senderBatch = part.batchId ? senderBatches.get(part.batchId) : undefined;
       const result = await ledger.receive(tx, context, {
         branchId: transfer.toBranchId,
@@ -611,7 +644,7 @@ export async function receiveIn(
         variantId: item.variantId,
         type: "transfer_in",
         qtyMilli: part.qtyMilli,
-        valuePaisa: partValue(item.unitCostPaisa, part.qtyMilli),
+        valuePaisa: boughtAt?.get(part.id) ?? partValue(item.unitCostPaisa, part.qtyMilli),
         newBatch: senderBatch
           ? {
               batchNo: senderBatch.batchNo,
@@ -665,7 +698,9 @@ export async function receiveIn(
       : null;
   // ACC-02: the goods in transit join the receiver's inventory; a paisa of rounding between the
   // dispatched and received values goes to COGS. Shortages are written off by their adjustment.
-  const inTransit = await posting.postedAmount(tx, "transfer_dispatch", id);
+  const inTransit = sold
+    ? intercompany.inTransitValue(items.filter((item) => (item.dispatchedMilli ?? 0) > 0))
+    : await posting.postedAmount(tx, "transfer_dispatch", id);
   if (inTransit > 0 || receivedValuePaisa > 0) {
     const rounding = subtractPaisa(receivedValuePaisa, paisa(inTransit));
     await posting.post(tx, context, {

@@ -1,8 +1,10 @@
 import { businessDateOf } from "@supershop/shared";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import { db } from "../../db/client";
 import { newId } from "../../lib/ids";
 import { uniqueBranchCode } from "../../test/builders";
+import { insertTestVariant } from "../inventory/test-helpers";
 import { app, scene, staff, type Headers } from "../purchasing/test-support";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
@@ -66,14 +68,20 @@ describe("legal entities (ORG-13)", () => {
     const byEntity = await get(owner.headers, `/branches?legalEntityId=${foodsId}`);
     expect(byEntity.body.data.map((row: { id: string }) => row.id)).toEqual([foodsBranch]);
 
-    // Goods do not move between companies by transfer.
+    // Goods moving between companies are sold, not transferred (D-159, Q-ORG13; the whole flow
+    // is in inventory/intercompany.test.ts).
+    const goods = await insertTestVariant(db, { name: "Entity goods" });
     const transfer = await post({ ...owner.headers, "x-branch-id": retailBranch }, "/transfers", {
       id: newId(),
       fromBranchId: retailBranch,
       toBranchId: foodsBranch,
-      lines: [{ variantId: newId(), qtyMilli: 1000 }],
+      lines: [{ variantId: goods.variantId, qtyMilli: 1000 }],
     });
-    expect(transfer.body.error.details.rule).toBe("LEGAL_ENTITY_MISMATCH");
+    expect(transfer.status, JSON.stringify(transfer.body)).toBe(201);
+    expect(transfer.body.data.intercompany).toMatchObject({
+      seller: { id: main.id },
+      buyer: { id: foodsId, bin: "000987654" },
+    });
 
     // A company-level account is the main entity's: a Foods branch pays from its own.
     const headOffice = newId();

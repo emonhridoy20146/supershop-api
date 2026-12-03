@@ -44,7 +44,7 @@ import {
   updatedAt,
 } from "./columns";
 import { files } from "./files";
-import { branches } from "./org";
+import { branches, legalEntities } from "./org";
 import { users } from "./users";
 
 export const locationType = pgEnum("location_type", LOCATION_TYPES);
@@ -487,6 +487,18 @@ export const transfers = pgTable(
     vehicleNo: text(),
     carrierName: text(),
     shortageAdjustmentId: uuid().references((): AnyPgColumn => adjustments.id, restrict),
+    /**
+     * D-159 (Q-ORG13): the branches belong to different legal entities, so the transfer is a sale
+     * from the seller entity to the buyer entity, with the seller's Mushak-6.3 issued at dispatch.
+     */
+    sellerEntityId: uuid().references(() => legalEntities.id, restrict),
+    buyerEntityId: uuid().references(() => legalEntities.id, restrict),
+    invoiceNo: text().unique("transfers_invoice_no_uq"),
+    taxablePaisa: paisaColumn(),
+    vatPaisa: paisaColumn(),
+    totalPaisa: paisaColumn(),
+    /** The buyer claims the VAT as input VAT. */
+    vatClaimable: boolean(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     requestedBy: uuid().references(() => users.id, restrict),
@@ -510,6 +522,12 @@ export const transfers = pgTable(
     index("transfers_received_by_idx").on(t.receivedBy),
     index("transfers_cancelled_by_idx").on(t.cancelledBy),
     check("transfers_branches_ck", sql`${t.fromBranchId} <> ${t.toBranchId}`),
+    check(
+      "transfers_intercompany_ck",
+      sql`(${t.sellerEntityId} is null) = (${t.buyerEntityId} is null) and (${t.sellerEntityId} is null or ${t.sellerEntityId} <> ${t.buyerEntityId})`,
+    ),
+    index("transfers_seller_entity_id_idx").on(t.sellerEntityId),
+    index("transfers_buyer_entity_id_idx").on(t.buyerEntityId),
   ],
 );
 
@@ -530,6 +548,13 @@ export const transferItems = pgTable(
     receivedMilli: milliColumn(),
     /** The sender's average cost at dispatch. */
     unitCostPaisa: paisaColumn(),
+    /** D-159 (Q-ORG13), inter-company only: price excluding VAT (set at request or dispatch). */
+    unitPricePaisa: paisaColumn(),
+    vatRateBp: integer(),
+    netPaisa: paisaColumn(),
+    vatPaisa: paisaColumn(),
+    /** What the buyer's stock is worth: the net, plus the VAT when it is not claimable. */
+    buyerValuePaisa: paisaColumn(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

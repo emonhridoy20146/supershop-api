@@ -708,6 +708,13 @@
       "when": 1796298673980,
       "tag": "0100_lease_terms",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1796300450350,
+      "tag": "0101_intercompany_sales",
+      "breakpoints": true
     }
   ]
 }

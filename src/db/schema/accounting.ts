@@ -29,6 +29,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { files } from "./files";
+import { transfers } from "./inventory";
 import { branches } from "./org";
 import { goodsReceipts } from "./purchasing";
 import { suppliers } from "./suppliers";
@@ -495,4 +496,51 @@ export const jobRuns = pgTable(
     detail: jsonb(),
   },
   (t) => [index("job_runs_job_idx").on(t.job, t.startedAt)],
+);
+
+/**
+ * D-159 (Q-ORG13): the buying entity pays the selling entity for an inter-company sale (a transfer
+ * between branches of different legal entities). Append-only.
+ */
+export const intercompanySettlements = pgTable(
+  "intercompany_settlements",
+  {
+    id: id(),
+    transferId: uuid()
+      .notNull()
+      .references(() => transfers.id, restrict),
+    /** The buyer's (paying) branch. */
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    sellerBranchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    amountPaisa: paisaColumn().notNull(),
+    businessDate: date({ mode: "string" }).notNull(),
+    fromCashAccountId: uuid()
+      .notNull()
+      .references(() => cashAccounts.id, restrict),
+    toCashAccountId: uuid()
+      .notNull()
+      .references(() => cashAccounts.id, restrict),
+    reference: text(),
+    journalEntryId: uuid()
+      .notNull()
+      .references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+  },
+  (t) => [
+    index("intercompany_settlements_transfer_idx").on(t.transferId, t.createdAt),
+    index("intercompany_settlements_branch_id_idx").on(t.branchId),
+    index("intercompany_settlements_seller_branch_id_idx").on(t.sellerBranchId),
+    index("intercompany_settlements_from_cash_account_id_idx").on(t.fromCashAccountId),
+    index("intercompany_settlements_to_cash_account_id_idx").on(t.toCashAccountId),
+    index("intercompany_settlements_journal_entry_id_idx").on(t.journalEntryId),
+    index("intercompany_settlements_created_by_idx").on(t.createdBy),
+    check("intercompany_settlements_amount_ck", sql`${t.amountPaisa} > 0`),
+  ],
 );

@@ -4,6 +4,7 @@ import {
   idParamSchema,
   reasonBodySchema,
   receiveTransferBodySchema,
+  settleIntercompanyBodySchema,
   transferListQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
@@ -13,7 +14,13 @@ import { requireAnyPermission, requireAuth, requirePermission } from "../../midd
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import { sendPdf } from "../../lib/pdf";
-import { challan, challanFileName, renderChallanPdf } from "./transfer-challan";
+import { settle } from "./intercompany.service";
+import {
+  challan,
+  challanFileName,
+  intercompanyInvoicePdf,
+  renderChallanPdf,
+} from "./transfer-challan";
 import * as transfersService from "./transfers.service";
 
 /**
@@ -84,6 +91,33 @@ transfersRouter.get(
     const { params } = input(req, idSchemas);
     const document = await challan(authedCtx(req), params.id);
     sendPdf(res, await renderChallanPdf(document), challanFileName(document));
+  },
+);
+
+// D-159 (Q-ORG13): the seller's Mushak-6.3 of a sale to another legal entity.
+transfersRouter.get(
+  "/:id/invoice.pdf",
+  requireAuth(),
+  requireAnyPermission(...CHALLAN_PERMISSIONS),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const invoice = await intercompanyInvoicePdf(authedCtx(req), params.id);
+    sendPdf(res, invoice.pdf, invoice.fileName);
+  },
+);
+
+// D-159 (Q-ORG13): the buying entity pays the selling entity.
+const settleSchemas = { params: idParamSchema, body: settleIntercompanyBodySchema };
+transfersRouter.post(
+  "/:id/settlements",
+  requireAuth(),
+  requirePermission("cash_transfer.create"),
+  validate(settleSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, settleSchemas);
+    await settle(authedCtx(req), params.id, body);
+    res.json({ data: await transfersService.get(authedCtx(req), params.id) });
   },
 );
 
