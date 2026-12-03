@@ -554,6 +554,13 @@
       "when": 1796262989832,
       "tag": "0078_legal_entities",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1796265866894,
+      "tag": "0079_user_scopes_supplier_otp",
+      "breakpoints": true
     }
   ]
 }

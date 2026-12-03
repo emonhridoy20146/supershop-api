@@ -9,6 +9,8 @@ import {
   portalStatementQuerySchema,
   reasonBodySchema,
   respondPurchaseOrderBodySchema,
+  createPortalUserBodySchema,
+  updatePortalUserBodySchema,
   supplierDocumentListQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
@@ -18,6 +20,7 @@ import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as collaboration from "./collaboration.service";
+import * as portalUsers from "./portal-users.service";
 import * as portal from "./portal.service";
 
 /**
@@ -52,6 +55,12 @@ supplierPortalRouter.get("/purchase-orders/:id", validate(idSchemas), async (req
 supplierPortalRouter.get("/purchase-orders/:id/pdf", validate(idSchemas), async (req, res) => {
   const { params } = input(req, idSchemas);
   const { bytes, fileName } = await portal.orderPdf(authedCtx(req), params.id);
+  await portal.recordDownload(authedCtx(req), {
+    entityType: "purchase_order",
+    entityId: params.id,
+    document: "purchase order PDF",
+    fileName,
+  });
   sendPdf(res, bytes, fileName);
 });
 
@@ -78,33 +87,54 @@ supplierPortalRouter.get("/purchase-returns/:id", validate(idSchemas), async (re
   res.json({ data: await portal.returnDoc(authedCtx(req), params.id) });
 });
 
-supplierPortalRouter.get("/payments", validate(dateListSchemas), async (req, res) => {
-  const { query } = input(req, dateListSchemas);
-  const { rows, total } = await portal.payments(authedCtx(req), query);
-  res.json({ data: rows, meta: listMeta(query, total) });
-});
+supplierPortalRouter.get(
+  "/payments",
+  requirePermission("supplier_portal.finance"),
+  validate(dateListSchemas),
+  async (req, res) => {
+    const { query } = input(req, dateListSchemas);
+    const { rows, total } = await portal.payments(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
 
 const ledgerSchemas = { query: portalLedgerQuerySchema };
-supplierPortalRouter.get("/ledger", validate(ledgerSchemas), async (req, res) => {
-  const { query } = input(req, ledgerSchemas);
-  const { ledger, total } = await portal.ledger(authedCtx(req), query);
-  res.json({ data: ledger, meta: listMeta(query, total) });
-});
+supplierPortalRouter.get(
+  "/ledger",
+  requirePermission("supplier_portal.finance"),
+  validate(ledgerSchemas),
+  async (req, res) => {
+    const { query } = input(req, ledgerSchemas);
+    const { ledger, total } = await portal.ledger(authedCtx(req), query);
+    res.json({ data: ledger, meta: listMeta(query, total) });
+  },
+);
 
 const statementSchemas = { query: portalStatementQuerySchema };
-supplierPortalRouter.get("/statement", validate(statementSchemas), async (req, res) => {
-  const { query } = input(req, statementSchemas);
-  const file = await portal.statement(authedCtx(req), query);
-  if (file.contentType === "application/pdf") {
-    sendPdf(res, file.bytes, file.fileName);
-    return;
-  }
-  res.setHeader("Content-Type", file.contentType);
-  res.setHeader("Content-Length", String(file.bytes.length));
-  res.setHeader("Cache-Control", "private, no-store");
-  res.setHeader("Content-Disposition", `attachment; filename="${file.fileName}"`);
-  res.end(file.bytes);
-});
+supplierPortalRouter.get(
+  "/statement",
+  requirePermission("supplier_portal.finance"),
+  validate(statementSchemas),
+  async (req, res) => {
+    const { query } = input(req, statementSchemas);
+    const file = await portal.statement(authedCtx(req), query);
+    await portal.recordDownload(authedCtx(req), {
+      entityType: "supplier",
+      entityId: null,
+      document: `statement ${query.from} to ${query.to}`,
+      fileName: file.fileName,
+    });
+    if (file.contentType === "application/pdf") {
+      sendPdf(res, file.bytes, file.fileName);
+      return;
+    }
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Length", String(file.bytes.length));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Disposition", `attachment; filename="${file.fileName}"`);
+    res.end(file.bytes);
+  },
+);
 
 supplierPortalRouter.get("/products", async (req, res) => {
   res.json({ data: await portal.products(authedCtx(req)) });
@@ -206,6 +236,12 @@ supplierPortalRouter.get("/documents/:id", validate(idSchemas), async (req, res)
 supplierPortalRouter.get("/documents/:id/content", validate(idSchemas), async (req, res) => {
   const { params } = input(req, idSchemas);
   const { file, bytes } = await collaboration.documentContent(authedCtx(req), params.id);
+  await portal.recordDownload(authedCtx(req), {
+    entityType: "supplier_document",
+    entityId: params.id,
+    document: "supplier document",
+    fileName: file.originalName ?? params.id,
+  });
   res.setHeader("Content-Type", file.mime);
   res.setHeader("Content-Length", String(bytes.length));
   res.setHeader("Cache-Control", "private, no-store");
@@ -223,5 +259,33 @@ supplierPortalRouter.post(
     res.json({
       data: await collaboration.withdrawDocument(authedCtx(req), params.id, body.reason),
     });
+  },
+);
+
+// AUTH-12: the supplier's own portal users, managed by its main user.
+supplierPortalRouter.get("/users", requirePermission("supplier_portal.users"), async (req, res) => {
+  res.json({ data: await portalUsers.list(authedCtx(req)) });
+});
+
+const createUserSchemas = { body: createPortalUserBodySchema };
+supplierPortalRouter.post(
+  "/users",
+  requirePermission("supplier_portal.users"),
+  validate(createUserSchemas),
+  async (req, res) => {
+    const { body } = input(req, createUserSchemas);
+    const { user, created } = await portalUsers.create(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: user });
+  },
+);
+
+const updateUserSchemas = { params: idParamSchema, body: updatePortalUserBodySchema };
+supplierPortalRouter.patch(
+  "/users/:id",
+  requirePermission("supplier_portal.users"),
+  validate(updateUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateUserSchemas);
+    res.json({ data: await portalUsers.update(authedCtx(req), params.id, body) });
   },
 );

@@ -145,16 +145,16 @@ export function activeBranchesOf(database: DbOrTx, userId: string, isOwner: bool
 // ---------------------------------------------------------------------------------------------
 // AUTH-04: customer sign-in codes
 
-export async function lockActiveCode(tx: Tx, phone: string) {
+export async function lockActiveCode(
+  tx: Tx,
+  phone: string,
+  purpose: "customer_login" | "supplier_login" = "customer_login",
+) {
   const [row] = await tx
     .select()
     .from(otpCodes)
     .where(
-      and(
-        eq(otpCodes.phone, phone),
-        eq(otpCodes.purpose, "customer_login"),
-        isNull(otpCodes.consumedAt),
-      ),
+      and(eq(otpCodes.phone, phone), eq(otpCodes.purpose, purpose), isNull(otpCodes.consumedAt)),
     )
     .for("update");
   return row;

@@ -32,7 +32,10 @@ interface Versioned<T> {
 
 const MAX_CACHE_ENTRIES = 10_000;
 const rolePermissionCache = new Map<string, Versioned<readonly string[]>>();
-const userBranchCache = new Map<string, Versioned<readonly string[]>>();
+const userBranchCache = new Map<
+  string,
+  Versioned<{ readonly explicit: readonly string[]; readonly scoped: boolean }>
+>();
 
 function remember<T>(cache: Map<string, Versioned<T>>, key: string, entry: Versioned<T>): void {
   if (cache.size >= MAX_CACHE_ENTRIES) cache.clear();
@@ -68,11 +71,20 @@ async function branchIdsOf(
   database: DbOrTx,
   user: { id: string; syncVersion: number },
 ): Promise<readonly string[]> {
-  const cached = userBranchCache.get(user.id);
-  if (cached && cached.version === user.syncVersion) return cached.value;
-  const branchIds = await accessRepository.findBranchIdsOfUser(database, user.id);
-  remember(userBranchCache, user.id, { version: user.syncVersion, value: branchIds });
-  return branchIds;
+  let cached = userBranchCache.get(user.id);
+  if (!cached || cached.version !== user.syncVersion) {
+    const [explicit, scoped] = await Promise.all([
+      accessRepository.findBranchIdsOfUser(database, user.id),
+      accessRepository.hasScopeGrants(database, user.id),
+    ]);
+    cached = { version: user.syncVersion, value: { explicit, scoped } };
+    remember(userBranchCache, user.id, cached);
+  }
+  const { explicit, scoped } = cached.value;
+  if (!scoped) return explicit;
+  // AUTH-11: regions and legal entities cover the branches there now, so read them each time.
+  const fromScopes = await accessRepository.scopedBranchIds(database, user.id);
+  return [...new Set([...explicit, ...fromScopes])];
 }
 
 export async function loadAccess(

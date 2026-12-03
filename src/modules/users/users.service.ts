@@ -7,7 +7,9 @@ import {
   type SessionDto,
   type UserDto,
   type UserListItemDto,
+  type setUserScopesBodySchema,
 } from "@supershop/shared";
+import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { isPgError, PG_ERROR, pgError } from "../../db/errors";
 import {
@@ -35,6 +37,7 @@ import * as accessRepository from "./access.repository";
 import * as rolesRepository from "./roles.repository";
 import * as usersRepository from "./users.repository";
 import type { UserRow } from "./users.repository";
+import { replaceScopes, scopesOf } from "./scopes";
 
 interface RoleRef {
   readonly id: string;
@@ -263,7 +266,27 @@ export async function list(
 }
 
 export async function get(context: AuthedContext, id: string): Promise<UserDto> {
-  return toDto(await loadVisible(context, id));
+  const loaded = await loadVisible(context, id);
+  return { ...toDto(loaded), scopes: await scopesOf(db, loaded.user.id) };
+}
+
+/** AUTH-11: the regions and legal entities whose branches the user may act in. */
+export async function setScopes(
+  context: AuthedContext,
+  id: string,
+  body: z.output<typeof setUserScopesBodySchema>,
+): Promise<UserDto> {
+  assertNotSelf(context.actor, id, "You cannot change your own access");
+  const loaded = await loadManageable(context, id);
+  await db.transaction(async (tx) => {
+    await replaceScopes(tx, context, loaded.user.id, body);
+    // Bumps the user's sync version, so cached access is reloaded.
+    await usersRepository.updateUser(tx, loaded.user.id, {
+      updatedAt: new Date(),
+      updatedBy: context.actor.id,
+    });
+  });
+  return get(context, id);
 }
 
 /**
@@ -496,7 +519,8 @@ export async function setBranches(
   const added = branchIds.filter((branchId) => !current.includes(branchId));
   const removed = current.filter((branchId) => !branchIds.includes(branchId));
   assertBranchesInScope(context.actor, [...added, ...removed]);
-  if (!loaded.isOwner && branchIds.length === 0) {
+  const scoped = await accessRepository.hasScopeGrants(db, loaded.user.id);
+  if (!loaded.isOwner && branchIds.length === 0 && !scoped) {
     throw ruleError(BUSINESS_RULES.BRANCH_REQUIRED, "A user needs at least one branch", {
       field: "branchIds",
     });

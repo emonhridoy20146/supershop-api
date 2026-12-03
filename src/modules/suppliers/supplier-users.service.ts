@@ -106,6 +106,12 @@ export async function create(
       { path: "supplierId", message: "Reactivate the supplier first" },
     ]);
   }
+  // AUTH-13: portal sign-in sends a code to the user's mobile, so every account needs one.
+  if (!body.phone) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: "phone", message: "A mobile number is needed: sign-in sends a code to it" },
+    ]);
+  }
   const account = { name: body.name, username: null, phone: body.phone };
   if (body.password) assertPasswordFitsAccount(body.password, account, "password");
   const temporaryPassword = body.password ? undefined : generatePassword();

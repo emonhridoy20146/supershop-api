@@ -1,12 +1,15 @@
+import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import {
   BUSINESS_RULES,
   isBdMobile,
   maskPhone,
   normalizeBdPhone,
   type MeDto,
+  type SecondStepRequiredDto,
   type SessionClient,
   type SessionDto,
 } from "@supershop/shared";
+import { env } from "../../config/env";
 import { db, type DbOrTx } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -20,6 +23,7 @@ import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { summary as businessSummary } from "../org/business.service";
 import { findCustomer } from "../customers/customers.repository";
+import { sendSms } from "../sms/sms.service";
 import { loadAccess } from "../users/access.service";
 import * as authRepository from "./auth.repository";
 import { assertPasswordFitsAccount } from "./password-policy";
@@ -125,7 +129,7 @@ export async function login(
     client: SessionClient;
     audience?: "staff" | "supplier" | undefined;
   },
-): Promise<LoginOutcome> {
+): Promise<LoginOutcome | SecondStepRequiredDto> {
   const now = new Date();
   const user =
     input.audience === "supplier"
@@ -187,34 +191,10 @@ export async function login(
     throw new AppError("UNAUTHENTICATED", INVALID_CREDENTIALS);
   }
 
-  const token = newSessionToken();
-  const lifetime = SESSION_LIFETIMES[user.type];
+  // AUTH-13: a supplier-portal account proves it holds its mobile before a session opens.
+  if (user.type === "supplier") return sendSecondStep(context, user, input.identifier, now);
   const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
-  const session = await db.transaction(async (tx) => {
-    await authRepository.recordSuccessfulLogin(tx, user.id, now, rehashed);
-    const created = await sessionRepository.insertSession(tx, {
-      id: newId(),
-      userId: user.id,
-      tokenHash: hashSessionToken(token),
-      client: input.client,
-      ip: context.ip,
-      userAgent: context.userAgent,
-      lastSeenAt: now,
-      idleTimeoutMinutes: lifetime.idleMinutes,
-      expiresAt: new Date(now.getTime() + lifetime.absoluteMinutes * 60_000),
-    });
-    const access = await loadAccess(user, tx);
-    await audit.record(tx, context, {
-      action: "auth.login",
-      entityType: "session",
-      entityId: created.id,
-      actor: { id: user.id, roleKeys: access.roles.map((role) => role.key) },
-      after: { client: input.client },
-    });
-    return created;
-  });
-
-  return { me: await buildMe(user.id, session.id), token, expiresAt: session.expiresAt };
+  return openSession(context, user, input.client, now, rehashed);
 }
 
 export function me(context: AuthedContext): Promise<MeDto> {
@@ -373,4 +353,152 @@ export async function changePin(
     });
     return { endedSessions: ended.length };
   });
+}
+
+type SignInUser = NonNullable<Awaited<ReturnType<typeof findSupplierAccount>>>;
+
+/** Opens a session for a user who has proved who they are. */
+async function openSession(
+  context: RequestContext,
+  user: SignInUser,
+  client: SessionClient,
+  now: Date,
+  rehashed: string | null,
+): Promise<LoginOutcome> {
+  const token = newSessionToken();
+  const lifetime = SESSION_LIFETIMES[user.type];
+  const session = await db.transaction(async (tx) => {
+    await authRepository.recordSuccessfulLogin(tx, user.id, now, rehashed);
+    const created = await sessionRepository.insertSession(tx, {
+      id: newId(),
+      userId: user.id,
+      tokenHash: hashSessionToken(token),
+      client: client,
+      ip: context.ip,
+      userAgent: context.userAgent,
+      lastSeenAt: now,
+      idleTimeoutMinutes: lifetime.idleMinutes,
+      expiresAt: new Date(now.getTime() + lifetime.absoluteMinutes * 60_000),
+    });
+    const access = await loadAccess(user, tx);
+    await audit.record(tx, context, {
+      action: "auth.login",
+      entityType: "session",
+      entityId: created.id,
+      actor: { id: user.id, roleKeys: access.roles.map((role) => role.key) },
+      after: { client: client },
+    });
+    return created;
+  });
+
+  return { me: await buildMe(user.id, session.id), token, expiresAt: session.expiresAt };
+}
+
+const SECOND_STEP_TTL_MINUTES = 5;
+const SECOND_STEP_MAX_ATTEMPTS = 5;
+const WRONG_CODE = "The code is wrong or has expired. Sign in again.";
+
+function secondStepHash(phone: string, code: string): string {
+  return createHmac("sha256", env.SESSION_SECRET)
+    .update(`supplier-login:${phone}:${code}`)
+    .digest("hex");
+}
+
+/** AUTH-13: after the password, a 6-digit code by SMS to the account's own mobile. */
+async function sendSecondStep(
+  context: RequestContext,
+  user: SignInUser,
+  identifier: string,
+  now: Date,
+): Promise<SecondStepRequiredDto> {
+  const phone = user.phone;
+  if (!phone) {
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "auth.login_failed",
+        entityType: "user",
+        entityId: user.id,
+        actor: null,
+        after: { identifier: identifierHint(identifier), reason: "no_phone_for_code" },
+      }),
+    );
+    throw ruleError(
+      BUSINESS_RULES.SECOND_STEP_UNAVAILABLE,
+      "Your account has no mobile number for the sign-in code; ask the shop to add it",
+    );
+  }
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  const expiresAt = new Date(now.getTime() + SECOND_STEP_TTL_MINUTES * 60_000);
+  await db.transaction(async (tx) => {
+    const active = await authRepository.lockActiveCode(tx, phone, "supplier_login");
+    if (active) await authRepository.consumeCode(tx, active.id, now);
+    await authRepository.insertCode(tx, {
+      id: newId(),
+      phone,
+      purpose: "supplier_login",
+      codeHash: secondStepHash(phone, code),
+      expiresAt,
+    });
+    await audit.record(tx, context, {
+      action: "auth.second_step_sent",
+      entityType: "user",
+      entityId: user.id,
+      actor: null,
+      after: { phone: maskPhone(phone) },
+    });
+  });
+  await sendSms({
+    to: phone,
+    template: "otp",
+    values: { code, minutes: String(SECOND_STEP_TTL_MINUTES) },
+  });
+  return {
+    twoStep: true,
+    phoneHint: maskPhone(phone),
+    expiresAt: expiresAt.toISOString(),
+    resendAfterSeconds: 60,
+  };
+}
+
+/** AUTH-13: the second step of a supplier-portal sign-in. */
+export async function verifyLogin(
+  context: RequestContext,
+  input: { identifier: string; code: string; client: SessionClient },
+): Promise<LoginOutcome> {
+  const now = new Date();
+  const user = await findSupplierAccount(input.identifier);
+  const phone = user?.isActive ? user.phone : null;
+  const outcome = phone
+    ? await db.transaction(async (tx) => {
+        const active = await authRepository.lockActiveCode(tx, phone, "supplier_login");
+        if (!active || active.expiresAt <= now) {
+          if (active) await authRepository.consumeCode(tx, active.id, now);
+          return active ? "expired" : "no_code";
+        }
+        const attempts = await authRepository.countAttempt(tx, active.id);
+        const expected = Buffer.from(active.codeHash, "hex");
+        const given = Buffer.from(secondStepHash(phone, input.code), "hex");
+        if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+          if (attempts >= SECOND_STEP_MAX_ATTEMPTS) {
+            await authRepository.consumeCode(tx, active.id, now);
+          }
+          return "wrong_code";
+        }
+        await authRepository.consumeCode(tx, active.id, now);
+        return "ok";
+      })
+    : "unknown_account";
+  if (outcome !== "ok" || !user) {
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "auth.login_failed",
+        entityType: "user",
+        entityId: user?.id ?? null,
+        actor: null,
+        after: { identifier: identifierHint(input.identifier), reason: `second_step_${outcome}` },
+      }),
+    );
+    throw new AppError("UNAUTHENTICATED", WRONG_CODE);
+  }
+  return openSession(context, user, input.client, now, null);
 }

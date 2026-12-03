@@ -5,6 +5,7 @@ import {
   resetPasswordBodySchema,
   setPinBodySchema,
   setUserBranchesBodySchema,
+  setUserScopesBodySchema,
   setUserRolesBodySchema,
   updateUserBodySchema,
   userListQuerySchema,
@@ -90,6 +91,18 @@ usersRouter.put(
   async (req, res) => {
     const { params, body } = input(req, branchesSchemas);
     res.json({ data: await usersService.setBranches(authedCtx(req), params.id, body.branchIds) });
+  },
+);
+
+const scopesSchemas = { params: idParamSchema, body: setUserScopesBodySchema };
+usersRouter.put(
+  "/:id/scopes",
+  requireAuth(),
+  requirePermission("user.update"),
+  validate(scopesSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, scopesSchemas);
+    res.json({ data: await usersService.setScopes(authedCtx(req), params.id, body) });
   },
 );
 

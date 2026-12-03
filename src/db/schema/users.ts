@@ -22,7 +22,7 @@ import {
   timestamptz,
   updatedAt,
 } from "./columns";
-import { branches, terminals } from "./org";
+import { branches, legalEntities, regions, terminals } from "./org";
 import { customers } from "./customers";
 import { suppliers } from "./suppliers";
 
@@ -42,6 +42,8 @@ export const otpPurpose = pgEnum("otp_purpose", [
   "customer_login",
   "staff_second_factor",
   "phone_verification",
+  /** AUTH-13: the second step of a supplier-portal sign-in. */
+  "supplier_login",
 ]);
 
 /**
@@ -224,6 +226,48 @@ export const userBranches = pgTable(
     primaryKey({ columns: [t.userId, t.branchId] }),
     index("user_branches_branch_id_idx").on(t.branchId),
     index("user_branches_created_by_idx").on(t.createdBy),
+  ],
+);
+
+/**
+ * AUTH-11 (D-147): data scope by region (with its sub-regions) and by legal entity, on top of
+ * `user_branches`; resolved to branches when the user's access is loaded.
+ */
+export const userRegions = pgTable(
+  "user_regions",
+  {
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    regionId: uuid()
+      .notNull()
+      .references(() => regions.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.regionId] }),
+    index("user_regions_region_id_idx").on(t.regionId),
+    index("user_regions_created_by_idx").on(t.createdBy),
+  ],
+);
+
+export const userLegalEntities = pgTable(
+  "user_legal_entities",
+  {
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    legalEntityId: uuid()
+      .notNull()
+      .references(() => legalEntities.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.legalEntityId] }),
+    index("user_legal_entities_legal_entity_id_idx").on(t.legalEntityId),
+    index("user_legal_entities_created_by_idx").on(t.createdBy),
   ],
 );
 

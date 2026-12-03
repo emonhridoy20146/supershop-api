@@ -47,6 +47,27 @@ type RangeQuery = { from?: string | undefined; to?: string | undefined };
  * The signed-in user's supplier. Checked on every request (as the app role, before the RLS
  * transaction): a supplier deactivated after sign-in loses access at once.
  */
+/** AUTH-13: every file a portal user downloads is in the audit log. */
+export async function recordDownload(
+  context: AuthedContext,
+  download: {
+    readonly entityType: "purchase_order" | "supplier" | "supplier_document";
+    readonly entityId: string | null;
+    readonly document: string;
+    readonly fileName: string;
+  },
+): Promise<void> {
+  const supplierId = await supplierIdOf(context);
+  await db.transaction((tx) =>
+    audit.record(tx, context, {
+      action: "portal.downloaded",
+      entityType: download.entityType,
+      entityId: download.entityId ?? supplierId,
+      after: { supplierId, document: download.document, fileName: download.fileName },
+    }),
+  );
+}
+
 export async function supplierIdOf(context: AuthedContext): Promise<string> {
   if (context.actor.type !== "supplier") throw forbidden("This is the supplier portal");
   const user = await findUser(db, context.actor.id);

@@ -97,7 +97,9 @@ describe("seedDatabase", () => {
         "supplier_portal.access",
         "supplier_portal.asn",
         "supplier_portal.documents",
+        "supplier_portal.finance",
         "supplier_portal.respond",
+        "supplier_portal.users",
       ]);
       const [supplierRole] = await tx.select().from(roles).where(eq(roles.key, "supplier"));
       expect(supplierRole).toMatchObject({ audience: "supplier", isSystem: true, isActive: true });

@@ -11,6 +11,7 @@ import { createDefaultCashAccounts } from "../accounting/default-cash-accounts";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { api, app, scene, staff, type Headers } from "../purchasing/test-support";
 import { asSupplier } from "./scope";
+import { supplierLogin, testMobile } from "./test-helpers";
 
 const ORIGIN = { Origin: "http://localhost:3000" };
 const PASSWORD = "Delivery-van-2026!";
@@ -21,10 +22,12 @@ beforeAll(async () => {
 beforeEach(() => resetRateLimits());
 
 /** Signs a supplier user in (and through the first-time password change); returns headers. */
-async function supplierSignIn(identifier: string, password: string): Promise<Headers> {
-  const login = await request(app)
-    .post("/api/v1/auth/login")
-    .send({ identifier, password, audience: "supplier" });
+async function supplierSignIn(
+  identifier: string,
+  password: string,
+  phone: string,
+): Promise<Headers> {
+  const login = await supplierLogin(identifier, password, phone);
   expect(login.status, JSON.stringify(login.body)).toBe(200);
   expect(login.body.data.user.type).toBe("supplier");
   const headers = { Cookie: String(login.headers["set-cookie"]).split(";")[0] ?? "", ...ORIGIN };
@@ -130,13 +133,14 @@ async function portalScene() {
   expect(paid.status, JSON.stringify(paid.body)).toBe(201);
 
   const email = `sales-${newId().slice(-8)}@supplier.example`;
+  const portalPhone = testMobile();
   const created = await request(app)
     .post(`/api/v1/suppliers/${supplier.id}/users`)
     .set(owner.headers)
-    .send({ name: "Karim Sales", email });
+    .send({ name: "Karim Sales", email, phone: portalPhone });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const temporary = created.body.data.temporaryPassword as string;
-  const portal = await supplierSignIn(email, temporary);
+  const portal = await supplierSignIn(email, temporary, portalPhone);
   return {
     ...base,
     other,
@@ -203,7 +207,7 @@ describe("supplier portal users (AUTH-05)", () => {
           .send({ identifier: phone, password: "Rice-sacks-delivered-7" })
       ).status,
     ).toBe(401);
-    const headers = await supplierSignIn(phone, "Rice-sacks-delivered-7");
+    const headers = await supplierSignIn(phone, "Rice-sacks-delivered-7", phone);
     expect(
       (await request(app).get("/api/v1/supplier-portal/me").set(headers)).body.data,
     ).toMatchObject({

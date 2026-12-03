@@ -2,12 +2,15 @@ import {
   changePasswordBodySchema,
   idParamSchema,
   loginBodySchema,
+  loginVerifyBodySchema,
   otpRequestBodySchema,
   otpVerifyBodySchema,
   revokeAllSessionsBodySchema,
   setOwnPinBodySchema,
+  type MeDto,
+  type SessionClient,
 } from "@supershop/shared";
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { forbidden } from "../../lib/errors";
 import { authedCtx, ctx } from "../../lib/request-context";
 import { clearSessionCookie, requireAuth } from "../../middleware/auth";
@@ -44,12 +47,42 @@ authRouter.post(
       throw forbidden("Bearer tokens are issued to the desktop and mobile apps only");
     }
     const result = await authService.login(ctx(req), body);
-    if (body.client === "web") {
-      res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(result.expiresAt));
-      res.json({ data: result.me });
+    // AUTH-13: a supplier account gets a code by SMS first; no session yet.
+    if ("twoStep" in result) {
+      res.json({ data: result });
       return;
     }
-    res.json({ data: { ...result.me, token: result.token } });
+    sendSession(res, body.client, result);
+  },
+);
+
+function sendSession(
+  res: Response,
+  client: SessionClient,
+  result: { me: MeDto; token: string; expiresAt: Date },
+): void {
+  if (client === "web") {
+    res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(result.expiresAt));
+    res.json({ data: result.me });
+    return;
+  }
+  res.json({ data: { ...result.me, token: result.token } });
+}
+
+// AUTH-13: the second step of a supplier-portal sign-in (public, rate-limited like sign-in).
+const verifySchemas = { body: loginVerifyBodySchema };
+authRouter.post(
+  "/login/verify",
+  loginIpLimiter,
+  otpVerifyIpLimiter,
+  loginAccountLimiter,
+  validate(verifySchemas),
+  async (req, res) => {
+    const { body } = input(req, verifySchemas);
+    if (body.client !== "web" && req.get("origin")) {
+      throw forbidden("Bearer tokens are issued to the desktop and mobile apps only");
+    }
+    sendSession(res, body.client, await authService.verifyLogin(ctx(req), body));
   },
 );
 
