@@ -463,6 +463,24 @@ async function contentOf(sourceType: VatNoteSource, sourceId: string): Promise<N
       lines,
     };
   }
+  if (sourceType === "supplier_claim") {
+    const claim = await vatRepository.supplierClaimForNote(db, sourceId);
+    if (!claim) throw notFound("Supplier claim");
+    if (claim.status !== "settled") {
+      throw ruleError(BUSINESS_RULES.VAT_NOTE_INVALID, "Settle the claim first");
+    }
+    const vat = Number(claim.vat ?? 0);
+    return {
+      branchId: claim.branch_id,
+      partyName: claim.supplier_name,
+      partyBin: claim.supplier_bin,
+      partyAddress: claim.supplier_address,
+      originalDocumentNo: claim.supplier_invoice_no,
+      originalDocumentDate: claim.receipt_date,
+      reason: `Price difference (claim ${claim.number ?? ""}): ${claim.description}`.slice(0, 300),
+      lines: vat > 0 ? [purchaseNoteLine(Number(claim.accepted ?? 0), vat)] : [],
+    };
+  }
   const row = await vatRepository.purchaseReturnForNote(db, sourceId);
   if (!row) throw notFound("Purchase return");
   if (row.status !== "posted") {

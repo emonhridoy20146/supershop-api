@@ -424,3 +424,32 @@ export async function noteCandidates(
     limit 500`);
   return result.rows;
 }
+
+/** D-159 (Q-SRM1): a settled price-difference claim and the receipt it corrects (Mushak-6.8). */
+export async function supplierClaimForNote(database: DbOrTx, id: string) {
+  const result = await database.execute<{
+    id: string;
+    number: string | null;
+    status: string;
+    branch_id: string;
+    description: string;
+    supplier_name: string;
+    supplier_bin: string | null;
+    supplier_address: string | null;
+    supplier_invoice_no: string | null;
+    receipt_date: string | null;
+    accepted: string | null;
+    vat: string | null;
+  }>(sql`
+    select c.id, c.number, c.status::text, c.branch_id, c.description,
+      sp.name as supplier_name, coalesce(g.mushak_bin, g.supplier_bin, sp.bin) as supplier_bin,
+      sp.address as supplier_address,
+      coalesce(g.mushak_no, g.supplier_invoice_no) as supplier_invoice_no,
+      coalesce(g.mushak_date, g.supplier_invoice_date, g.business_date)::text as receipt_date,
+      c.accepted_paisa::text as accepted, c.vat_paisa::text as vat
+    from supplier_claims c
+    join suppliers sp on sp.id = c.supplier_id
+    left join goods_receipts g on c.ref_type = 'goods_receipt' and g.id = c.ref_id
+    where c.id = ${id}`);
+  return result.rows[0];
+}

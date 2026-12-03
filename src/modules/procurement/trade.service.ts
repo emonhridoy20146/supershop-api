@@ -10,6 +10,7 @@
  *   settled with a debit note for the accepted amount.
  */
 import {
+  proRata,
   ACCRUED_TERM_TYPES,
   BUSINESS_RULES,
   CONFLICT_REASONS,
@@ -43,6 +44,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
+import * as vat from "../vat/vat.service";
 import * as audit from "../audit/audit.service";
 import { idTaken, invalidState } from "../inventory/doc-support";
 import {
@@ -57,6 +59,11 @@ import * as supplierLedger from "../suppliers/supplier-ledger.service";
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
 import * as repository from "./trade.repository";
 import type { AccrualRow, ClaimRow, DebitNoteRow, TermRow } from "./trade.repository";
+
+/** D-159 (Q-SRM1): where an accrued term's value is credited. */
+function accrualAccount(type: SupplierTermType): "purchase_rebates" | "supplier_income" {
+  return type === "volume_rebate" || type === "promo_fund" ? "purchase_rebates" : "supplier_income";
+}
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -322,7 +329,9 @@ export async function accrue(
         memo: `${term.name}: ${period.from} to ${period.to}`,
         lines: [
           { account: "rebates_receivable", debitPaisa: result.amountPaisa },
-          { account: "supplier_income", creditPaisa: result.amountPaisa },
+          // D-159 (Q-SRM1): purchase-volume rebates and promotion funding lower the cost of what
+          // was bought; listing and display fees pay for a service the shop gives (income).
+          { account: accrualAccount(term.type), creditPaisa: result.amountPaisa },
         ],
       });
       const accrual = await repository.insertAccrual(tx, {
@@ -447,7 +456,9 @@ async function postDebitNote(
     reason: string;
     claimId?: string | null;
     rebateAccrualId?: string | null;
-    credit: "supplier_income" | "rebates_receivable";
+    credit: "supplier_income" | "rebates_receivable" | "purchase_rebates";
+    /** Input VAT given back with a price allowance on a VAT-invoiced purchase (Mushak-6.8). */
+    vatPaisa?: number;
   },
 ): Promise<DebitNoteRow> {
   const businessDate = businessDateOf(new Date());
@@ -466,9 +477,12 @@ async function postDebitNote(
       { account: "accounts_payable", debitPaisa: input.amountPaisa },
       {
         account: input.credit,
-        creditPaisa: input.amountPaisa,
+        creditPaisa: input.amountPaisa - (input.vatPaisa ?? 0),
         branchId: input.credit === "rebates_receivable" ? null : input.branchId,
       },
+      ...((input.vatPaisa ?? 0) > 0
+        ? [{ account: "input_vat" as const, creditPaisa: input.vatPaisa ?? 0 }]
+        : []),
     ],
   });
   await supplierLedger.post(tx, context, {
@@ -551,7 +565,7 @@ export async function createDebitNote(
   const branchId = resolveBranchId(context);
   await requireActiveSupplier(db, body.supplierId);
   const row = await db.transaction((tx) =>
-    postDebitNote(tx, context, { ...body, branchId, credit: "supplier_income" }),
+    postDebitNote(tx, context, { ...body, branchId, credit: "purchase_rebates" }),
   );
   return { debitNote: await debitNoteDto(row), created: true };
 }
@@ -796,25 +810,42 @@ export async function settleClaim(
   id: string,
   debitNoteId: string,
 ): Promise<SupplierClaimDto> {
+  let noteVatPaisa = 0;
   await db.transaction(async (tx) => {
     const row = await lockClaimInScope(tx, context, id);
     if (row.status === "settled") return;
     if (row.status !== "accepted" || row.acceptedPaisa === null) {
       throw invalidState("Only an accepted claim can be settled", row.status);
     }
+    // D-159 (Q-SRM1): a price difference lowers the purchase cost; on a VAT-invoiced receipt
+    // whose input VAT was claimed, its VAT share goes back too (Mushak-6.8 debit note).
+    const priceDifference = row.type === "price_difference";
+    let vatPaisa = 0;
+    if (priceDifference && row.refType === "goods_receipt" && row.refId) {
+      const receipt = await repository.receiptInputVat(tx, row.refId);
+      if (receipt && receipt.inputVatPaisa > 0 && receipt.totalPaisa > 0) {
+        vatPaisa = Math.min(
+          proRata(receipt.inputVatPaisa, row.acceptedPaisa, receipt.totalPaisa),
+          receipt.inputVatPaisa,
+        );
+      }
+    }
+    noteVatPaisa = vatPaisa;
     await postDebitNote(tx, context, {
       id: debitNoteId,
       supplierId: row.supplierId,
       branchId: row.branchId,
       amountPaisa: row.acceptedPaisa,
+      vatPaisa,
       reason: `Claim ${row.number} (${row.type.replace("_", " ")}): ${row.description}`.slice(
         0,
         500,
       ),
       claimId: row.id,
-      credit: "supplier_income",
+      credit: priceDifference ? "purchase_rebates" : "supplier_income",
     });
     await repository.updateClaim(tx, id, {
+      vatPaisa: vatPaisa > 0 ? vatPaisa : null,
       status: "settled",
       settledAt: new Date(),
       settledBy: context.actor.id,
@@ -828,5 +859,18 @@ export async function settleClaim(
       after: { status: "settled", debitNoteId, amountPaisa: row.acceptedPaisa },
     });
   });
+  // The Mushak-6.8 debit note of the VAT given back; if the recipient's details are missing it
+  // can be issued later from the VAT notes (the books are already right).
+  if (noteVatPaisa > 0) {
+    try {
+      await vat.createNote(context, {
+        id: newId(),
+        sourceType: "supplier_claim",
+        sourceId: id,
+      });
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+    }
+  }
   return claimDto(id);
 }

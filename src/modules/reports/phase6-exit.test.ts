@@ -417,7 +417,8 @@ describe("phase 6 exit check", () => {
     expect(accrual).toMatchObject({ basisPaisa: 2_000_000, amountPaisa: 20_000 });
     expect(await journal("rebate_accrual", accrual.id)).toEqual({
       rebates_receivable: 20_000,
-      supplier_income: -20_000,
+      // D-159 (Q-SRM1): a volume rebate lowers the cost of sales.
+      purchase_rebates: -20_000,
     });
     const settled = await ok(post(boss, `/rebates/${accrual.id}/settle`, { id: newId() }));
     expect(settled.accrual.outstandingPaisa).toBe(0);

@@ -303,6 +303,8 @@ export const supplierClaims = pgTable(
     refId: uuid(),
     amountPaisa: paisaColumn().notNull(),
     acceptedPaisa: paisaColumn(),
+    /** D-159 (Q-SRM1): input VAT given back on a price-difference claim (Mushak-6.8). */
+    vatPaisa: paisaColumn(),
     status: supplierClaimStatus().notNull().default("raised"),
     description: text().notNull(),
     raisedAt: timestamptz().notNull().defaultNow(),

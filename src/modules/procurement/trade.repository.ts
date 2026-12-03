@@ -347,3 +347,24 @@ export async function listDebitNotes(
   ]);
   return { rows, total: total?.n ?? 0 };
 }
+
+/**
+ * D-159 (Q-SRM1): a goods receipt's total and the input VAT its journal took (0 when the VAT was
+ * not recoverable and went into cost).
+ */
+export async function receiptInputVat(
+  database: DbOrTx,
+  goodsReceiptId: string,
+): Promise<{ totalPaisa: number; inputVatPaisa: number } | null> {
+  const result = await database.execute<{ total: string | null; vat: string | null }>(sql`
+    select gr.total_paisa::text as total,
+      (select coalesce(sum(l.debit_paisa), 0) from journal_entries e
+        join journal_lines l on l.journal_entry_id = e.id
+        join accounts a on a.id = l.account_id
+        where e.source_type = 'goods_receipt' and e.source_id = gr.id
+          and a.system_key = 'input_vat')::text as vat
+    from goods_receipts gr where gr.id = ${goodsReceiptId}::uuid and gr.status = 'posted'`);
+  const [row] = result.rows;
+  if (!row || row.total === null) return null;
+  return { totalPaisa: Number(row.total), inputVatPaisa: Number(row.vat ?? 0) };
+}

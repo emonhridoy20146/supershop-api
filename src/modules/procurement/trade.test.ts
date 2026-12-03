@@ -4,7 +4,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { db } from "../../db/client";
 import { PG_ERROR } from "../../db/errors";
-import { debitNotes } from "../../db/schema";
+import { debitNotes, suppliers } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { expectPgError, withRollback } from "../../test/db";
 import { insertTestVariant } from "../inventory/test-helpers";
@@ -106,9 +106,14 @@ describe("trade terms and rebates (SRM-03, 04)", () => {
     expect(byType("listing_fee")).toMatchObject({ amountPaisa: 500_000 });
     expect(run.body.data.skipped).toBe(0);
     const accrual = byType("volume_rebate");
+    // D-159 (Q-SRM1): a volume rebate lowers the cost of sales; a listing fee is income.
     expect(await journal("rebate_accrual", accrual.id)).toEqual({
       rebates_receivable: 250_000,
-      supplier_income: -250_000,
+      purchase_rebates: -250_000,
+    });
+    expect(await journal("rebate_accrual", byType("listing_fee").id)).toEqual({
+      rebates_receivable: 500_000,
+      supplier_income: -500_000,
     });
     const again = await post(owner.headers, "/rebates/accrue", {
       periodFrom: month.from,
@@ -167,6 +172,72 @@ describe("trade terms and rebates (SRM-03, 04)", () => {
 });
 
 describe("claims and debit notes (SRM-05)", () => {
+  it("settles a price difference against cost and gives back its input VAT on a Mushak-6.8 (D-159)", async () => {
+    const { owner, supplier } = await world();
+    await db.update(suppliers).set({ bin: "000777888" }).where(eq(suppliers.id, supplier.id));
+    const item = await insertTestVariant(db, { pricePaisa: 15_000 });
+    await request(app)
+      .put("/api/v1/settings/purchasing.inputVatRecoverable")
+      .set(owner.headers)
+      .send({ value: true })
+      .expect(200);
+    try {
+      const receiptId = newId();
+      await api.createReceipt(owner.headers, {
+        id: receiptId,
+        supplierId: supplier.id,
+        mushakNo: `6.3-${newId().slice(-5)}`,
+        mushakDate: businessDateOf(new Date()),
+        mushakVatPaisa: 15_000,
+        lines: [
+          {
+            variantId: item.variantId,
+            qtyMilli: 10_000,
+            lineTotalPaisa: 115_000,
+            vatPaisa: 15_000,
+          },
+        ],
+      });
+      expect((await api.postReceipt(owner.headers, receiptId, true)).body.data.vatClaimable).toBe(
+        true,
+      );
+      const claimId = newId();
+      await post(owner.headers, "/supplier-claims", {
+        id: claimId,
+        supplierId: supplier.id,
+        type: "price_difference",
+        refType: "goods_receipt",
+        refId: receiptId,
+        amountPaisa: 11_500,
+        description: "Billed above the agreed price",
+      }).expect(201);
+      await post(owner.headers, `/supplier-claims/${claimId}/accept`, {
+        acceptedPaisa: 11_500,
+        note: null,
+      }).expect(200);
+      const noteId = newId();
+      await post(owner.headers, `/supplier-claims/${claimId}/settle`, {
+        debitNoteId: noteId,
+      }).expect(200);
+      // ৳115 back: ৳100 off the cost of sales, ৳15 of input VAT given back.
+      expect(await journal("debit_note", noteId)).toEqual({
+        accounts_payable: 11_500,
+        purchase_rebates: -10_000,
+        input_vat: -1_500,
+      });
+      const notes = await db.execute<{ kind: string; vat: string }>(
+        sql`select kind::text as kind, vat_paisa::text as vat from vat_notes
+          where source_type = 'supplier_claim' and source_id = ${claimId}`,
+      );
+      expect(notes.rows).toEqual([{ kind: "debit", vat: "1500" }]);
+    } finally {
+      await request(app)
+        .put("/api/v1/settings/purchasing.inputVatRecoverable")
+        .set(owner.headers)
+        .send({ value: false });
+    }
+  });
+
   it("raises, accepts for less, settles with a debit note, and keeps posted notes immutable", async () => {
     const { owner, supplier, branch } = await world();
     const id = newId();

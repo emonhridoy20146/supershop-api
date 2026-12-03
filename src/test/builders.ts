@@ -130,14 +130,31 @@ export async function systemRole(database: DbOrTx, key: Role): Promise<RoleRow> 
   const [existing] = await database.select().from(roles).where(eq(roles.key, key));
   if (existing) return existing;
   const definition = systemRoleDefinition(key);
-  return buildRole(database, {
-    key,
-    name: definition.name,
-    description: definition.description,
-    audience: definition.audience,
-    isSystem: true,
-    permissions: DEFAULT_ROLE_PERMISSIONS[key],
-  });
+  // Test files run in parallel on one database: another may create the role first.
+  const [created] = await database
+    .insert(roles)
+    .values({
+      id: newId(),
+      key,
+      name: definition.name,
+      description: definition.description,
+      audience: definition.audience,
+      isSystem: true,
+    })
+    .onConflictDoNothing({ target: roles.key })
+    .returning();
+  if (created) {
+    const permissions = DEFAULT_ROLE_PERMISSIONS[key];
+    if (permissions.length > 0) {
+      await database
+        .insert(rolePermissions)
+        .values(permissions.map((permission) => ({ roleId: created.id, permission })));
+    }
+    return created;
+  }
+  const [other] = await database.select().from(roles).where(eq(roles.key, key));
+  if (!other) throw new Error(`systemRole: ${key} could not be created`);
+  return other;
 }
 
 export interface BuiltUser {
