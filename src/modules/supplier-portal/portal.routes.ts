@@ -1,4 +1,9 @@
 import {
+  acceptClaimBodySchema,
+  complianceRequestListQuerySchema,
+  createComplianceRequestBodySchema,
+  deductionsQuerySchema,
+  portalCertificateListQuerySchema,
   billListQuerySchema,
   submitSupplierInvoiceBodySchema,
   supplierInvoiceListQuerySchema,
@@ -25,6 +30,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as portalBills from "./bills.service";
 import * as collaboration from "./collaboration.service";
+import * as deductions from "./deductions.service";
 import * as portalUsers from "./portal-users.service";
 import * as portal from "./portal.service";
 
@@ -375,5 +381,124 @@ supplierPortalRouter.post(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await portalBills.withdrawInvoice(authedCtx(req), params.id) });
+  },
+);
+
+// SUP-09: deductions and charges; answers to claims.
+const deductionSchemas = { query: deductionsQuerySchema };
+supplierPortalRouter.get(
+  "/deductions",
+  requirePermission("supplier_portal.finance"),
+  validate(deductionSchemas),
+  async (req, res) => {
+    const { query } = input(req, deductionSchemas);
+    res.json({ data: await deductions.deductions(authedCtx(req), query) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/claims",
+  requirePermission("supplier_portal.finance"),
+  async (req, res) => {
+    res.json({ data: await deductions.claims(authedCtx(req)) });
+  },
+);
+
+const acceptClaimSchemas = { params: idParamSchema, body: acceptClaimBodySchema };
+supplierPortalRouter.post(
+  "/claims/:id/accept",
+  requirePermission("supplier_portal.finance"),
+  validate(acceptClaimSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, acceptClaimSchemas);
+    res.json({
+      data: await deductions.decideClaim(authedCtx(req), params.id, { accept: body }),
+    });
+  },
+);
+
+const rejectClaimSchemas = { params: idParamSchema, body: reasonBodySchema };
+supplierPortalRouter.post(
+  "/claims/:id/reject",
+  requirePermission("supplier_portal.finance"),
+  validate(rejectClaimSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, rejectClaimSchemas);
+    res.json({
+      data: await deductions.decideClaim(authedCtx(req), params.id, { reject: body.reason }),
+    });
+  },
+);
+
+// SUP-10: VDS (Mushak-6.6) and TDS certificates.
+const certificateSchemas = { query: portalCertificateListQuerySchema };
+supplierPortalRouter.get(
+  "/certificates",
+  requirePermission("supplier_portal.finance"),
+  validate(certificateSchemas),
+  async (req, res) => {
+    const { query } = input(req, certificateSchemas);
+    const { rows, total } = await deductions.certificates(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/certificates/:id/pdf",
+  requirePermission("supplier_portal.finance"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const pdf = await deductions.certificatePdf(authedCtx(req), params.id);
+    await portal.recordDownload(authedCtx(req), {
+      entityType: "withholding",
+      entityId: params.id,
+      document: "withholding certificate",
+      fileName: pdf.fileName,
+    });
+    sendPdf(res, pdf.bytes, pdf.fileName);
+  },
+);
+
+// SUP-14: compliance profile and update requests.
+supplierPortalRouter.get(
+  "/compliance",
+  requirePermission("supplier_portal.documents"),
+  async (req, res) => {
+    res.json({ data: await deductions.complianceProfile(authedCtx(req)) });
+  },
+);
+
+const complianceListSchemas = { query: complianceRequestListQuerySchema };
+supplierPortalRouter.get(
+  "/compliance/requests",
+  requirePermission("supplier_portal.documents"),
+  validate(complianceListSchemas),
+  async (req, res) => {
+    const { query } = input(req, complianceListSchemas);
+    const { rows, total } = await deductions.complianceRequests(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const complianceCreateSchemas = { body: createComplianceRequestBodySchema };
+supplierPortalRouter.post(
+  "/compliance/requests",
+  requirePermission("supplier_portal.documents"),
+  validate(complianceCreateSchemas),
+  async (req, res) => {
+    const { body } = input(req, complianceCreateSchemas);
+    const { request, created } = await deductions.requestComplianceUpdate(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: request });
+  },
+);
+
+supplierPortalRouter.post(
+  "/compliance/requests/:id/withdraw",
+  requirePermission("supplier_portal.documents"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await deductions.withdrawComplianceUpdate(authedCtx(req), params.id) });
   },
 );

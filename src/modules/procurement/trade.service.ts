@@ -744,14 +744,24 @@ async function lockClaimInScope(tx: Tx, context: AuthedContext, id: string) {
   return row;
 }
 
-/** Records the supplier's answer: accepted (perhaps for less) or rejected. */
+/**
+ * Records the supplier's answer: accepted (perhaps for less) or rejected — keyed in by staff, or
+ * given by the supplier in the portal (`supplierId`: then only its own claims).
+ */
 export async function decideClaim(
   context: AuthedContext,
   id: string,
   decision: { accept: z.output<typeof acceptClaimBodySchema> } | { reject: string },
-): Promise<SupplierClaimDto> {
+  supplierId?: string,
+): Promise<SupplierClaimDto | null> {
   await db.transaction(async (tx) => {
-    const row = await lockClaimInScope(tx, context, id);
+    const row =
+      supplierId === undefined
+        ? await lockClaimInScope(tx, context, id)
+        : await repository.lockClaim(tx, id);
+    if (!row || (supplierId !== undefined && row.supplierId !== supplierId)) {
+      throw notFound("Claim");
+    }
     if (row.status !== "raised")
       throw invalidState("Only an open claim can be decided", row.status);
     if ("accept" in decision && decision.accept.acceptedPaisa > row.amountPaisa) {
@@ -777,7 +787,7 @@ export async function decideClaim(
       reason: accepted ? decision.accept.note : decision.reject,
     });
   });
-  return claimDto(id);
+  return supplierId === undefined ? claimDto(id) : null;
 }
 
 /** Settles an accepted claim with a debit note for the accepted amount. */

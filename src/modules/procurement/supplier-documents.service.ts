@@ -20,6 +20,7 @@ import * as audit from "../audit/audit.service";
 import { attachToOwner, fileUrl, requireFreeFileFor } from "../files/files.service";
 import * as filesRepository from "../files/files.repository";
 import { notify } from "../notifications/notify";
+import { remindExpiringProfiles } from "../suppliers/compliance.service";
 import { getSetting } from "../org/settings.service";
 import { supplierRefs } from "../purchasing/common";
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
@@ -208,5 +209,7 @@ export async function remindExpiring(_context: RequestContext): Promise<{ notifi
       if (sent) notified += 1;
     }
   }
+  // SUP-14: licence numbers and PSR kept on the supplier itself.
+  notified += await remindExpiringProfiles();
   return { notified };
 }

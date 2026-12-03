@@ -596,6 +596,13 @@
       "when": 1796276628779,
       "tag": "0084_supplier_invoices",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1796277830530,
+      "tag": "0085_supplier_compliance",
+      "breakpoints": true
     }
   ]
 }

@@ -16,12 +16,15 @@ import {
   resetSupplierUserPasswordBodySchema,
   supplierUserParamsSchema,
   updateSupplierUserBodySchema,
+  complianceRequestListQuerySchema,
+  decideComplianceRequestBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import * as compliance from "./compliance.service";
 import * as supplierLedgerService from "./supplier-ledger.service";
 import * as supplierProductsService from "./supplier-products.service";
 import * as supplierUsersService from "./supplier-users.service";
@@ -335,5 +338,57 @@ supplierProductsRouter.get(
   async (req, res) => {
     const { query } = input(req, variantSuppliersSchemas);
     res.json({ data: await supplierProductsService.listForVariant(authedCtx(req), query) });
+  },
+);
+
+/** SUP-14: a supplier's compliance profile (staff view). */
+suppliersRouter.get(
+  "/:id/compliance",
+  requireAuth(),
+  requirePermission("supplier.view"),
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { params } = input(req, { params: idParamSchema });
+    res.json({ data: await compliance.profile(params.id) });
+  },
+);
+
+/** /api/v1/supplier-compliance-requests — suppliers' compliance updates to verify (SUP-14). */
+export const supplierComplianceRequestsRouter: Router = Router();
+supplierComplianceRequestsRouter.use(requireAuth());
+
+const complianceListSchemas = { query: complianceRequestListQuerySchema };
+supplierComplianceRequestsRouter.get(
+  "/",
+  requirePermission("supplier.view"),
+  validate(complianceListSchemas),
+  async (req, res) => {
+    const { query } = input(req, complianceListSchemas);
+    const { rows, total } = await compliance.listRequests(query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+supplierComplianceRequestsRouter.get(
+  "/:id",
+  requirePermission("supplier.view"),
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { params } = input(req, { params: idParamSchema });
+    res.json({ data: await compliance.getRequest(params.id) });
+  },
+);
+
+const complianceDecideSchemas = {
+  params: idParamSchema,
+  body: decideComplianceRequestBodySchema,
+};
+supplierComplianceRequestsRouter.post(
+  "/:id/decide",
+  requirePermission("supplier.manage"),
+  validate(complianceDecideSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, complianceDecideSchemas);
+    res.json({ data: await compliance.decideRequest(authedCtx(req), params.id, body) });
   },
 );

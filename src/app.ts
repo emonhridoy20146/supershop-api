@@ -69,7 +69,11 @@ import { numberSeriesRouter } from "./modules/org/number-series.routes";
 import { regionsRouter } from "./modules/org/regions.routes";
 import { settingsRouter } from "./modules/org/settings.routes";
 import { terminalsRouter } from "./modules/org/terminals.routes";
-import { supplierProductsRouter, suppliersRouter } from "./modules/suppliers/suppliers.routes";
+import {
+  supplierComplianceRequestsRouter,
+  supplierProductsRouter,
+  suppliersRouter,
+} from "./modules/suppliers/suppliers.routes";
 import { savedViewsRouter } from "./modules/saved-views/saved-views.routes";
 import { goodsReceiptsRouter } from "./modules/purchasing/goods-receipts.routes";
 import {
@@ -319,6 +323,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/vat-coefficients", vatCoefficientsRouter);
   app.use("/api/v1/supplier-invoices", supplierInvoicesRouter);
   app.use("/api/v1/supplier-bills", supplierBillsRouter);
+  app.use("/api/v1/supplier-compliance-requests", supplierComplianceRequestsRouter);
   app.use("/api/v1/bank-statements", bankStatementsRouter);
   app.use("/api/v1/cost-centres", costCentresRouter);
   app.use("/api/v1/budgets", budgetsRouter);

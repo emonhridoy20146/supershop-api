@@ -51,7 +51,8 @@ type RangeQuery = { from?: string | undefined; to?: string | undefined };
 export async function recordDownload(
   context: AuthedContext,
   download: {
-    readonly entityType: "purchase_order" | "supplier" | "supplier_document";
+    readonly entityType:
+      "purchase_order" | "supplier" | "supplier_document" | "withholding" | "supplier_invoice";
     readonly entityId: string | null;
     readonly document: string;
     readonly fileName: string;

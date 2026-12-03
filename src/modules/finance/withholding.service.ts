@@ -454,7 +454,22 @@ export async function certificatePdf(
   context: AuthedContext,
   id: string,
 ): Promise<{ bytes: Buffer; fileName: string }> {
-  const dto = await get(context, id);
+  return certificatePdfOf(await get(context, id));
+}
+
+/** SUP-10: a supplier's own certificate (the caller has checked it is theirs). */
+export async function supplierCertificatePdf(
+  supplierId: string,
+  id: string,
+): Promise<{ bytes: Buffer; fileName: string }> {
+  const row = await repository.findWithholding(db, id);
+  if (!row || row.supplierId !== supplierId) throw notFound("Certificate");
+  const [dto] = await dtos(db, [row]);
+  if (!dto) throw notFound("Certificate");
+  return certificatePdfOf(dto);
+}
+
+async function certificatePdfOf(dto: WithholdingDto): Promise<{ bytes: Buffer; fileName: string }> {
   // ORG-13: the withholding entity is the legal entity of the paying branch.
   const identity = await sellerIdentity(db, dto.branch.id);
   const business = {

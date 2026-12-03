@@ -1,4 +1,9 @@
-import { SUPPLIER_ACCOUNT_TYPES, SUPPLIER_LEDGER_TYPES } from "@supershop/shared";
+import {
+  COMPLIANCE_REQUEST_STATUSES,
+  SUPPLIER_ACCOUNT_TYPES,
+  SUPPLIER_LEDGER_TYPES,
+  type ComplianceChanges,
+} from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -6,6 +11,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -46,6 +52,12 @@ export const suppliers = pgTable(
     tradeLicenceNo: text(),
     /** FIN-18: the last day the supplier's PSR (proof of return submission) covers. */
     psrValidUntil: date({ mode: "string" }),
+    /** SUP-14: licence numbers and expiries, kept by the supplier and verified by staff. */
+    tradeLicenceExpiresOn: date({ mode: "string" }),
+    bfsaRegNo: text(),
+    bfsaExpiresOn: date({ mode: "string" }),
+    bstiLicenceNo: text(),
+    bstiExpiresOn: date({ mode: "string" }),
     paymentTermsDays: integer().notNull().default(0),
     notes: text(),
     portalShowStock: boolean().notNull().default(false),
@@ -203,3 +215,43 @@ export const supplierBalances = pgTable("supplier_balances", {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+export const complianceRequestStatus = pgEnum(
+  "supplier_compliance_request_status",
+  COMPLIANCE_REQUEST_STATUSES,
+);
+
+/**
+ * SUP-14 (D-152): a supplier's request to change its compliance details (BIN, TIN, licences,
+ * PSR). Staff verify it against the documents and approve (the supplier row changes) or reject.
+ * One pending request per supplier.
+ */
+export const supplierComplianceRequests = pgTable(
+  "supplier_compliance_requests",
+  {
+    id: id(),
+    supplierId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    changes: jsonb().$type<ComplianceChanges>().notNull(),
+    documentIds: jsonb().$type<string[]>().notNull().default([]),
+    note: text(),
+    status: complianceRequestStatus().notNull().default("submitted"),
+    decisionNote: text(),
+    decidedAt: timestamptz(),
+    decidedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("supplier_compliance_requests_pending_uq")
+      .on(t.supplierId)
+      .where(sql`${t.status} = 'submitted'`),
+    index("supplier_compliance_requests_status_idx").on(t.status, t.createdAt),
+    index("supplier_compliance_requests_decided_by_idx").on(t.decidedBy),
+    index("supplier_compliance_requests_created_by_idx").on(t.createdBy),
+  ],
+);
