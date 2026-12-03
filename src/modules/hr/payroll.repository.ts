@@ -2,6 +2,7 @@ import type { FinalSettlementStatus, PayrollRunStatus } from "@supershop/shared"
 import { and, asc, count, desc, eq, gte, inArray, lte, ne, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
+  maternityLeaves,
   attendance,
   employeeAdvances,
   employees,
@@ -508,4 +509,26 @@ export async function listSettlements(
     database.select({ n: count() }).from(finalSettlements).where(where),
   ]);
   return { rows, total: total?.n ?? 0 };
+}
+
+/** HRM-15: maternity leaves (not cancelled) overlapping a period. */
+export function maternityBetween(
+  database: DbOrTx,
+  employeeIds: readonly string[],
+  from: string,
+  to: string,
+) {
+  if (employeeIds.length === 0)
+    return Promise.resolve([] as (typeof maternityLeaves.$inferSelect)[]);
+  return database
+    .select()
+    .from(maternityLeaves)
+    .where(
+      and(
+        inArray(maternityLeaves.employeeId, [...employeeIds]),
+        eq(maternityLeaves.cancelled, false),
+        lte(maternityLeaves.startsOn, to),
+        gte(maternityLeaves.endsOn, from),
+      ),
+    );
 }

@@ -14,8 +14,12 @@ import {
   paisa,
   proratePaisa,
   structureOn,
+  lineAmount,
+  milliQty,
+  salaryTax,
   subtractPaisa,
   type Paisa,
+  type SalaryTaxParams,
   type PayLineCode,
   type SalaryComponent,
 } from "@supershop/shared";
@@ -42,6 +46,8 @@ export interface PayResult {
   readonly basicPaisa: Paisa;
   /** Gross of the structure in force (not prorated); for leave encashment. */
   readonly structureGrossPaisa: Paisa;
+  /** Days employed in the period (for prorating the month's tax). */
+  readonly employedDays: number;
 }
 
 const COMPONENT_LABELS: Readonly<Record<Exclude<SalaryComponent, "deduction">, string>> = {
@@ -57,6 +63,8 @@ export interface PayRules {
   readonly overtimeRateBp: number;
   readonly bonusesPerYear: number;
   readonly bonusMinServiceMonths: number;
+  /** HRM-17: income tax on salaries in force on the period's last day. */
+  readonly tax: SalaryTaxParams;
 }
 
 export async function payRules(database: DbOrTx, onDate: string): Promise<PayRules> {
@@ -66,7 +74,78 @@ export async function payRules(database: DbOrTx, onDate: string): Promise<PayRul
     statutoryValue("labour.festivalBonusesPerYear", onDate, database),
     statutoryValue("labour.festivalBonusMinServiceMonths", onDate, database),
   ]);
-  return { weeklyHours, overtimeRateBp, bonusesPerYear, bonusMinServiceMonths };
+  return {
+    weeklyHours,
+    overtimeRateBp,
+    bonusesPerYear,
+    bonusMinServiceMonths,
+    tax: await salaryTaxParams(database, onDate),
+  };
+}
+
+/** HRM-17: the statutory salary-tax figures in force on a day. */
+export async function salaryTaxParams(database: DbOrTx, onDate: string): Promise<SalaryTaxParams> {
+  const value = (key: Parameters<typeof statutoryValue>[0]) =>
+    statutoryValue(key, onDate, database);
+  const slabs = await Promise.all(
+    ([1, 2, 3, 4, 5] as const).map(async (n) => ({
+      widthPaisa: await value(`tax.slab${n}WidthPaisa`),
+      rateBp: await value(`tax.slab${n}RateBp`),
+    })),
+  );
+  return {
+    exemptShareBp: await value("tax.salaryExemptShareBp"),
+    exemptCapPaisa: await value("tax.salaryExemptCapPaisa"),
+    thresholdPaisa: await value("tax.thresholdPaisa"),
+    thresholdWomenPaisa: await value("tax.thresholdWomenPaisa"),
+    slabs,
+    topRateBp: await value("tax.topRateBp"),
+    rebateRateBp: await value("tax.rebateRateBp"),
+    rebateInvestmentRateBp: await value("tax.rebateInvestmentRateBp"),
+    rebateCapPaisa: await value("tax.rebateCapPaisa"),
+    minimumTaxPaisa: await value("tax.minimumTaxPaisa"),
+  };
+}
+
+/**
+ * HRM-17: the month's income tax for an employee — the year's tax at the salary in force (twelve
+ * months plus the year's festival bonuses), spread evenly, prorated to the days employed; a fixed
+ * monthly amount instead when the employee's return sets one; never more than is left of the net.
+ */
+export function incomeTaxLine(input: {
+  readonly employee: EmployeeRow;
+  readonly pay: PayResult;
+  readonly rules: PayRules;
+  readonly periodDays: number;
+  readonly netLeftPaisa: number;
+}): PayLine | null {
+  const { employee, pay, rules } = input;
+  if (employee.taxMode === "none") return null;
+  let monthly: Paisa;
+  if (employee.taxMode === "fixed") {
+    monthly = paisa(employee.taxFixedMonthlyPaisa ?? 0);
+  } else {
+    const annual = addPaisa(
+      lineAmount(pay.structureGrossPaisa, milliQty(12_000)),
+      lineAmount(pay.basicPaisa, milliQty(rules.bonusesPerYear * 1000)),
+    );
+    monthly = paisa(
+      salaryTax({
+        annualIncomePaisa: annual,
+        female: employee.gender === "female",
+        investmentPaisa: employee.taxInvestmentPaisa,
+        params: rules.tax,
+      }).monthlyPaisa,
+    );
+  }
+  const due =
+    pay.employedDays >= input.periodDays
+      ? monthly
+      : proratePaisa(monthly, pay.employedDays, input.periodDays);
+  const amount = Math.min(due, Math.max(0, input.netLeftPaisa));
+  return amount > 0
+    ? { code: "income_tax", label: "Income tax (TDS)", amountPaisa: -amount }
+    : null;
 }
 
 export type Structures = Awaited<ReturnType<typeof hrRepository.structuresOf>>;
@@ -78,7 +157,7 @@ export async function payInputs(
   from: string,
   to: string,
 ) {
-  const [structures, attendance, rosters, leave, holidays] = await Promise.all([
+  const [structures, attendance, rosters, leave, holidays, maternity] = await Promise.all([
     hrRepository.structuresOf(database, employeeIds),
     repository.attendanceBetween(database, employeeIds, from, to),
     employeeIds.length === 0
@@ -86,8 +165,16 @@ export async function payInputs(
       : timeRepository.rosterBetween(database, { employeeIds, from, to }),
     repository.approvedLeaveBetween(database, employeeIds, from, to),
     timeRepository.holidaysBetween(database, from, to),
+    repository.maternityBetween(database, employeeIds, from, to),
   ]);
-  return { structures, attendance, rosters: rosters.map((row) => row.roster), leave, holidays };
+  return {
+    structures,
+    attendance,
+    rosters: rosters.map((row) => row.roster),
+    leave,
+    holidays,
+    maternity,
+  };
 }
 export type PayInputs = Awaited<ReturnType<typeof payInputs>>;
 
@@ -167,6 +254,19 @@ export function computePay(input: {
       leaveByDay.set(day, { paid: request.isPaid, half });
     }
   }
+  // HRM-15: maternity leave days are leave (never absence); the benefit replaces their salary.
+  const maternityDays: { date: string; dailyRatePaisa: number; eligible: boolean }[] = [];
+  for (const leave of inputs.maternity.filter((row) => row.employeeId === employee.id)) {
+    for (let day = start; day <= end; day = addBusinessDays(day, 1)) {
+      if (day < leave.startsOn || day > leave.endsOn) continue;
+      leaveByDay.set(day, { paid: true, half: false });
+      maternityDays.push({
+        date: day,
+        dailyRatePaisa: leave.dailyRatePaisa,
+        eligible: leave.benefitEligible,
+      });
+    }
+  }
   let workedHalf = 0;
   let absentHalf = 0;
   let unpaidHalf = 0;
@@ -225,6 +325,29 @@ export function computePay(input: {
     lines.push({ code, label, amountPaisa: -amount });
     earned = subtractPaisa(earned, amount);
   };
+  if (maternityDays.length > 0) {
+    // The month's salary for the leave days gives way to the benefit for them.
+    const wanted = proratePaisa(structureGross, maternityDays.length, input.periodDays);
+    const amount = wanted < earned ? wanted : earned;
+    if (amount > 0) {
+      lines.push({
+        code: "maternity_leave",
+        label: `Maternity leave (${maternityDays.length} days)`,
+        amountPaisa: -amount,
+      });
+      earned = subtractPaisa(earned, amount);
+    }
+    const eligible = maternityDays.filter((day) => day.eligible);
+    const benefit = addPaisa(paisa(0), ...eligible.map((day) => paisa(day.dailyRatePaisa)));
+    if (benefit > 0) {
+      lines.push({
+        code: "maternity_benefit",
+        label: `Maternity benefit (${eligible.length} days)`,
+        amountPaisa: benefit,
+      });
+      earned = addPaisa(earned, benefit);
+    }
+  }
   cut("absence", `Absence (${halfDaysText(absentHalf)})`, absentHalf);
   cut("unpaid_leave", `Unpaid leave (${halfDaysText(unpaidHalf)})`, unpaidHalf);
 
@@ -247,5 +370,6 @@ export function computePay(input: {
     pendingAttendance: pending,
     basicPaisa: basic,
     structureGrossPaisa: structureGross,
+    employedDays,
   };
 }

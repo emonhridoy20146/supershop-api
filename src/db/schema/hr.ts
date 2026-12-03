@@ -33,7 +33,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { journalEntries } from "./accounting";
+import { cashAccounts, journalEntries } from "./accounting";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { files } from "./files";
 import { branches } from "./org";
@@ -105,12 +105,18 @@ export const employees = pgTable(
     mfsProvider: text(),
     mfsNumber: text(),
     tin: text(),
+    /** HRM-17 (D-154): how salary tax is withheld (`slab`, `fixed`, `none`). */
+    taxMode: text().notNull().default("slab"),
+    taxFixedMonthlyPaisa: paisaColumn(),
+    /** The year's eligible investment declared, for the rebate. */
+    taxInvestmentPaisa: paisaColumn().notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     createdBy: uuid().references(() => users.id, restrict),
     updatedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
+    check("employees_tax_mode_ck", sql`${t.taxMode} in ('slab', 'fixed', 'none')`),
     uniqueIndex("employees_user_uq")
       .on(t.userId)
       .where(sql`${t.userId} is not null`),
@@ -663,5 +669,74 @@ export const hrCommitteeMembers = pgTable(
       "hr_committee_members_dates_ck",
       sql`${t.toDate} is null or ${t.toDate} >= ${t.fromDate}`,
     ),
+  ],
+);
+
+/**
+ * HRM-15 (D-154): maternity leave with the statutory benefit. The rate is fixed when the leave is
+ * recorded (wages ÷ days worked in the three months before the notice); payroll pays the benefit
+ * for the leave days of each month in place of the salary for them.
+ */
+export const maternityLeaves = pgTable(
+  "maternity_leaves",
+  {
+    id: id(),
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    noticeOn: date({ mode: "string" }).notNull(),
+    expectedDeliveryOn: date({ mode: "string" }).notNull(),
+    deliveredOn: date({ mode: "string" }),
+    startsOn: date({ mode: "string" }).notNull(),
+    endsOn: date({ mode: "string" }).notNull(),
+    days: integer().notNull(),
+    livingChildren: integer().notNull(),
+    benefitEligible: boolean().notNull(),
+    ineligibleReason: text(),
+    basisWagesPaisa: paisaColumn().notNull(),
+    basisDaysWorked: integer().notNull(),
+    basisMonths: jsonb().$type<string[]>().notNull().default([]),
+    dailyRatePaisa: paisaColumn().notNull(),
+    benefitPaisa: paisaColumn().notNull(),
+    cancelled: boolean().notNull().default(false),
+    note: text(),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("maternity_leaves_employee_idx").on(t.employeeId, t.startsOn),
+    index("maternity_leaves_branch_id_idx").on(t.branchId),
+    index("maternity_leaves_created_by_idx").on(t.createdBy),
+    check("maternity_leaves_dates_ck", sql`${t.endsOn} >= ${t.startsOn} and ${t.days} > 0`),
+  ],
+);
+
+/** HRM-17 (D-154): income tax withheld from a month's salaries, deposited by challan. */
+export const salaryTaxDeposits = pgTable(
+  "salary_tax_deposits",
+  {
+    id: id(),
+    period: text().notNull().unique("salary_tax_deposits_period_uq"),
+    amountPaisa: paisaColumn().notNull(),
+    challanNo: text().notNull(),
+    cashAccountId: uuid()
+      .notNull()
+      .references(() => cashAccounts.id, restrict),
+    depositedOn: date({ mode: "string" }).notNull(),
+    journalEntryId: uuid()
+      .notNull()
+      .references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    index("salary_tax_deposits_journal_entry_id_idx").on(t.journalEntryId),
+    index("salary_tax_deposits_cash_account_id_idx").on(t.cashAccountId),
+    index("salary_tax_deposits_created_by_idx").on(t.createdBy),
+    check("salary_tax_deposits_amount_ck", sql`${t.amountPaisa} > 0`),
   ],
 );

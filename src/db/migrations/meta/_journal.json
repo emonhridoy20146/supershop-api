@@ -624,6 +624,13 @@
       "when": 1796280957783,
       "tag": "0088_hr_compliance",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1796282012589,
+      "tag": "0089_hr_statutory_pay",
+      "breakpoints": true
     }
   ]
 }

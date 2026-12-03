@@ -50,7 +50,7 @@ import { userRefs } from "../purchasing/common";
 import { statutoryValue } from "../statutory/statutory.service";
 import * as hrRepository from "./hr.repository";
 import type { EmployeeRow } from "./hr.repository";
-import { computePay, payInputs, payRules, type PayLine } from "./pay-calc";
+import { computePay, incomeTaxLine, payInputs, payRules, type PayLine } from "./pay-calc";
 import * as repository from "./payroll.repository";
 import type { AdvanceRow, PayrollRunRow, PayslipLineRow, PayslipRow } from "./payroll.repository";
 import * as timeRepository from "./time.repository";
@@ -318,6 +318,15 @@ async function calculate(tx: Tx, run: PayrollRunRow): Promise<void> {
         amountPaisa: line.amountPaisa,
       })),
     ];
+    // HRM-17: income tax before advances — the law's claim comes first.
+    const tax = incomeTaxLine({
+      employee: person,
+      pay,
+      rules,
+      periodDays: days,
+      netLeftPaisa: payTotals(own).netPaisa,
+    });
+    if (tax) own.push(tax);
     // Advances: each month's instalment, oldest first, never more than leaves the net at nothing.
     let room = payTotals(own).netPaisa;
     for (const advance of advances.filter((row) => row.employeeId === person.id)) {
@@ -630,11 +639,16 @@ export async function approveRun(context: AuthedContext, id: string): Promise<Pa
       if (!employee) throw notFound("Employee");
       const own = lines.filter((line) => line.payslipId === slip.id);
       const advance = sumOf(own, ["advance"]);
-      const other = subtractPaisa(paisa(slip.deductionsPaisa), paisa(advance));
+      const tax = sumOf(own, ["income_tax"]);
+      const other = subtractPaisa(
+        subtractPaisa(paisa(slip.deductionsPaisa), paisa(advance)),
+        paisa(tax),
+      );
       const branchId = employee.branchId;
       journal.push(
         { account: "salaries", debitPaisa: slip.grossPaisa, branchId },
         { account: "staff_advances", creditPaisa: advance, branchId },
+        { account: "salary_tax_payable", creditPaisa: tax, branchId },
         { account: "payroll_deductions", creditPaisa: other, branchId },
         { account: "salaries_payable", creditPaisa: slip.netPaisa, branchId },
       );

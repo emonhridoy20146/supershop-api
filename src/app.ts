@@ -135,6 +135,11 @@ import {
   hrCasesRouter,
   hrCommitteeRouter,
 } from "./modules/hr/compliance.routes";
+import {
+  employeeTaxRouter,
+  maternityLeavesRouter,
+  salaryTaxRouter,
+} from "./modules/hr/statutory-pay.routes";
 import { legalEntitiesRouter } from "./modules/org/legal-entities.routes";
 import { paymentBatchesRouter } from "./modules/payments/payment-batches.routes";
 import {
@@ -352,6 +357,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/farm-payouts", farmPayoutsRouter);
   app.use("/api/v1/employees", employeesRouter);
   app.use("/api/v1/employees", employeeConsentsRouter);
+  app.use("/api/v1/employees", employeeTaxRouter);
+  app.use("/api/v1/maternity-leaves", maternityLeavesRouter);
+  app.use("/api/v1/salary-tax", salaryTaxRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);
   app.use("/api/v1/hr-cases", hrCasesRouter);
   app.use("/api/v1/rosters", rostersRouter);
