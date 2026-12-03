@@ -119,6 +119,16 @@ describe("starting a count (INV-06)", () => {
     ]);
   });
 
+  it("is posted by someone other than the person who started it (D-159, Q-P2e)", async () => {
+    const { manager } = await stocked();
+    const created = await start(manager.headers, { type: "full" });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id as string;
+    await act(id, "review", manager.headers).expect(200);
+    const own = await act(id, "post", manager.headers);
+    expect(own.body.error.details.rule).toBe("SELF_APPROVAL");
+  });
+
   it("is forbidden without the count permissions and hidden from other branches", async () => {
     const { keeper, branch } = await stocked();
     const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);

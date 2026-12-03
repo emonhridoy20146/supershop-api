@@ -544,6 +544,12 @@ export async function post(
   await db.transaction(async (tx) => {
     const count = await lockVisible(tx, context, id);
     assertStatus(count, ["review"], "Review the count before posting it");
+    // D-159 (Q-P2e, docs/07 §12a): the person who started a count never posts it.
+    if (count.createdBy !== null && count.createdBy === context.actor.id) {
+      throw ruleError(BUSINESS_RULES.SELF_APPROVAL, "Someone else posts the count you started", {
+        startedBy: count.createdBy,
+      });
+    }
     const businessDate = today();
     await ledger.assertPeriodOpen(tx, businessDate);
     if (uncounted === "zero") await countsRepository.zeroUncounted(tx, id, context.actor.id);
