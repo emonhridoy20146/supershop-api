@@ -1,5 +1,5 @@
 import { DEFAULT_ROLE_PERMISSIONS, STAFF_PERMISSIONS } from "@supershop/shared";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
@@ -103,6 +103,61 @@ describe("POST /roles", () => {
     const manager = await actor({ roles: ["manager"] });
     const res = await request(app).post("/api/v1/roles").set(manager.headers).send({});
     expect(res.status).toBe(403);
+  });
+});
+
+describe("discount limits (D-159, Q-PR4)", () => {
+  it("shows a system role's seeded limits and lets only an owner change a role's limits", async () => {
+    const owner = await actor({ roles: ["owner"] });
+    const cashier = await systemRole(db, "cashier");
+    const seeded = await request(app).get(`/api/v1/roles/${cashier.id}`).set(owner.headers);
+    expect(seeded.body.data.defaultDiscountLimits).toEqual({
+      maxLineDiscountBp: 500,
+      maxBillDiscountBp: 200,
+      maxLineDiscountPaisa: null,
+      maxBillDiscountPaisa: null,
+    });
+
+    const custom = await buildRole(db, { permissions: ["stock.view"] });
+    const limits = {
+      maxLineDiscountBp: 750,
+      maxBillDiscountBp: 300,
+      maxLineDiscountPaisa: 50_000,
+      maxBillDiscountPaisa: null,
+    };
+    const set = await request(app)
+      .put(`/api/v1/roles/${custom.id}/discount-limits`)
+      .set(owner.headers)
+      .send(limits);
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.data).toMatchObject({ discountLimits: limits, defaultDiscountLimits: null });
+    const [entry] = await db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entityId, custom.id))
+      .orderBy(desc(auditLog.seq))
+      .limit(1);
+    expect(entry).toMatchObject({ action: "role.discount_limits_changed" });
+
+    const tooHigh = await request(app)
+      .put(`/api/v1/roles/${custom.id}/discount-limits`)
+      .set(owner.headers)
+      .send({ ...limits, maxLineDiscountBp: 10_001 });
+    expect(tooHigh.status).toBe(400);
+    // A role manager who is not an owner cannot widen discounts.
+    const delegate = await buildRole(db, { permissions: ["role.view", "role.manage"] });
+    const manager = await actor({ roles: [delegate] });
+    const refused = await request(app)
+      .put(`/api/v1/roles/${custom.id}/discount-limits`)
+      .set(manager.headers)
+      .send(limits);
+    expect(refused.body.error.details.rule).toBe("PRIVILEGE_ESCALATION");
+    const ownerRole = await systemRole(db, "owner");
+    const locked = await request(app)
+      .put(`/api/v1/roles/${ownerRole.id}/discount-limits`)
+      .set(owner.headers)
+      .send(limits);
+    expect(locked.body.error.details.rule).toBe("ROLE_LOCKED");
   });
 });
 

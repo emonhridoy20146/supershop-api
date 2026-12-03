@@ -1,6 +1,7 @@
 import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
+  DEFAULT_ROLE_DISCOUNT_LIMITS,
   DEFAULT_ROLE_PERMISSIONS,
   isSystemRole,
   OWNER_ROLE,
@@ -8,6 +9,7 @@ import {
   STAFF_PERMISSIONS,
   withRequiredPermissions,
   type Permission,
+  type RoleDiscountLimitsDto,
   type RoleDto,
   type RoleListItemDto,
 } from "@supershop/shared";
@@ -44,6 +46,27 @@ function toListItem(role: RoleRow, permissionCount: number, userCount: number): 
   };
 }
 
+function limitsOf(role: RoleRow): RoleDiscountLimitsDto {
+  return {
+    maxLineDiscountBp: role.maxLineDiscountBp,
+    maxBillDiscountBp: role.maxBillDiscountBp,
+    maxLineDiscountPaisa: role.maxLineDiscountPaisa,
+    maxBillDiscountPaisa: role.maxBillDiscountPaisa,
+  };
+}
+
+/** D-159: the seeded limits of a system staff role (0 for one not listed). */
+function defaultLimitsOf(role: RoleRow): RoleDiscountLimitsDto | null {
+  if (!role.isSystem || role.audience !== "staff" || !isSystemRole(role.key)) return null;
+  const seeded = DEFAULT_ROLE_DISCOUNT_LIMITS[role.key];
+  return {
+    maxLineDiscountBp: seeded?.lineBp ?? 0,
+    maxBillDiscountBp: seeded?.billBp ?? 0,
+    maxLineDiscountPaisa: null,
+    maxBillDiscountPaisa: null,
+  };
+}
+
 async function toDto(role: RoleRow): Promise<RoleDto> {
   const [stored, counts] = await Promise.all([
     rolesRepository.permissionsOf(db, [role.id]),
@@ -56,6 +79,8 @@ async function toDto(role: RoleRow): Promise<RoleDto> {
     ...toListItem(role, permissions.length, counts.get(role.id) ?? 0),
     permissions,
     defaultPermissions: defaults,
+    discountLimits: limitsOf(role),
+    defaultDiscountLimits: defaultLimitsOf(role),
   };
 }
 
@@ -335,6 +360,52 @@ async function setActive(
       entityId: role.id,
       before: { isActive: role.isActive },
       after: { isActive },
+    });
+    return row;
+  });
+  return toDto(updated);
+}
+
+/**
+ * D-159 (Q-PR4, Q-P3a): sets a staff role's manual-discount limits (PRC-06). They decide how much
+ * discount its holders give without a manager's PIN, so only an owner changes them (§12a: nobody
+ * widens access beyond their own); the owner role stays unlimited.
+ */
+export async function setDiscountLimits(
+  context: AuthedContext,
+  id: string,
+  body: RoleDiscountLimitsDto & { ifUnmodifiedSince?: string | undefined },
+): Promise<RoleDto> {
+  const role = await loadRole(id);
+  assertEditable(role);
+  assertFresh(role, body.ifUnmodifiedSince);
+  if (!context.actor.isOwner) {
+    throw ruleError(
+      BUSINESS_RULES.PRIVILEGE_ESCALATION,
+      "Only an owner can change discount limits",
+    );
+  }
+  if (role.audience !== "staff") {
+    throw ruleError(BUSINESS_RULES.ROLE_LOCKED, "Only staff roles give discounts");
+  }
+  const limits: RoleDiscountLimitsDto = {
+    maxLineDiscountBp: body.maxLineDiscountBp,
+    maxBillDiscountBp: body.maxBillDiscountBp,
+    maxLineDiscountPaisa: body.maxLineDiscountPaisa,
+    maxBillDiscountPaisa: body.maxBillDiscountPaisa,
+  };
+  const updated = await db.transaction(async (tx) => {
+    const row = await rolesRepository.updateRole(tx, role.id, {
+      ...limits,
+      updatedAt: new Date(),
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "role.discount_limits_changed",
+      entityType: "role",
+      entityId: role.id,
+      before: { ...limitsOf(role) },
+      after: { ...limits },
     });
     return row;
   });

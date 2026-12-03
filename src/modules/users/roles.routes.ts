@@ -2,6 +2,7 @@ import {
   createRoleBodySchema,
   idParamSchema,
   roleListQuerySchema,
+  setRoleDiscountLimitsBodySchema,
   setRolePermissionsBodySchema,
   updateRoleBodySchema,
 } from "@supershop/shared";
@@ -74,6 +75,19 @@ rolesRouter.put(
   async (req, res) => {
     const { params, body } = input(req, permissionSchemas);
     res.json({ data: await rolesService.setPermissions(authedCtx(req), params.id, body) });
+  },
+);
+
+// D-159 (Q-PR4, Q-P3a): the role's manual-discount limits; owners only (checked in the service).
+const limitSchemas = { params: idParamSchema, body: setRoleDiscountLimitsBodySchema };
+rolesRouter.put(
+  "/:id/discount-limits",
+  requireAuth(),
+  requirePermission("role.manage"),
+  validate(limitSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, limitSchemas);
+    res.json({ data: await rolesService.setDiscountLimits(authedCtx(req), params.id, body) });
   },
 );
 
