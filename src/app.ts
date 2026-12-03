@@ -117,6 +117,7 @@ import {
 import { landedCostsRouter } from "./modules/finance/landed-costs.routes";
 import { departmentsRouter, designationsRouter, employeesRouter } from "./modules/hr/hr.routes";
 import { legalEntitiesRouter } from "./modules/org/legal-entities.routes";
+import { paymentBatchesRouter } from "./modules/payments/payment-batches.routes";
 import {
   farmBenchmarksRouter,
   farmCollectionsRouter,
@@ -236,6 +237,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/expenses", expensesRouter);
   app.use("/api/v1/recurring-expenses", recurringExpensesRouter);
   app.use("/api/v1/supplier-payments", supplierPaymentsRouter);
+  app.use("/api/v1/payment-batches", paymentBatchesRouter);
   app.use("/api/v1/payables", payablesRouter);
   app.use("/api/v1/cheques", chequesRouter);
   app.use("/api/v1/cash-accounts", cashAccountsRouter);

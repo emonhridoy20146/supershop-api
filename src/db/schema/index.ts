@@ -24,3 +24,4 @@ export * from "./procurement";
 export * from "./finance";
 export * from "./hr";
 export * from "./farm";
+export * from "./payment-batches";
