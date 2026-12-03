@@ -57,6 +57,7 @@ import {
   requireLineVariant,
   resolveBranchId,
 } from "./scope";
+import * as serials from "../warehouse/serials.service";
 import * as ledger from "./stock-ledger.service";
 import { documentNumbers } from "./stock.repository";
 
@@ -155,6 +156,7 @@ async function toDtos(context: AuthedContext, rows: readonly AdjustmentRow[]) {
               }
             : {}),
           note: item.note,
+          serialNos: item.serialNos,
         })),
         createdBy: user(row.createdBy),
         submittedBy: user(row.submittedBy),
@@ -261,8 +263,20 @@ async function prepareLines(
       qtyMilli: line.qtyMilli,
       unitCostPaisa: costs.get(line.variantId) ?? 0,
       note: line.note,
+      serialNos: [...line.serialNos],
     });
   }
+  // D-159 (Q-SER1): serial-tracked lines name one unit per piece.
+  await serials.assertLineSerials(
+    db,
+    items.map((item) => ({
+      id: item.id,
+      lineNo: item.lineNo,
+      variantId: item.variantId,
+      qtyMilli: item.qtyMilli,
+      serialNos: item.serialNos ?? [],
+    })),
+  );
   return items;
 }
 
@@ -496,6 +510,29 @@ async function postStock(
     if (item.qtyMilli < 0) valueOutPaisa = addPaisa(valueOutPaisa, paisa(moved.valuePaisa));
     else valueInPaisa = addPaisa(valueInPaisa, paisa(moved.valuePaisa));
   }
+  // D-159 (Q-SER1): the named units leave (written off) or come in (found).
+  const serialLines = (sign: 1 | -1) =>
+    items
+      .filter((item) => Math.sign(item.qtyMilli) === sign)
+      .map((item) => ({
+        id: item.id,
+        lineNo: item.lineNo,
+        variantId: item.variantId,
+        qtyMilli: item.qtyMilli,
+        serialNos: item.serialNos,
+      }));
+  const ref = { refType: "adjustment", refId: adjustment.id };
+  await serials.issueOut(tx, context, {
+    branchId: adjustment.branchId,
+    lines: serialLines(-1),
+    to: "scrapped",
+    ...ref,
+  });
+  await serials.registerFound(tx, context, {
+    branchId: adjustment.branchId,
+    lines: serialLines(1),
+    ...ref,
+  });
   // ACC-02: the adjustment's value against shrinkage, drawings (own use) or general expenses.
   const lines = stockValueLines({
     valueOutPaisa,
@@ -668,6 +705,8 @@ export interface TransitLossLine {
   readonly batchId: string | null;
   /** Units dispatched but not found on receipt (positive). */
   readonly shortMilli: number;
+  /** D-159 (Q-SER1): the serials of the missing units (serial-tracked products). */
+  readonly serialNos?: readonly string[];
 }
 
 /**
@@ -704,6 +743,7 @@ export async function raiseTransitLoss(
     qtyMilli: -line.shortMilli,
     unitCostPaisa: costs.get(line.variantId)?.avgCostPaisa ?? 0,
     note,
+    serialNos: [...(line.serialNos ?? [])],
   }));
   const number = await issueNumber(tx, {
     branchId: input.branchId,

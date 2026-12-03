@@ -57,6 +57,7 @@ import {
   requireLineVariant,
   resolveBranchId,
 } from "./scope";
+import * as serials from "../warehouse/serials.service";
 import * as ledger from "./stock-ledger.service";
 
 const OWNER_TYPE = "destruction";
@@ -123,6 +124,7 @@ async function toDtos(
           batch: toBatchRef(batches, item.batchId),
           qtyMilli: item.qtyMilli,
           note: item.note,
+          serialNos: item.serialNos,
           ...(withCost ? { unitCostPaisa: item.unitCostPaisa, valuePaisa: item.valuePaisa } : {}),
         })),
         ...(withCost && row.valuePaisa !== null ? { valuePaisa: row.valuePaisa } : {}),
@@ -187,7 +189,7 @@ async function prepareLines(
       lines.map((line) => line.batchId),
     ),
   ]);
-  return lines.map((line, index) => {
+  const items = lines.map((line, index): NewDestructionItem => {
     const variant = requireStockVariant(variants, line.variantId);
     assertWholeQty(variant, line.qtyMilli);
     if (line.batchId) {
@@ -206,8 +208,21 @@ async function prepareLines(
       batchId: line.batchId,
       qtyMilli: line.qtyMilli,
       note: line.note,
+      serialNos: [...line.serialNos],
     };
   });
+  // D-159 (Q-SER1): serial-tracked lines name one unit per piece.
+  await serials.assertLineSerials(
+    db,
+    items.map((item) => ({
+      id: item.id,
+      lineNo: item.lineNo,
+      variantId: item.variantId,
+      qtyMilli: item.qtyMilli,
+      serialNos: item.serialNos ?? [],
+    })),
+  );
+  return items;
 }
 
 function snapshot(
@@ -445,6 +460,20 @@ export async function approve(
       });
       total = addPaisa(total, paisa(issued.valuePaisa));
     }
+    // D-159 (Q-SER1): the destroyed units are written off by serial.
+    await serials.issueOut(tx, context, {
+      branchId: current.branchId,
+      lines: items.map((item) => ({
+        id: item.id,
+        lineNo: item.lineNo,
+        variantId: item.variantId,
+        qtyMilli: item.qtyMilli,
+        serialNos: item.serialNos,
+      })),
+      to: "scrapped",
+      refType: OWNER_TYPE,
+      refId: id,
+    });
     const number = await issueNumber(tx, {
       branchId: current.branchId,
       docType: "destruction",

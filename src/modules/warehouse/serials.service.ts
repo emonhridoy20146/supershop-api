@@ -660,3 +660,249 @@ export function scrap(
     reason,
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Transfers, supplier returns, write-offs and finds (D-159, Q-SER1)
+
+type SerialLine = {
+  readonly id: string;
+  readonly lineNo: number;
+  readonly variantId: string;
+  readonly qtyMilli: number;
+  readonly serialNos: readonly string[];
+};
+
+/** Checks a line's serials: one per piece of a serial-tracked SKU, none for others, no repeats. */
+async function checkLines(
+  database: DbOrTx,
+  lines: readonly SerialLine[],
+  path: string,
+): Promise<Map<string, { sku: string; trackSerial: boolean }>> {
+  const tracking = await repository.trackingOf(
+    database,
+    lines.map((line) => line.variantId),
+  );
+  for (const line of lines) {
+    const track = tracking.get(line.variantId);
+    if (!track?.trackSerial) {
+      if (line.serialNos.length > 0) {
+        throw invalid(path, `Line ${line.lineNo} is not a serial-tracked product`);
+      }
+      continue;
+    }
+    const pieces = piecesOf(Math.abs(line.qtyMilli));
+    if (line.serialNos.length !== pieces) {
+      throw ruleError(
+        BUSINESS_RULES.SERIALS_REQUIRED,
+        `Line ${line.lineNo} (${track.sku}) needs ${pieces} serial number${pieces === 1 ? "" : "s"}; ${line.serialNos.length} given`,
+        { itemId: line.id, lineNo: line.lineNo, required: pieces, given: line.serialNos.length },
+      );
+    }
+    const repeated = duplicateIn(line.serialNos);
+    if (repeated) {
+      throw ruleError(BUSINESS_RULES.SERIAL_DUPLICATE, `Serial ${repeated} is listed twice`, {
+        serialNo: repeated,
+      });
+    }
+  }
+  return new Map(
+    [...tracking].map(([variantId, track]) => [
+      variantId,
+      { sku: track.sku, trackSerial: track.trackSerial },
+    ]),
+  );
+}
+
+/** Validates the serials of document lines before anything moves (drafts, approvals). */
+export async function assertLineSerials(
+  database: DbOrTx,
+  lines: readonly SerialLine[],
+  path = "lines",
+): Promise<void> {
+  await checkLines(database, lines, path);
+}
+
+/**
+ * Takes named units out of stock at a branch: onto a transfer (`in_transit`), back to the supplier
+ * (`supplier_returned`) or written off (`scrapped`). Each must be in stock there (a returned,
+ * damaged unit may also go back to the supplier or be written off).
+ */
+export async function issueOut(
+  tx: Tx,
+  context: AuthedContext,
+  input: {
+    branchId: string;
+    lines: readonly SerialLine[];
+    to: "in_transit" | "supplier_returned" | "scrapped";
+    refType: string;
+    refId: string;
+    transferId?: string;
+  },
+): Promise<number> {
+  const tracking = await checkLines(tx, input.lines, "serials");
+  const event =
+    input.to === "in_transit"
+      ? ("dispatched" as const)
+      : input.to === "supplier_returned"
+        ? ("supplier_returned" as const)
+        : ("scrapped" as const);
+  let moved = 0;
+  for (const line of input.lines) {
+    if (!tracking.get(line.variantId)?.trackSerial || line.serialNos.length === 0) continue;
+    const found = await repository.findBySerials(tx, line.variantId, line.serialNos);
+    const usable = found.filter(
+      (serial) =>
+        serial.branchId === input.branchId &&
+        (serial.status === "in_stock" ||
+          (input.to !== "in_transit" && serial.status === "returned")),
+    );
+    const bad = line.serialNos.filter(
+      (serialNo) => !usable.some((serial) => serial.serialNo === serialNo),
+    );
+    if (bad.length > 0) {
+      throw ruleError(
+        BUSINESS_RULES.SERIAL_INVALID,
+        `Serial ${bad.join(", ")} of line ${line.lineNo} is not in stock at this branch`,
+        { lineNo: line.lineNo, serialNos: bad },
+      );
+    }
+    for (const serial of usable) {
+      await repository.updateSerial(tx, serial.id, {
+        status: input.to,
+        transferId: input.to === "in_transit" ? (input.transferId ?? null) : null,
+      });
+    }
+    await repository.insertEvents(
+      tx,
+      usable.map((serial) => ({
+        serialId: serial.id,
+        event,
+        branchId: input.branchId,
+        refType: input.refType,
+        refId: input.refId,
+        createdBy: context.actor.id,
+      })),
+    );
+    moved += usable.length;
+  }
+  return moved;
+}
+
+/**
+ * A transfer arrives: its units in transit come into stock at the receiving branch. When fewer
+ * pieces of a line arrive than were sent, the receiver names the units that arrived; the others
+ * join the receiver's stock too (as the stock does) and are returned so the transit-loss
+ * adjustment names them — approving it writes them off.
+ */
+export async function arrive(
+  tx: Tx,
+  context: AuthedContext,
+  input: {
+    transferId: string;
+    toBranchId: string;
+    lines: readonly {
+      id: string;
+      lineNo: number;
+      variantId: string;
+      receivedMilli: number;
+      serialNos: readonly string[];
+    }[];
+  },
+): Promise<Map<string, string[]>> {
+  const missing = new Map<string, string[]>();
+  for (const line of input.lines) {
+    const travelling = await repository.inTransitOf(tx, input.transferId, line.variantId);
+    if (travelling.length === 0) {
+      if (line.serialNos.length > 0) {
+        throw invalid("lines", `Line ${line.lineNo} has no serial-tracked units in transit`);
+      }
+      continue;
+    }
+    const pieces = piecesOf(line.receivedMilli);
+    if (pieces < travelling.length) {
+      if (line.serialNos.length !== pieces) {
+        throw ruleError(
+          BUSINESS_RULES.SERIALS_REQUIRED,
+          `Line ${line.lineNo}: name the ${pieces} serial number${pieces === 1 ? "" : "s"} that arrived`,
+          { itemId: line.id, lineNo: line.lineNo, required: pieces, given: line.serialNos.length },
+        );
+      }
+      const bad = line.serialNos.filter(
+        (serialNo) => !travelling.some((serial) => serial.serialNo === serialNo),
+      );
+      if (bad.length > 0) {
+        throw ruleError(
+          BUSINESS_RULES.SERIAL_INVALID,
+          `Serial ${bad.join(", ")} was not sent with this transfer`,
+          { lineNo: line.lineNo, serialNos: bad },
+        );
+      }
+      missing.set(
+        line.variantId,
+        travelling
+          .filter((serial) => !line.serialNos.includes(serial.serialNo))
+          .map((serial) => serial.serialNo),
+      );
+    }
+    for (const serial of travelling) {
+      await repository.updateSerial(tx, serial.id, {
+        status: "in_stock",
+        branchId: input.toBranchId,
+        transferId: null,
+      });
+    }
+    await repository.insertEvents(
+      tx,
+      travelling.map((serial) => ({
+        serialId: serial.id,
+        event: "moved" as const,
+        branchId: input.toBranchId,
+        refType: "transfer",
+        refId: input.transferId,
+        createdBy: context.actor.id,
+      })),
+    );
+  }
+  return missing;
+}
+
+/** Units found (a positive adjustment) come into stock with their serials. */
+export async function registerFound(
+  tx: Tx,
+  context: AuthedContext,
+  input: { branchId: string; lines: readonly SerialLine[]; refType: string; refId: string },
+): Promise<void> {
+  const tracking = await checkLines(tx, input.lines, "lines");
+  for (const line of input.lines) {
+    if (!tracking.get(line.variantId)?.trackSerial || line.serialNos.length === 0) continue;
+    const [clash] = await repository.findBySerials(tx, line.variantId, line.serialNos);
+    if (clash) {
+      throw ruleError(
+        BUSINESS_RULES.SERIAL_DUPLICATE,
+        `A unit with serial ${clash.serialNo} is already recorded`,
+        { serialNo: clash.serialNo },
+      );
+    }
+    const rows = await repository.insertSerials(
+      tx,
+      line.serialNos.map((serialNo) => ({
+        id: newId(),
+        variantId: line.variantId,
+        serialNo,
+        status: "in_stock" as const,
+        branchId: input.branchId,
+      })),
+    );
+    await repository.insertEvents(
+      tx,
+      rows.map((row) => ({
+        serialId: row.id,
+        event: "registered" as const,
+        branchId: input.branchId,
+        refType: input.refType,
+        refId: input.refId,
+        createdBy: context.actor.id,
+      })),
+    );
+  }
+}

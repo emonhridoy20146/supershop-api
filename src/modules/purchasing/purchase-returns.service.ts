@@ -23,12 +23,13 @@ import {
   returnedLineVat,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import { conflictError, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { consignmentReturnLines, purchaseReturnLines } from "../accounting/document-postings";
 import { batchInfos } from "../inventory/doc-support";
 import * as suppliersRepository from "../suppliers/suppliers.repository";
+import * as serials from "../warehouse/serials.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { findLocation } from "../inventory/locations.repository";
@@ -471,7 +472,11 @@ export async function remove(context: AuthedContext, id: string): Promise<void> 
  * ledger debit for the credited total, the number and the audit row. Posting a posted return
  * again returns it unchanged.
  */
-export async function post(context: AuthedContext, id: string): Promise<PurchaseReturnDto> {
+export async function post(
+  context: AuthedContext,
+  id: string,
+  options: { serials?: readonly { itemId: string; serialNos: readonly string[] }[] } = {},
+): Promise<PurchaseReturnDto> {
   const row = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     if (current.status === "posted") return current;
@@ -564,6 +569,28 @@ export async function post(context: AuthedContext, id: string): Promise<Purchase
         );
       }
     }
+    // D-159 (Q-SER1): serial-tracked units go back to the supplier by serial.
+    const given = new Map((options.serials ?? []).map((entry) => [entry.itemId, entry.serialNos]));
+    for (const [index, entry] of (options.serials ?? []).entries()) {
+      if (!items.some((item) => item.id === entry.itemId)) {
+        throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+          { path: `serials.${index}.itemId`, message: "This line is not on the return" },
+        ]);
+      }
+    }
+    await serials.issueOut(tx, context, {
+      branchId: current.branchId,
+      lines: items.map((item) => ({
+        id: item.id,
+        lineNo: item.lineNo,
+        variantId: item.variantId,
+        qtyMilli: item.qtyMilli,
+        serialNos: given.get(item.id) ?? [],
+      })),
+      to: "supplier_returned",
+      refType: "purchase_return",
+      refId: id,
+    });
     const totalPaisa = sumPaisa(items.map((item) => item.lineTotalPaisa));
     if (consignment && vatPaisa > 0) {
       throw ruleError(BUSINESS_RULES.CONSIGNMENT_VAT, "Consignment goods go back without VAT", {

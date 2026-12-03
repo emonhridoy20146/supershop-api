@@ -39,6 +39,7 @@ import {
 } from "./doc-support";
 import { resolveLocation } from "./locations.service";
 import { branchRefs, isBranchVisible, lineVariants, requireLineVariant } from "./scope";
+import * as serials from "../warehouse/serials.service";
 import * as ledger from "./stock-ledger.service";
 import * as links from "../warehouse/transfer-links.repository";
 import * as transfersRepository from "./transfers.repository";
@@ -354,7 +355,13 @@ export interface DispatchTransferInput {
   fromLocationId: string | null;
   vehicleNo?: string | null | undefined;
   carrierName?: string | null | undefined;
-  lines: readonly { itemId: string; qtyMilli: number; batchId: string | null }[];
+  lines: readonly {
+    itemId: string;
+    qtyMilli: number;
+    batchId: string | null;
+    /** D-159 (Q-SER1): one per piece of a serial-tracked product. */
+    serialNos?: readonly string[];
+  }[];
 }
 
 export async function dispatch(
@@ -439,6 +446,28 @@ export async function dispatchIn(
     );
     valuePaisa = addPaisa(valuePaisa, issued.valuePaisa as Paisa);
   }
+  // D-159 (Q-SER1): serial-tracked units travel named, one serial per piece.
+  await serials.issueOut(tx, context, {
+    branchId: transfer.fromBranchId,
+    lines: items.flatMap((item) => {
+      const line = lines.get(item.id);
+      return line && line.qtyMilli > 0
+        ? [
+            {
+              id: item.id,
+              lineNo: item.lineNo,
+              variantId: item.variantId,
+              qtyMilli: line.qtyMilli,
+              serialNos: line.serialNos ?? [],
+            },
+          ]
+        : [];
+    }),
+    to: "in_transit",
+    refType: REF_TYPE,
+    refId: id,
+    transferId: id,
+  });
   // ACC-02: the goods leave the sender's inventory and are in transit (no branch) at cost.
   if (valuePaisa > 0) {
     await posting.post(tx, context, {
@@ -496,7 +525,7 @@ export async function dispatchIn(
  */
 export interface ReceiveTransferInput {
   toLocationId: string | null;
-  lines: readonly { itemId: string; receivedMilli: number }[];
+  lines: readonly { itemId: string; receivedMilli: number; serialNos?: readonly string[] }[];
   note: string | null;
 }
 
@@ -553,6 +582,20 @@ export async function receiveIn(
     transfer.toBranchId,
     items.map((item) => item.variantId),
   );
+  // D-159 (Q-SER1): the units travelling with it arrive; the receiver names them when short.
+  const missingSerials = await serials.arrive(tx, context, {
+    transferId: id,
+    toBranchId: transfer.toBranchId,
+    lines: items
+      .filter((item) => (item.dispatchedMilli ?? 0) > 0)
+      .map((item) => ({
+        id: item.id,
+        lineNo: item.lineNo,
+        variantId: item.variantId,
+        receivedMilli: lines.get(item.id)?.receivedMilli ?? 0,
+        serialNos: lines.get(item.id)?.serialNos ?? [],
+      })),
+  });
   const shortages: TransitLossLine[] = [];
   let shortMilli = 0;
   let receivedValuePaisa = paisa(0);
@@ -605,6 +648,7 @@ export async function receiveIn(
         locationId: location.id,
         batchId: part.batchId,
         shortMilli: take,
+        serialNos: (missingSerials.get(item.variantId) ?? []).splice(0, Math.floor(take / 1000)),
       });
       missing -= take;
     }

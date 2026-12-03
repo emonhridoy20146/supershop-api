@@ -1,4 +1,5 @@
 import {
+  postPurchaseReturnBodySchema,
   createPurchaseReturnBodySchema,
   idParamSchema,
   purchaseReturnListQuerySchema,
@@ -44,6 +45,7 @@ purchaseReturnsRouter.post(
 );
 
 const idSchemas = { params: idParamSchema };
+const postSchemas = { params: idParamSchema, body: postPurchaseReturnBodySchema };
 purchaseReturnsRouter.get(
   "/:id",
   requireAuth(),
@@ -87,9 +89,9 @@ purchaseReturnsRouter.post(
   requireAuth(),
   requirePermission("purchase_return.post"),
   optionalBranch(),
-  validate(idSchemas),
+  validate(postSchemas),
   async (req, res) => {
-    const { params } = input(req, idSchemas);
-    res.json({ data: await returnsService.post(authedCtx(req), params.id) });
+    const { params, body } = input(req, postSchemas);
+    res.json({ data: await returnsService.post(authedCtx(req), params.id, body) });
   },
 );

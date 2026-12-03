@@ -496,6 +496,8 @@ export const serials = pgTable(
     saleSoldAt: timestamptz(),
     soldOn: date({ mode: "string" }),
     warrantyUntil: date({ mode: "string" }),
+    /** D-159 (Q-SER1): the transfer the unit travels with while `in_transit`. */
+    transferId: uuid(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -505,6 +507,7 @@ export const serials = pgTable(
     index("serials_branch_status_idx").on(t.branchId, t.status),
     index("serials_goods_receipt_item_id_idx").on(t.goodsReceiptItemId),
     index("serials_sale_item_idx").on(t.saleItemId),
+    index("serials_transfer_idx").on(t.transferId),
     foreignKey({
       name: "serials_sale_item_fk",
       columns: [t.saleItemId, t.saleSoldAt],

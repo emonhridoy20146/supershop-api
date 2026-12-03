@@ -483,16 +483,28 @@ export async function dispatch(
     if (!vehicle) throw new AppError("INTERNAL", "vehicle checked above");
     const picked = await assertPacked(tx, row.transferId);
     const items = await transfersRepository.itemsOf(tx, [row.transferId]);
+    // D-159 (Q-SER1): the serials of serial-tracked lines travel with the shipment.
+    const serialsOf = new Map(body.serials.map((entry) => [entry.itemId, entry.serialNos]));
+    for (const [index, entry] of body.serials.entries()) {
+      if (!items.some((item) => item.id === entry.itemId))
+        throw invalid(`serials.${index}.itemId`, "This line is not on the shipment");
+    }
     const lines = items.map((item) => {
+      const serialNos = serialsOf.get(item.id) ?? [];
       if (picked.lists.length === 0)
-        return { itemId: item.id, qtyMilli: item.qtyMilli, batchId: null };
+        return { itemId: item.id, qtyMilli: item.qtyMilli, batchId: null, serialNos };
       const parts = picked.items.filter(
         (part) => part.variantId === item.variantId && (part.pickedMilli ?? 0) > 0,
       );
       const qtyMilli = parts.reduce((sum, part) => sum + (part.pickedMilli ?? 0), 0);
       const batches = new Set(parts.map((part) => part.batchId));
       const [only] = [...batches];
-      return { itemId: item.id, qtyMilli, batchId: batches.size === 1 && only ? only : null };
+      return {
+        itemId: item.id,
+        qtyMilli,
+        batchId: batches.size === 1 && only ? only : null,
+        serialNos,
+      };
     });
     let fromLocationId = body.fromLocationId;
     if (!fromLocationId && picked.lists[0]) fromLocationId = picked.lists[0].locationId;
@@ -592,7 +604,11 @@ export async function receive(
     }
     const { locationId } = await transfers.receiveIn(tx, context, row.transferId, {
       toLocationId: body.toLocationId,
-      lines: body.lines.map((line) => ({ itemId: line.itemId, receivedMilli: line.receivedMilli })),
+      lines: body.lines.map((line) => ({
+        itemId: line.itemId,
+        receivedMilli: line.receivedMilli,
+        serialNos: line.serialNos,
+      })),
       note: body.note,
     });
     const given = new Map(body.lines.map((line) => [line.itemId, line]));

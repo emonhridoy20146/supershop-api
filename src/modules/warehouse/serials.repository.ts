@@ -268,3 +268,19 @@ export async function saleForSlip(database: DbOrTx, saleId: string) {
     .where(and(eq(saleItems.saleId, saleId), eq(saleItems.soldAt, sale.soldAt)));
   return { sale, itemIds: items.map((item) => item.id) };
 }
+
+/** D-159 (Q-SER1): units of a SKU travelling with a transfer, locked. */
+export function inTransitOf(tx: Tx, transferId: string, variantId: string) {
+  return tx
+    .select()
+    .from(serials)
+    .where(
+      and(
+        eq(serials.transferId, transferId),
+        eq(serials.variantId, variantId),
+        eq(serials.status, "in_transit"),
+      ),
+    )
+    .orderBy(serials.serialNo)
+    .for("update");
+}

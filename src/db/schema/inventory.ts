@@ -367,6 +367,8 @@ export const adjustmentItems = pgTable(
     qtyMilli: milliColumn().notNull(),
     unitCostPaisa: paisaColumn(),
     note: text(),
+    /** D-159 (Q-SER1): the serials of a serial-tracked line, one per piece. */
+    serialNos: jsonb().$type<string[]>().notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [
@@ -448,6 +450,8 @@ export const destructionItems = pgTable(
     unitCostPaisa: paisaColumn(),
     valuePaisa: paisaColumn(),
     note: text(),
+    /** D-159 (Q-SER1): the serials of a serial-tracked line, one per piece. */
+    serialNos: jsonb().$type<string[]>().notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [

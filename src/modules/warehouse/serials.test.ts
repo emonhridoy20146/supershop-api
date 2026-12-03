@@ -1,14 +1,14 @@
 import { priceCart, type PosCatalogDto } from "@supershop/shared";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { db } from "../../db/client";
-import { products, serialEvents } from "../../db/schema";
+import { products, serialEvents, serials } from "../../db/schema";
 import { PG_ERROR } from "../../db/errors";
 import { newId } from "../../lib/ids";
 import { systemContext } from "../../lib/request-context";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildBranch, buildTerminal } from "../../test/builders";
+import { buildBranch, buildTerminal, uniqueBranchCode } from "../../test/builders";
 import { expectPgError, withRollback } from "../../test/db";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { api, app, openingStock, scene, staff, type Headers } from "../purchasing/test-support";
@@ -257,6 +257,115 @@ describe("serial numbers and warranty (WMS-11, CAT-15, POS-24)", () => {
       variants: [],
     });
     expect(weighed.status).toBe(400);
+  });
+});
+
+describe("serials on transfers, supplier returns and write-offs (D-159, Q-SER1)", () => {
+  it("moves named units with transfers, back to the supplier and off the books", async () => {
+    const world = await shop();
+    const { owner, approver, phone } = world;
+    const tag = newId().slice(-6);
+    const serial = (n: number) => `IMEI-${tag}-${n}`.toUpperCase();
+    const receipt = await receivePhones(world, [1, 2, 3, 4, 5].map(serial), 5000);
+    expect((await receipt.post()).status).toBe(200);
+    const statusOf = async (serialNo: string) => {
+      const [row] = await db
+        .select({ status: serials.status, branchId: serials.branchId })
+        .from(serials)
+        .where(and(eq(serials.variantId, phone.variantId), eq(serials.serialNo, serialNo)));
+      return row;
+    };
+
+    // A transfer to another branch carries its units by serial.
+    const branchB = newId();
+    await post(owner.headers, "/branches", {
+      id: branchB,
+      code: uniqueBranchCode(),
+      name: "Second shop",
+    }).expect(201);
+    const transferId = newId();
+    const created = await post(owner.headers, "/transfers", {
+      id: transferId,
+      fromBranchId: world.branch.id,
+      toBranchId: branchB,
+      lines: [{ variantId: phone.variantId, qtyMilli: 2000 }],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const itemId = created.body.data.lines[0].id as string;
+    const bare = await post(owner.headers, `/transfers/${transferId}/dispatch`, {
+      lines: [{ itemId, qtyMilli: 2000 }],
+    });
+    expect(bare.body.error.details).toMatchObject({ rule: "SERIALS_REQUIRED", required: 2 });
+    const sent = await post(owner.headers, `/transfers/${transferId}/dispatch`, {
+      lines: [{ itemId, qtyMilli: 2000, serialNos: [serial(1), serial(2)] }],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    expect(await statusOf(serial(1))).toMatchObject({ status: "in_transit" });
+
+    // One arrives: the receiver names it; the other waits on the transit-loss adjustment.
+    const unnamed = await post(owner.headers, `/transfers/${transferId}/receive`, {
+      lines: [{ itemId, receivedMilli: 1000 }],
+    });
+    expect(unnamed.body.error.details.rule).toBe("SERIALS_REQUIRED");
+    const received = await post(owner.headers, `/transfers/${transferId}/receive`, {
+      lines: [{ itemId, receivedMilli: 1000, serialNos: [serial(1)] }],
+    });
+    expect(received.status, JSON.stringify(received.body)).toBe(200);
+    expect(await statusOf(serial(1))).toEqual({ status: "in_stock", branchId: branchB });
+    const [loss] = (await get(owner.headers, `/adjustments?branchId=${branchB}&status=pending`))
+      .body.data as { id: string; lines: { serialNos: string[] }[] }[];
+    expect(loss?.lines[0]?.serialNos).toEqual([serial(2)]);
+    if (!loss) throw new Error("no transit loss raised");
+    await post(approver.headers, `/adjustments/${loss.id}/approve`, { note: null }).expect(200);
+    expect(await statusOf(serial(2))).toMatchObject({ status: "scrapped" });
+
+    // Back to the supplier by serial.
+    const returnId = newId();
+    const draft = await api.createReturn(owner.headers, {
+      id: returnId,
+      supplierId: world.supplier.id,
+      goodsReceiptId: receipt.id,
+      reason: "damaged",
+      lines: [{ variantId: phone.variantId, qtyMilli: 1000 }],
+    });
+    expect(draft.status, JSON.stringify(draft.body)).toBe(201);
+    const returnItemId = draft.body.data.lines[0].id as string;
+    expect((await api.postReturn(owner.headers, returnId)).body.error.details.rule).toBe(
+      "SERIALS_REQUIRED",
+    );
+    const returned = await post(owner.headers, `/purchase-returns/${returnId}/post`, {
+      serials: [{ itemId: returnItemId, serialNos: [serial(3)] }],
+    });
+    expect(returned.status, JSON.stringify(returned.body)).toBe(200);
+    expect(await statusOf(serial(3))).toMatchObject({ status: "supplier_returned" });
+
+    // Written off by serial: a destruction must name its units when drafted.
+    const noSerials = await post(owner.headers, "/destructions", {
+      id: newId(),
+      reason: "damaged",
+      method: "authority",
+      methodNote: null,
+      witnesses: ["Rahim Uddin, store manager", "Karim Mia, inspector"],
+      authorityRef: null,
+      lines: [{ variantId: phone.variantId, qtyMilli: 1000 }],
+    });
+    expect(noSerials.body.error.details.rule).toBe("SERIALS_REQUIRED");
+    const destructionId = newId();
+    const destroyed = await post(owner.headers, "/destructions", {
+      id: destructionId,
+      reason: "damaged",
+      method: "authority",
+      methodNote: null,
+      witnesses: ["Rahim Uddin, store manager", "Karim Mia, inspector"],
+      authorityRef: null,
+      lines: [{ variantId: phone.variantId, qtyMilli: 1000, serialNos: [serial(4)] }],
+    });
+    expect(destroyed.status, JSON.stringify(destroyed.body)).toBe(201);
+    await post(approver.headers, `/destructions/${destructionId}/approve`, { note: null }).expect(
+      200,
+    );
+    expect(await statusOf(serial(4))).toMatchObject({ status: "scrapped" });
+    expect(await statusOf(serial(5))).toMatchObject({ status: "in_stock" });
   });
 });
 
