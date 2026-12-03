@@ -582,6 +582,13 @@
       "when": 1796272851156,
       "tag": "0082_leases_advance_tax",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1796275025261,
+      "tag": "0083_vat_coefficients",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,220 @@
+import { businessDateOf } from "@supershop/shared";
+import { eq } from "drizzle-orm";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { db } from "../../db/client";
+import { products, variantBranch, variantCosts } from "../../db/schema";
+import { newId } from "../../lib/ids";
+import { uniqueBranchCode } from "../../test/builders";
+import { insertTestVariant } from "../inventory/test-helpers";
+import { app, scene, staff, type Headers } from "../purchasing/test-support";
+
+const post = (headers: Headers, path: string, body: object = {}) =>
+  request(app).post(`/api/v1${path}`).set(headers).send(body);
+const put = (headers: Headers, path: string, body: object) =>
+  request(app).put(`/api/v1${path}`).set(headers).send(body);
+const get = (headers: Headers, path: string) => request(app).get(`/api/v1${path}`).set(headers);
+
+function entityCode(): string {
+  return `V${newId()
+    .replace(/[^0-9]/g, "")
+    .slice(-6)}`;
+}
+
+async function bakery(headers: Headers, vatRegistered: boolean) {
+  const entityId = newId();
+  await post(headers, "/legal-entities", {
+    id: entityId,
+    code: entityCode(),
+    name: vatRegistered ? "Bakery Foods" : "Small Bakery",
+    bin: vatRegistered ? "0001234567890" : null,
+    vatRegistered,
+  }).expect(201);
+  const branchId = newId();
+  await post(headers, "/branches", {
+    id: branchId,
+    code: uniqueBranchCode(),
+    name: "Bakery unit",
+    legalEntityId: entityId,
+  }).expect(201);
+  return branchId;
+}
+
+describe("Mushak-4.3 input-output coefficients (VAT-13)", () => {
+  it("drafts with branch costs, submits, supersedes, and checks selling prices", async () => {
+    const { owner } = await scene();
+    const branchId = await bakery(owner.headers, true);
+    const headers = { ...owner.headers, "x-branch-id": branchId };
+    // Bread sold at ৳30 incl. 15 % VAT; flour has an average cost at the branch, sugar none.
+    const bread = await insertTestVariant(db, { name: "Milk bread", pricePaisa: 3_000 });
+    await db.update(products).set({ vatRateBp: 1500 }).where(eq(products.id, bread.productId));
+    const flour = await insertTestVariant(db, { name: "Flour", saleType: "weight" });
+    const sugar = await insertTestVariant(db, { name: "Sugar", saleType: "weight" });
+    await db.insert(variantCosts).values({
+      id: newId(),
+      variantId: flour.variantId,
+      branchId,
+      avgCostPaisa: 6_000,
+      onHandMilli: 100_000,
+    });
+
+    const id = newId();
+    const body = {
+      id,
+      branchId,
+      outputVariantId: bread.variantId,
+      outputQtyMilli: 100_000,
+      effectiveFrom: "2026-11-01",
+      inputs: [
+        { variantId: flour.variantId, qtyMilli: 25_000, wastageBp: 200 },
+        { variantId: sugar.variantId, qtyMilli: 1_500 },
+      ],
+      valueAdditions: [
+        { kind: "labour", amountPaisa: 40_000 },
+        { kind: "profit", amountPaisa: 30_000 },
+      ],
+    };
+    const noCost = await post(headers, "/vat-coefficients", body);
+    expect(noCost.body.error.details[0].path).toBe("inputs.1.unitCostPaisa");
+    const sugarCosted = {
+      ...body,
+      inputs: [
+        body.inputs[0],
+        { variantId: sugar.variantId, qtyMilli: 1_500, unitCostPaisa: 13_000 },
+      ],
+    };
+    const created = await post(headers, "/vat-coefficients", sugarCosted);
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.data).toMatchObject({
+      status: "draft",
+      vatRateBp: 1500,
+      inputTotalPaisa: 172_500,
+      valueAdditionTotalPaisa: 70_000,
+      batchTotalPaisa: 242_500,
+      unitPricePaisa: 2_425,
+      valueAdditionBp: 2887,
+      legalEntity: { name: "Bakery Foods", bin: "0001234567890" },
+    });
+    expect(created.body.data.inputs[0]).toMatchObject({
+      unitCostPaisa: 6_000,
+      grossQtyMilli: 25_500,
+      amountPaisa: 153_000,
+    });
+    await post(headers, "/vat-coefficients", sugarCosted).expect(200);
+
+    // A draft is edited; the server recomputes.
+    const content = { ...sugarCosted, id: undefined };
+    const edited = await put(headers, `/vat-coefficients/${id}`, {
+      ...content,
+      valueAdditions: [{ kind: "labour", amountPaisa: 40_000 }],
+    });
+    expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+    expect(edited.body.data).toMatchObject({ batchTotalPaisa: 212_500, unitPricePaisa: 2_125 });
+
+    const submitted = await post(headers, `/vat-coefficients/${id}/submit`, {
+      submittedOn: "2026-11-02",
+      reference: "CVAT-DHK-4471",
+    });
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    expect(submitted.body.data).toMatchObject({
+      status: "submitted",
+      submissionRef: "CVAT-DHK-4471",
+    });
+    // Submitted is frozen.
+    const frozen = await put(headers, `/vat-coefficients/${id}`, content);
+    expect(frozen.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
+    const pdf = await get(headers, `/vat-coefficients/${id}/pdf`);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers["content-type"]).toContain("application/pdf");
+
+    // ৳30 incl. 15 % VAT = ৳26.09 excluding VAT, above ৳21.25 declared.
+    const check = async () =>
+      (await get(headers, `/vat-coefficients/price-check?branchId=${branchId}`)).body.data;
+    expect(await check()).toEqual([
+      expect.objectContaining({
+        coefficientId: id,
+        sellingPricePaisa: 3_000,
+        sellingPriceExVatPaisa: 2_609,
+        differencePaisa: 484,
+        belowDeclared: false,
+      }),
+    ]);
+    // A branch price cut below the declared price is flagged.
+    await db.insert(variantBranch).values({
+      id: newId(),
+      variantId: bread.variantId,
+      branchId,
+      pricePaisa: 2_300,
+    });
+    expect((await check())[0]).toMatchObject({
+      sellingPriceExVatPaisa: 2_000,
+      belowDeclared: true,
+    });
+
+    // A newer declaration supersedes the one in force; an older start date is refused.
+    const older = newId();
+    await post(headers, "/vat-coefficients", {
+      ...sugarCosted,
+      id: older,
+      effectiveFrom: "2026-10-01",
+    }).expect(201);
+    const refused = await post(headers, `/vat-coefficients/${older}/submit`, {
+      submittedOn: "2026-11-03",
+      reference: "X",
+    });
+    expect(refused.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
+    const newer = newId();
+    await post(headers, "/vat-coefficients", {
+      ...sugarCosted,
+      id: newer,
+      effectiveFrom: businessDateOf(new Date()),
+    }).expect(201);
+    await post(headers, `/vat-coefficients/${newer}/submit`, {
+      submittedOn: businessDateOf(new Date()),
+      reference: "CVAT-DHK-4502",
+    }).expect(200);
+    expect((await get(headers, `/vat-coefficients/${id}`)).body.data).toMatchObject({
+      status: "superseded",
+      supersededById: newer,
+    });
+    const inForce = await get(
+      headers,
+      `/vat-coefficients?branchId=${branchId}&outputVariantId=${bread.variantId}&status=submitted`,
+    );
+    expect(inForce.body.data.map((row: { id: string }) => row.id)).toEqual([newer]);
+    await post(headers, `/vat-coefficients/${older}/cancel`, { reason: "Wrong start" }).expect(200);
+    const again = await post(headers, `/vat-coefficients/${older}/cancel`, { reason: "x" });
+    expect(again.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
+  });
+
+  it("refuses submission for an entity without VAT registration, and stays in branch scope", async () => {
+    const { owner, branch } = await scene();
+    const branchId = await bakery(owner.headers, false);
+    const headers = { ...owner.headers, "x-branch-id": branchId };
+    const cake = await insertTestVariant(db, { name: "Cake" });
+    const egg = await insertTestVariant(db, { name: "Egg" });
+    const id = newId();
+    await post(headers, "/vat-coefficients", {
+      id,
+      branchId,
+      outputVariantId: cake.variantId,
+      outputQtyMilli: 10_000,
+      effectiveFrom: "2026-11-01",
+      inputs: [{ variantId: egg.variantId, qtyMilli: 20_000, unitCostPaisa: 1_200 }],
+    }).expect(201);
+    const refused = await post(headers, `/vat-coefficients/${id}/submit`, {
+      submittedOn: "2026-11-02",
+      reference: "X",
+    });
+    expect(refused.body.error.details.rule).toBe("VAT_COEFFICIENT_STATE");
+
+    const elsewhere = await staff(branch.id, ["vat.view", "vat.adjust"]);
+    expect((await get(elsewhere.headers, `/vat-coefficients/${id}`)).status).toBe(404);
+    expect((await get(elsewhere.headers, "/vat-coefficients")).body.data).toEqual([]);
+    const viewer = await staff(branchId, ["vat.view"]);
+    expect((await get(viewer.headers, `/vat-coefficients/${id}`)).status).toBe(200);
+    expect(
+      (await post(viewer.headers, `/vat-coefficients/${id}/cancel`, { reason: "x" })).status,
+    ).toBe(403);
+  });
+});

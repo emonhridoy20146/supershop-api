@@ -1,5 +1,7 @@
 import {
+  VALUE_ADDITION_KINDS,
   VAT_ADJUSTMENT_KINDS,
+  VAT_COEFFICIENT_STATUSES,
   VAT_ADJUSTMENT_REASONS,
   VAT_NOTE_KINDS,
   VAT_NOTE_SOURCES,
@@ -10,6 +12,7 @@ import {
   check,
   date,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -18,7 +21,16 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { journalEntries } from "./accounting";
-import { createdAt, id, paisaColumn, restrict } from "./columns";
+import { variants } from "./catalog";
+import {
+  createdAt,
+  id,
+  milliColumn,
+  paisaColumn,
+  restrict,
+  timestamptz,
+  updatedAt,
+} from "./columns";
 import { branches } from "./org";
 import { goodsReceipts } from "./purchasing";
 import { users } from "./users";
@@ -111,5 +123,108 @@ export const vatAdjustments = pgTable(
       sql`(${t.reason} = 'late_claim') = (${t.kind} = 'decreasing')
         and (${t.reason} = 'late_claim') = (${t.mushakNo} is not null and ${t.mushakDate} is not null)`,
     ),
+  ],
+);
+
+export const vatCoefficientStatus = pgEnum("vat_coefficient_status", VAT_COEFFICIENT_STATUSES);
+export const valueAdditionKind = pgEnum("value_addition_kind", VALUE_ADDITION_KINDS);
+
+/**
+ * VAT-13: a Mushak-4.3 input–output coefficient declaration for an item produced in-house at a
+ * branch, for a batch of `output_qty_milli` units. Figures are computed by the API (shared
+ * `coefficientTotals`) and frozen once submitted; a newer submitted declaration of the same
+ * item at the same branch supersedes the older one (D-151).
+ */
+export const vatCoefficients = pgTable(
+  "vat_coefficients",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    outputVariantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    outputQtyMilli: milliColumn().notNull(),
+    vatRateBp: integer().notNull(),
+    effectiveFrom: date({ mode: "string" }).notNull(),
+    status: vatCoefficientStatus().notNull().default("draft"),
+    inputTotalPaisa: paisaColumn().notNull(),
+    valueAdditionTotalPaisa: paisaColumn().notNull(),
+    batchTotalPaisa: paisaColumn().notNull(),
+    unitPricePaisa: paisaColumn().notNull(),
+    valueAdditionBp: integer().notNull(),
+    note: text(),
+    submittedOn: date({ mode: "string" }),
+    submissionRef: text(),
+    submittedAt: timestamptz(),
+    submittedBy: uuid().references(() => users.id, restrict),
+    supersededById: uuid(),
+    cancelReason: text(),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("vat_coefficients_branch_output_idx").on(t.branchId, t.outputVariantId),
+    index("vat_coefficients_output_variant_id_idx").on(t.outputVariantId),
+    index("vat_coefficients_submitted_by_idx").on(t.submittedBy),
+    index("vat_coefficients_created_by_idx").on(t.createdBy),
+    check(
+      "vat_coefficients_ck",
+      sql`${t.outputQtyMilli} > 0 and ${t.unitPricePaisa} >= 0 and ${t.vatRateBp} between 0 and 10000`,
+    ),
+    check(
+      "vat_coefficients_submitted_ck",
+      sql`(${t.status} in ('submitted', 'superseded')) = (${t.submittedOn} is not null)`,
+    ),
+  ],
+);
+
+export const vatCoefficientInputs = pgTable(
+  "vat_coefficient_inputs",
+  {
+    id: id(),
+    coefficientId: uuid()
+      .notNull()
+      .references(() => vatCoefficients.id, restrict),
+    lineNo: integer().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    wastageBp: integer().notNull(),
+    grossQtyMilli: milliColumn().notNull(),
+    unitCostPaisa: paisaColumn().notNull(),
+    amountPaisa: paisaColumn().notNull(),
+  },
+  (t) => [
+    unique("vat_coefficient_inputs_line_uq").on(t.coefficientId, t.lineNo),
+    unique("vat_coefficient_inputs_variant_uq").on(t.coefficientId, t.variantId),
+    index("vat_coefficient_inputs_variant_id_idx").on(t.variantId),
+    check(
+      "vat_coefficient_inputs_ck",
+      sql`${t.qtyMilli} > 0 and ${t.wastageBp} between 0 and 5000 and ${t.unitCostPaisa} >= 0`,
+    ),
+  ],
+);
+
+export const vatCoefficientValueAdditions = pgTable(
+  "vat_coefficient_value_additions",
+  {
+    id: id(),
+    coefficientId: uuid()
+      .notNull()
+      .references(() => vatCoefficients.id, restrict),
+    lineNo: integer().notNull(),
+    kind: valueAdditionKind().notNull(),
+    description: text(),
+    amountPaisa: paisaColumn().notNull(),
+  },
+  (t) => [
+    unique("vat_coefficient_value_additions_line_uq").on(t.coefficientId, t.lineNo),
+    check("vat_coefficient_value_additions_ck", sql`${t.amountPaisa} >= 0`),
   ],
 );
