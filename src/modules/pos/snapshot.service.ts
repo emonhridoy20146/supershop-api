@@ -51,6 +51,7 @@ export async function pricingItems(
   const rows = await snapshotRepository.items(database, options.branchId, options.variantIds);
   const ids = rows.map((row) => row.variantId);
   const nearSite = await snapshotRepository.branchSensitiveSite(database, options.branchId);
+  const tobaccoMinPack = await getSetting("sales.tobaccoMinPackCount", undefined, database);
   const codes = await snapshotRepository.barcodesOf(database, ids);
   const tiers = await snapshotRepository.tiersOf(database, ids);
   const maxima = await snapshotRepository.governmentMaxima(database, ids, options.today);
@@ -102,7 +103,7 @@ export async function pricingItems(
       brandId: row.brandId,
       saleType: row.saleType,
       status: stricter(row.productStatus, row.variantStatus),
-      saleBlockedReason: tobaccoSaleBlock(row, nearSite),
+      saleBlockedReason: tobaccoSaleBlock(row, nearSite, tobaccoMinPack),
       vatRateBp: row.vatRateBp,
       vatExempt: row.vatExempt,
       basePricePaisa: row.basePricePaisa,

@@ -410,6 +410,13 @@ describe("tobacco at the counter (CAT-21)", () => {
     };
     // No pack size yet: treated as a single stick.
     expect((await itemOf())?.saleBlockedReason).toMatch(/Single sticks/);
+    // D-159 (Q-CAT21): packs of 10 at least, by default.
+    await request(app)
+      .patch(`/api/v1/variants/${cigarettes.variant.id}`)
+      .set(owner.headers)
+      .send({ contentCount: 5 })
+      .expect(200);
+    expect((await itemOf())?.saleBlockedReason).toMatch(/at least 10/);
     const packed = await request(app)
       .patch(`/api/v1/variants/${cigarettes.variant.id}`)
       .set(owner.headers)
