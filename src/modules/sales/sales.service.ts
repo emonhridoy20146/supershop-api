@@ -906,6 +906,8 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       customerId: body.customerId,
       discountPaisa: applied.discountPaisa,
       fundedPaisa: applied.fundedPaisa,
+      buyQtyMilli: applied.rewardRule?.buyQtyMilli ?? null,
+      getQtyMilli: applied.rewardRule?.getQtyMilli ?? null,
     })),
   );
   await salesRepository.countCouponUse(tx, [...couponIds.values()]);

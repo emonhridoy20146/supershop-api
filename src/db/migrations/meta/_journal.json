@@ -666,6 +666,13 @@
       "when": 1796294466680,
       "tag": "0094_refund_original_method",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1796294798225,
+      "tag": "0095_return_reward_deduction",
+      "breakpoints": true
     }
   ]
 }

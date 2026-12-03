@@ -10,6 +10,8 @@
 import {
   addPaisa,
   BUSINESS_RULES,
+  rewardDeduction,
+  vatFromInclusive,
   type RefundChannelValue,
   businessDateOf,
   CONFLICT_REASONS,
@@ -132,6 +134,7 @@ async function returnDto(id: string, context: AuthedContext): Promise<SaleReturn
     })),
     pointsReversed: ret.pointsReversed,
     pointsRestored: ret.pointsRestored,
+    rewardDeductionPaisa: ret.rewardDeductionPaisa,
     reason: ret.reason,
     createdBy: ret.createdBy ? { id: ret.createdBy, name: row.userName ?? "" } : null,
   };
@@ -289,8 +292,55 @@ export async function writeReturn(
     });
     return { line, item, refund, stock: stockOf(item, moved) };
   });
-  const amount = addPaisa(...lines.map((l) => paisa(l.refund.amountPaisa)));
-  const vat = addPaisa(...lines.map((l) => paisa(l.refund.vatPaisa)));
+  const linesAmount = addPaisa(...lines.map((l) => paisa(l.refund.amountPaisa)));
+  const linesVat = addPaisa(...lines.map((l) => paisa(l.refund.vatPaisa)));
+  // D-159 (Q-PR7): kept buy-X-get-Y free items no longer earned are taken off the refund.
+  const deals = await returnsRepository.rewardDeals(tx, saleId);
+  const deducted = await returnsRepository.previousRewardDeductions(tx, saleId);
+  const returning = new Map(lines.map((l) => [l.item.id, l.line.qtyMilli]));
+  const rewardDeductions: { promotionId: string; amountPaisa: number }[] = [];
+  let deductionPaisa = 0;
+  let deductionVatPaisa = 0;
+  for (const deal of deals) {
+    const dealItems = items.filter((item) => item.promotionId === deal.promotionId);
+    const rewards = dealItems.filter((item) => item.isReward);
+    if (rewards.length === 0 || !dealItems.some((item) => returning.has(item.id))) continue;
+    const qualifying = dealItems.filter((item) => !item.isReward);
+    const kept = (list: typeof items) =>
+      list.reduce(
+        (sum, item) => sum + item.qtyMilli - item.returnedMilli - (returning.get(item.id) ?? 0),
+        0,
+      );
+    const sold = (list: typeof items) => list.reduce((sum, item) => sum + item.qtyMilli, 0);
+    let amountPaisa = rewardDeduction({
+      buyQtyMilli: deal.buyQtyMilli,
+      getQtyMilli: deal.getQtyMilli,
+      qualifyingSoldMilli: sold(qualifying),
+      qualifyingKeptMilli: kept(qualifying),
+      rewardSoldMilli: sold(rewards),
+      rewardKeptMilli: kept(rewards),
+      rewardDiscountPaisa: rewards.reduce((sum, item) => sum + item.discountPaisa, 0),
+      alreadyDeductedPaisa: deducted.get(deal.promotionId) ?? 0,
+    });
+    // Never more than this return refunds; what is left is taken by a later return.
+    if (amountPaisa > 0) amountPaisa = Math.min(amountPaisa, linesAmount - deductionPaisa);
+    if (amountPaisa === 0) continue;
+    const [first] = rewards;
+    const rate = first && !first.vatExempt ? first.vatRateBp : 0;
+    const vatPart = vatFromInclusive(paisa(Math.abs(amountPaisa)), rate);
+    deductionPaisa += amountPaisa;
+    deductionVatPaisa += amountPaisa > 0 ? vatPart : -vatPart;
+    rewardDeductions.push({ promotionId: deal.promotionId, amountPaisa });
+  }
+  const amount = paisa(linesAmount - deductionPaisa);
+  const vat = paisa(Math.max(linesVat - deductionVatPaisa, 0));
+  if (amount <= 0 && linesAmount > 0) {
+    throw new AppError(
+      "VALIDATION_FAILED",
+      "The free item kept is worth what these items would refund; return the free item too",
+      [{ path: "lines", message: "Nothing would be refunded while the free item is kept" }],
+    );
+  }
   if (amount <= 0) {
     throw new AppError("VALIDATION_FAILED", "Nothing of value is being returned");
   }
@@ -528,6 +578,8 @@ export async function writeReturn(
     cashRoundingPaisa: plan.cashRoundingPaisa,
     pointsReversed,
     pointsRestored: plan.pointsRestored,
+    rewardDeductionPaisa: deductionPaisa,
+    rewardDeductions,
     reason: body.reason,
     overrideId: window.needsApproval ? body.approvalId : null,
     createdBy: context.actor.id,

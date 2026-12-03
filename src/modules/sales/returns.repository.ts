@@ -8,6 +8,7 @@ import {
   customers,
   locations,
   saleItems,
+  promotions,
   salePromotions,
   saleReturnItems,
   saleReturnRefunds,
@@ -279,4 +280,44 @@ export async function uncountPromotions(tx: Tx, saleId: string): Promise<void> {
       .set({ usedCount: sql`greatest(${coupons.usedCount} - 1, 0)`, updatedAt: new Date() })
       .where(inArray(coupons.id, couponIds));
   }
+}
+
+/** D-159 (Q-PR7): the sale's buy-X-get-Y deals with their quantities (snapshot, else current). */
+export async function rewardDeals(database: DbOrTx, saleId: string) {
+  const rows = await database
+    .select({
+      promotionId: salePromotions.promotionId,
+      buyQtyMilli: salePromotions.buyQtyMilli,
+      getQtyMilli: salePromotions.getQtyMilli,
+      config: promotions.config,
+    })
+    .from(salePromotions)
+    .innerJoin(promotions, eq(promotions.id, salePromotions.promotionId))
+    .where(eq(salePromotions.saleId, saleId));
+  return rows.flatMap((row) => {
+    const config = row.config.type === "buy_x_get_y" ? row.config : null;
+    const buy = row.buyQtyMilli ?? config?.buyQtyMilli ?? null;
+    const get = row.getQtyMilli ?? config?.getQtyMilli ?? null;
+    return buy !== null && get !== null
+      ? [{ promotionId: row.promotionId, buyQtyMilli: buy, getQtyMilli: get }]
+      : [];
+  });
+}
+
+/** What earlier returns of the sale deducted per deal (D-159, Q-PR7). */
+export async function previousRewardDeductions(
+  database: DbOrTx,
+  saleId: string,
+): Promise<Map<string, number>> {
+  const rows = await database
+    .select({ deductions: saleReturns.rewardDeductions })
+    .from(saleReturns)
+    .where(eq(saleReturns.originalSaleId, saleId));
+  const total = new Map<string, number>();
+  for (const row of rows) {
+    for (const entry of row.deductions) {
+      total.set(entry.promotionId, (total.get(entry.promotionId) ?? 0) + entry.amountPaisa);
+    }
+  }
+  return total;
 }

@@ -366,6 +366,56 @@ describe("refunds of electronic payments (D-159, Q-PR6)", () => {
   });
 });
 
+describe("buy-X-get-Y returns (D-159, Q-PR7)", () => {
+  it("deducts the kept free item's value, and gives it back when the free item returns", async () => {
+    const world = await scene();
+    const soap = await buildProduct(db, { variant: { pricePaisa: 5_000 } });
+    await openStock(app, world.owner.headers, [
+      { variantId: soap.variant.id, qtyMilli: 10_000, unitCostPaisa: 3000 },
+    ]);
+    await request(app)
+      .post("/api/v1/promotions")
+      .set(world.owner.headers)
+      .send({
+        id: newId(),
+        name: "Soap: buy 2 get 1",
+        config: { type: "buy_x_get_y", buyQtyMilli: 2000, getQtyMilli: 1000 },
+        targets: [{ type: "variant", id: soap.variant.id }],
+        startsAt: new Date(Date.now() - HOUR).toISOString(),
+      })
+      .expect(201);
+    const sale = await sell(world.cashier.headers, {
+      lines: [{ variantId: soap.variant.id, qtyMilli: 3000 }],
+      payments: [{ method: "cash", amountPaisa: 10_000 }],
+    });
+    type Line = { id: string; qtyMilli: number; isReward: boolean; netPaisa: number };
+    const lines = sale.lines as Line[];
+    const paid = lines.find((line) => !line.isReward);
+    const free = lines.find((line) => line.isReward);
+    expect(paid?.qtyMilli).toBe(2000);
+    expect(free).toMatchObject({ qtyMilli: 1000, netPaisa: 0 });
+    if (!paid || !free) throw new Error("the deal did not apply");
+
+    // One paid item back, free item kept: the 2 left earn nothing; the kept free item costs 50.
+    const alone = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: paid.id, qtyMilli: 1000 },
+    ]);
+    expect(alone.status).toBe(400);
+    // Both paid items back: ৳100 of goods less the ৳50 free item kept.
+    const both = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: paid.id, qtyMilli: 2000 },
+    ]);
+    expect(both.status, JSON.stringify(both.body)).toBe(201);
+    expect(both.body.data).toMatchObject({ amountPaisa: 5_000, rewardDeductionPaisa: 5_000 });
+    // The free item comes back too: the ৳50 is given back.
+    const freeBack = await giveBack(world.manager.headers, sale.id, [
+      { saleItemId: free.id, qtyMilli: 1000 },
+    ]);
+    expect(freeBack.status, JSON.stringify(freeBack.body)).toBe(201);
+    expect(freeBack.body.data).toMatchObject({ amountPaisa: 5_000, rewardDeductionPaisa: -5_000 });
+  });
+});
+
 describe("voids (POS-10)", () => {
   it("voids a paid sale on its day with a manager's approval and undoes everything", async () => {
     const world = await scene();

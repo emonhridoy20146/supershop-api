@@ -339,6 +339,9 @@ export const salePromotions = pgTable(
     fundedPaisa: paisaColumn().notNull().default(0),
     /** False once the sale is voided: the use and its discount are given back. */
     isCounted: boolean().notNull().default(true),
+    /** Buy-X-get-Y quantities at the time of sale (returns, D-159 Q-PR7); null for other deals. */
+    buyQtyMilli: milliColumn(),
+    getQtyMilli: milliColumn(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -383,6 +386,15 @@ export const saleReturns = pgTable(
     cashRoundingPaisa: paisaColumn().notNull().default(0),
     pointsReversed: integer().notNull().default(0),
     pointsRestored: integer().notNull().default(0),
+    /**
+     * D-159 (Q-PR7): value of kept buy-X-get-Y free items no longer earned, taken off the refund
+     * (negative: given back when the free item comes back too), per deal.
+     */
+    rewardDeductionPaisa: paisaColumn().notNull().default(0),
+    rewardDeductions: jsonb()
+      .$type<{ promotionId: string; amountPaisa: number }[]>()
+      .notNull()
+      .default([]),
     reason: text().notNull(),
     overrideId: uuid(),
     createdAt: createdAt(),
