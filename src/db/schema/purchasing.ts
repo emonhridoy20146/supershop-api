@@ -5,6 +5,8 @@ import {
   PURCHASE_RETURN_REASONS,
   PURCHASE_RETURN_STATUSES,
   SUPPLIER_BIN_STATUSES,
+  SUPPLIER_INVOICE_SOURCES,
+  SUPPLIER_INVOICE_STATUSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -400,5 +402,65 @@ export const goodsReceiptLabelChecks = pgTable(
     index("goods_receipt_label_checks_branch_id_idx").on(t.branchId),
     index("goods_receipt_label_checks_checked_by_idx").on(t.checkedBy),
     check("goods_receipt_label_checks_mrp_ck", sql`${t.mrpPaisa} is null or ${t.mrpPaisa} > 0`),
+  ],
+);
+
+export const supplierInvoiceStatus = pgEnum("supplier_invoice_status", SUPPLIER_INVOICE_STATUSES);
+export const supplierInvoiceSource = pgEnum("supplier_invoice_source", SUPPLIER_INVOICE_SOURCES);
+
+/**
+ * SUP-17 (D-152): the supplier's invoice for one posted goods receipt, as the supplier states
+ * it (portal) or as staff key it from paper. It never changes the receipt: the three-way match
+ * (SUP-08) compares it with the receipt; staff accept or dispute it. At most one live
+ * (not withdrawn) invoice per receipt; invoice numbers are unique per supplier.
+ */
+export const supplierInvoices = pgTable(
+  "supplier_invoices",
+  {
+    id: id(),
+    supplierId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    goodsReceiptId: uuid()
+      .notNull()
+      .references(() => goodsReceipts.id, restrict),
+    invoiceNo: text().notNull(),
+    invoiceDate: date({ mode: "string" }).notNull(),
+    subtotalPaisa: paisaColumn().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    totalPaisa: paisaColumn().notNull(),
+    mushakNo: text(),
+    fileId: uuid().references(() => files.id, restrict),
+    note: text(),
+    source: supplierInvoiceSource().notNull(),
+    status: supplierInvoiceStatus().notNull().default("submitted"),
+    decisionNote: text(),
+    decidedAt: timestamptz(),
+    decidedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("supplier_invoices_number_uq")
+      .on(t.supplierId, sql`lower(${t.invoiceNo})`)
+      .where(sql`${t.status} <> 'withdrawn'`),
+    uniqueIndex("supplier_invoices_live_uq")
+      .on(t.goodsReceiptId)
+      .where(sql`${t.status} <> 'withdrawn'`),
+    index("supplier_invoices_supplier_idx").on(t.supplierId, t.status),
+    index("supplier_invoices_branch_id_idx").on(t.branchId),
+    index("supplier_invoices_file_id_idx").on(t.fileId),
+    index("supplier_invoices_decided_by_idx").on(t.decidedBy),
+    index("supplier_invoices_created_by_idx").on(t.createdBy),
+    check(
+      "supplier_invoices_amounts_ck",
+      sql`${t.subtotalPaisa} >= 0 and ${t.vatPaisa} >= 0 and ${t.totalPaisa} = ${t.subtotalPaisa} + ${t.vatPaisa}`,
+    ),
   ],
 );

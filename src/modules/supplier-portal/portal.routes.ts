@@ -1,4 +1,7 @@
 import {
+  billListQuerySchema,
+  submitSupplierInvoiceBodySchema,
+  supplierInvoiceListQuerySchema,
   asnListQuerySchema,
   createAsnBodySchema,
   createSupplierDocumentBodySchema,
@@ -16,9 +19,11 @@ import {
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
 import { sendPdf } from "../../lib/pdf";
+import { sendStoredFile } from "../../lib/send-file";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import * as portalBills from "./bills.service";
 import * as collaboration from "./collaboration.service";
 import * as portalUsers from "./portal-users.service";
 import * as portal from "./portal.service";
@@ -287,5 +292,88 @@ supplierPortalRouter.patch(
   async (req, res) => {
     const { params, body } = input(req, updateUserSchemas);
     res.json({ data: await portalUsers.update(authedCtx(req), params.id, body) });
+  },
+);
+
+// SUP-07: receiving outcome of a receipt.
+supplierPortalRouter.get("/goods-receipts/:id/outcome", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await portalBills.receiptOutcome(authedCtx(req), params.id) });
+});
+
+// SUP-08: bills with match status, ageing and expected payment.
+const billSchemas = { query: billListQuerySchema };
+supplierPortalRouter.get(
+  "/bills",
+  requirePermission("supplier_portal.finance"),
+  validate(billSchemas),
+  async (req, res) => {
+    const { query } = input(req, billSchemas);
+    const { rows, total } = await portalBills.myBills(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/bills/ageing",
+  requirePermission("supplier_portal.finance"),
+  async (req, res) => {
+    res.json({ data: await portalBills.myAgeing(authedCtx(req)) });
+  },
+);
+
+// SUP-17: invoices against posted receipts.
+const invoiceListSchemas = { query: supplierInvoiceListQuerySchema };
+supplierPortalRouter.get(
+  "/invoices",
+  requirePermission("supplier_portal.finance"),
+  validate(invoiceListSchemas),
+  async (req, res) => {
+    const { query } = input(req, invoiceListSchemas);
+    const { rows, total } = await portalBills.myInvoices(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const submitInvoiceSchemas = { body: submitSupplierInvoiceBodySchema };
+supplierPortalRouter.post(
+  "/invoices",
+  requirePermission("supplier_portal.finance"),
+  validate(submitInvoiceSchemas),
+  async (req, res) => {
+    const { body } = input(req, submitInvoiceSchemas);
+    const { invoice, created } = await portalBills.submitInvoice(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: invoice });
+  },
+);
+
+supplierPortalRouter.get(
+  "/invoices/:id",
+  requirePermission("supplier_portal.finance"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await portalBills.myInvoice(authedCtx(req), params.id) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/invoices/:id/file",
+  requirePermission("supplier_portal.finance"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const { file, bytes } = await portalBills.invoiceFile(authedCtx(req), params.id);
+    sendStoredFile(res, file, bytes);
+  },
+);
+
+supplierPortalRouter.post(
+  "/invoices/:id/withdraw",
+  requirePermission("supplier_portal.finance"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await portalBills.withdrawInvoice(authedCtx(req), params.id) });
   },
 );

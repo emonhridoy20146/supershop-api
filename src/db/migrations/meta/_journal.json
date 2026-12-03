@@ -589,6 +589,13 @@
       "when": 1796275025261,
       "tag": "0083_vat_coefficients",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1796276628779,
+      "tag": "0084_supplier_invoices",
+      "breakpoints": true
     }
   ]
 }

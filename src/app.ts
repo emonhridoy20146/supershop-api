@@ -106,6 +106,10 @@ import { bankStatementsRouter } from "./modules/finance/bank-rec.routes";
 import { advanceTaxRouter, leasesRouter } from "./modules/finance/leases.routes";
 import { vatCoefficientsRouter } from "./modules/vat/vat-coefficients.routes";
 import {
+  supplierBillsRouter,
+  supplierInvoicesRouter,
+} from "./modules/purchasing/supplier-bills.routes";
+import {
   bookExportsRouter,
   fiscalYearsRouter,
   withholdingRulesRouter,
@@ -313,6 +317,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/leases", leasesRouter);
   app.use("/api/v1/advance-tax", advanceTaxRouter);
   app.use("/api/v1/vat-coefficients", vatCoefficientsRouter);
+  app.use("/api/v1/supplier-invoices", supplierInvoicesRouter);
+  app.use("/api/v1/supplier-bills", supplierBillsRouter);
   app.use("/api/v1/bank-statements", bankStatementsRouter);
   app.use("/api/v1/cost-centres", costCentresRouter);
   app.use("/api/v1/budgets", budgetsRouter);
