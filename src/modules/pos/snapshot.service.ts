@@ -22,6 +22,7 @@ import {
 import type { DbOrTx } from "../../db/client";
 import { heldCreditOf } from "../credit/credit-ledger.repository";
 import { getSetting } from "../org/settings.service";
+import { saleBlockFor } from "../pharmacy/pharmacy.service";
 import { branchGroupPrices } from "../pricing/price-groups.service";
 import * as snapshotRepository from "./snapshot.repository";
 
@@ -52,6 +53,9 @@ export async function pricingItems(
   const ids = rows.map((row) => row.variantId);
   const nearSite = await snapshotRepository.branchSensitiveSite(database, options.branchId);
   const tobaccoMinPack = await getSetting("sales.tobaccoMinPackCount", undefined, database);
+  const drugBlock = rows.some((row) => row.drugClass !== null)
+    ? await saleBlockFor(database, options.branchId, options.today)
+    : null;
   const codes = await snapshotRepository.barcodesOf(database, ids);
   const tiers = await snapshotRepository.tiersOf(database, ids);
   const maxima = await snapshotRepository.governmentMaxima(database, ids, options.today);
@@ -103,7 +107,9 @@ export async function pricingItems(
       brandId: row.brandId,
       saleType: row.saleType,
       status: stricter(row.productStatus, row.variantStatus),
-      saleBlockedReason: tobaccoSaleBlock(row, nearSite, tobaccoMinPack),
+      saleBlockedReason:
+        tobaccoSaleBlock(row, nearSite, tobaccoMinPack) ??
+        (row.drugClass !== null ? drugBlock : null),
       vatRateBp: row.vatRateBp,
       vatExempt: row.vatExempt,
       basePricePaisa: row.basePricePaisa,
@@ -135,6 +141,7 @@ export async function pricingItems(
       scaleCode: row.scaleCode,
       trackSerial: row.trackSerial,
       warrantyMonths: row.warrantyMonths,
+      drugClass: row.drugClass,
       bundle: bundlesBy.has(row.variantId)
         ? { components: bundlesBy.get(row.variantId) ?? [] }
         : null,

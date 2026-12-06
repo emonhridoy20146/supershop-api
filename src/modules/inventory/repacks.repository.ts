@@ -75,6 +75,7 @@ export async function listRepacks(
 export interface LabelFacts {
   readonly sku: string;
   readonly productName: string;
+  readonly productNameBn: string | null;
   readonly variantName: string;
   readonly saleType: "piece" | "weight" | "volume";
   readonly unitCode: string;
@@ -96,6 +97,7 @@ export async function labelFacts(
       id: variants.id,
       sku: variants.sku,
       productName: products.name,
+      productNameBn: products.nameBn,
       variantName: variants.name,
       saleType: products.saleType,
       unitCode: units.code,

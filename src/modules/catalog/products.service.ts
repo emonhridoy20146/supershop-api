@@ -3,6 +3,8 @@ import {
   CONFLICT_REASONS,
   MAX_VARIANTS_PER_PRODUCT,
   variantListIssues,
+  type DrugInfo,
+  type DrugInfoDto,
   type ProductDto,
   type ProductImageDto,
   type ProductListItemDto,
@@ -105,6 +107,8 @@ async function toDto(
     bfsaNo: row.bfsaNo,
     bfsaValidUntil: row.bfsaValidUntil,
     restrictedClass: row.restrictedClass,
+    drug: drugOf(row),
+    nameBn: row.nameBn,
     promotionExcluded: row.promotionExcluded,
     vatExempt: row.vatExempt,
     searchAliases: aliases.get(row.id) ?? [],
@@ -112,6 +116,35 @@ async function toDto(
     images: images.map(imageDto),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+/** 7.X1: the product's medicine details, or null for other goods. */
+export function drugOf(row: {
+  drugClass: DrugInfoDto["drugClass"] | null;
+  genericName: string | null;
+  drugStrength: string | null;
+  dosageForm: string | null;
+  dgdaRegNo: string | null;
+}): DrugInfoDto | null {
+  if (row.drugClass === null || row.genericName === null) return null;
+  return {
+    drugClass: row.drugClass,
+    genericName: row.genericName,
+    strength: row.drugStrength,
+    dosageForm: row.dosageForm,
+    dgdaRegNo: row.dgdaRegNo,
+  };
+}
+
+/** The product columns that hold a drug's details (all null for other goods). */
+function drugColumns(drug: DrugInfo | null) {
+  return {
+    drugClass: drug?.drugClass ?? null,
+    genericName: drug?.genericName ?? null,
+    drugStrength: drug?.strength ?? null,
+    dosageForm: drug?.dosageForm ?? null,
+    dgdaRegNo: drug?.dgdaRegNo ?? null,
   };
 }
 
@@ -142,6 +175,8 @@ function snapshot(row: ProductRow) {
     bfsaNo: row.bfsaNo,
     bfsaValidUntil: row.bfsaValidUntil,
     restrictedClass: row.restrictedClass,
+    drug: drugOf(row),
+    nameBn: row.nameBn,
     promotionExcluded: row.promotionExcluded,
   };
 }
@@ -270,6 +305,10 @@ export interface CreateProductInput {
   bfsaNo: string | null;
   bfsaValidUntil: string | null;
   restrictedClass: RestrictedClass | null;
+  /** 7.X1; imports leave it out. */
+  drug?: DrugInfo | null | undefined;
+  /** 7.X2; imports leave it out. */
+  nameBn?: string | null | undefined;
   promotionExcluded: boolean;
   vatExempt: boolean;
   searchAliases: string[];
@@ -345,7 +384,8 @@ export async function insertProductTree(
     readonly defaultIndex: number;
   },
 ): Promise<ProductRow> {
-  const { variants: variantInputs, defaultIndex, searchAliases, ...fields } = input;
+  const { variants: variantInputs, defaultIndex, searchAliases, drug, ...fields } = input;
+  if (drug && !fields.trackExpiry) throw drugNeedsExpiry();
   await useActiveCategory(tx, fields.categoryId, "categoryId");
   if (fields.brandId) await useActiveBrand(tx, fields.brandId, "brandId");
   const unit = await useActiveUnit(tx, fields.baseUnitId, "baseUnitId");
@@ -353,6 +393,7 @@ export async function insertProductTree(
   const now = new Date();
   const row = await productsRepository.insertProduct(tx, {
     ...fields,
+    ...drugColumns(drug ?? null),
     createdAt: now,
     updatedAt: now,
     createdBy: context.actor.id,
@@ -377,6 +418,12 @@ export async function insertProductTree(
     after: { ...snapshot(row), searchAliases, variants: treeSnapshot(tree) },
   });
   return row;
+}
+
+function drugNeedsExpiry(): AppError {
+  return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+    { path: "trackExpiry", message: "Medicines are tracked by batch and expiry" },
+  ]);
 }
 
 /** What the audit log keeps of a product (imports reuse it for their update rows). */
@@ -425,7 +472,9 @@ export async function update(
           { field: "trackExpiry" },
         );
       }
-      const { searchAliases, ...fieldChanges } = changes;
+      const { searchAliases, drug, ...fieldChanges } = changes;
+      const drugAfter = drug === undefined ? drugOf(current) : drug;
+      if (drugAfter && !(fieldChanges.trackExpiry ?? current.trackExpiry)) throw drugNeedsExpiry();
       const now = new Date();
       const aliasesBefore = (await productsRepository.aliasesOf(tx, [id])).get(id) ?? [];
       if (searchAliases !== undefined) {
@@ -438,6 +487,7 @@ export async function update(
       }
       const updated = await productsRepository.updateProduct(tx, id, {
         ...fieldChanges,
+        ...(drug === undefined ? {} : drugColumns(drug)),
         updatedAt: now,
         updatedBy: context.actor.id,
       });

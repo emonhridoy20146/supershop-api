@@ -58,6 +58,9 @@ export const suppliers = pgTable(
     bfsaExpiresOn: date({ mode: "string" }),
     bstiLicenceNo: text(),
     bstiExpiresOn: date({ mode: "string" }),
+    /** 7.X1: wholesale drug licence; medicines are received only while it is in force. */
+    drugLicenceNo: text(),
+    drugLicenceExpiresOn: date({ mode: "string" }),
     paymentTermsDays: integer().notNull().default(0),
     notes: text(),
     portalShowStock: boolean().notNull().default(false),

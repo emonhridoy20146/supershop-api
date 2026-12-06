@@ -33,6 +33,7 @@ import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { consignmentReceiptLines, goodsReceiptLines } from "../accounting/document-postings";
+import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as putaway from "../warehouse/putaway.service";
@@ -882,6 +883,12 @@ export async function post(
         });
       }
     }
+    await pharmacy.assertReceivable(tx, {
+      branchId: current.branchId,
+      supplierId: current.supplierId,
+      businessDate: current.businessDate,
+      items,
+    });
     const vat = await vatContextOf(tx, current);
     const totals = billTotals(items, current);
     if (consignment && (totals.vatPaisa > 0 || (current.mushakVatPaisa ?? 0) > 0)) {

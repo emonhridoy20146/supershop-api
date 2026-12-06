@@ -5,6 +5,7 @@ import {
   SALE_TYPES,
   RESTRICTED_CLASSES,
   STORAGE_CONDITIONS,
+  DRUG_CLASSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -42,6 +43,7 @@ export const productStatus = pgEnum("product_status", PRODUCT_STATUSES);
 export const barcodeKind = pgEnum("barcode_kind", BARCODE_KINDS);
 export const storageCondition = pgEnum("storage_condition", STORAGE_CONDITIONS);
 export const restrictedClass = pgEnum("restricted_class", RESTRICTED_CLASSES);
+export const drugClass = pgEnum("drug_class", DRUG_CLASSES);
 export const priceChangeStatus = pgEnum("price_change_status", PRICE_CHANGE_STATUSES);
 
 /** Units of measure (CAT-01). Seeded in phase 1; managed from the catalog since phase 2. */
@@ -165,6 +167,14 @@ export const products = pgTable(
     bfsaNo: text(),
     bfsaValidUntil: date({ mode: "string" }),
     restrictedClass: restrictedClass(),
+    /** 7.X2 (D-162): optional Bangla name printed on repack and shelf labels (raster). */
+    nameBn: text(),
+    /** 7.X1 (D-161): medicine details; a drug is always expiry-tracked. */
+    drugClass: drugClass(),
+    genericName: text(),
+    drugStrength: text(),
+    dosageForm: text(),
+    dgdaRegNo: text(),
     /** PRC-17: promotions skip this product. */
     promotionExcluded: boolean().notNull().default(false),
     /** VAT-17: exempt supply, distinct from a 0 % rate. */
@@ -190,6 +200,10 @@ export const products = pgTable(
     check("products_warranty_ck", sql`${t.warrantyMonths} between 1 and 120`),
     check("products_serial_piece_ck", sql`not ${t.trackSerial} or ${t.saleType} = 'piece'`),
     check("products_country_ck", sql`${t.countryOfOrigin} ~ '^[A-Z]{2}$'`),
+    check(
+      "products_drug_ck",
+      sql`(${t.drugClass} is null) = (${t.genericName} is null) and (${t.drugClass} is null or ${t.trackExpiry})`,
+    ),
   ],
 );
 

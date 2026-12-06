@@ -3,6 +3,7 @@ import type { DbOrTx, Tx } from "../../db/client";
 import {
   barcodes,
   priceChanges,
+  products,
   units,
   variantBranch,
   variantCosts,
@@ -451,4 +452,17 @@ export function countOtherActiveVariants(
       eq(variants.status, "active"),
     ),
   );
+}
+
+/** 7.X2: Bangla product names (for shelf labels), by product id. */
+export async function productBanglaNames(
+  database: DbOrTx,
+  productIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (productIds.length === 0) return new Map();
+  const rows = await database
+    .select({ id: products.id, nameBn: products.nameBn })
+    .from(products)
+    .where(inArray(products.id, [...new Set(productIds)]));
+  return new Map(rows.flatMap((row) => (row.nameBn ? [[row.id, row.nameBn] as const] : [])));
 }

@@ -61,6 +61,7 @@ export function items(database: DbOrTx, branchId: string, variantIds: readonly s
       vatRateBp: products.vatRateBp,
       vatExempt: products.vatExempt,
       restrictedClass: products.restrictedClass,
+      drugClass: products.drugClass,
       basePricePaisa: variants.pricePaisa,
       mrpPaisa: variants.mrpPaisa,
       branchPricePaisa: variantBranch.pricePaisa,

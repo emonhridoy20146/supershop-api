@@ -45,6 +45,7 @@ import { AppError, conflictError, forbidden, notFound, ruleError } from "../../l
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
+import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { assertDispatchReady } from "../cold-chain/cold-chain.service";
@@ -583,6 +584,20 @@ export async function pack(context: AuthedContext, id: string): Promise<OrderDto
     }
     const terminalId = await ordersRepository.onlineTerminalOf(tx, order.branchId, newId);
     const saleId = newId();
+    // 7.X1: prescription-only medicines are dispensed at the counter against a prescription.
+    const drugClassOf = new Map(catalog.map((item) => [item.variantId, item.drugClass]));
+    await pharmacy.dispenseForSale(tx, context, {
+      id: saleId,
+      branchId: order.branchId,
+      customerId: order.customerId,
+      businessDate,
+      prescriptionId: null,
+      lines: result.lines.map((line) => ({
+        variantId: line.variantId,
+        qtyMilli: line.qtyMilli,
+        drugClass: drugClassOf.get(line.variantId),
+      })),
+    });
     const address = order.address as Partial<StoreAddress> | null;
     await writeSale(tx, context, {
       branchId: order.branchId,

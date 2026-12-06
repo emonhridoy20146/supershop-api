@@ -338,6 +338,7 @@ describe("repack labels (CAT-18, CAT-25)", () => {
         lineNo: 2,
         sku: oneKg.sku,
         productName: expect.any(String),
+        productNameBn: null,
         variantName: "Standard",
         barcode: null,
         netQuantity: { qtyMilli: 1000, unitCode: kgUnit },

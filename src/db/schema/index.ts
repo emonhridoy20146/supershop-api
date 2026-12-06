@@ -28,3 +28,4 @@ export * from "./payment-batches";
 export * from "./compliance";
 export * from "./cold-chain";
 export * from "./production";
+export * from "./pharmacy";

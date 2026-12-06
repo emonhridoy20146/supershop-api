@@ -111,6 +111,7 @@ import { advanceTaxRouter, leasesRouter } from "./modules/finance/leases.routes"
 import { vatCoefficientsRouter } from "./modules/vat/vat-coefficients.routes";
 import { complianceRouter } from "./modules/compliance/compliance.routes";
 import { coldChainRouter } from "./modules/cold-chain/cold-chain.routes";
+import { pharmacyRouter } from "./modules/pharmacy/pharmacy.routes";
 import { productionRouter, recipesRouter } from "./modules/production/production.routes";
 import {
   dockAppointmentsRouter,
@@ -365,6 +366,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/salary-tax", salaryTaxRouter);
   app.use("/api/v1/compliance", complianceRouter);
   app.use("/api/v1/cold-chain", coldChainRouter);
+  app.use("/api/v1/pharmacy", pharmacyRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);

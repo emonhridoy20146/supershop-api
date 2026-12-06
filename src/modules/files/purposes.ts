@@ -106,4 +106,5 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   destruction: "stock.view",
   supplier_document: "supplier.view",
   employee_document: "employee.view",
+  prescription: "pharmacy.view",
 };

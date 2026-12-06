@@ -37,6 +37,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { returnLines } from "../accounting/document-postings";
+import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as serials from "../warehouse/serials.service";
@@ -517,8 +518,15 @@ export async function writeReturn(
   const ref = { refType: "sale_return", refId: body.id, businessDate: today };
   const itemRows = [];
   let stockValuePaisa = paisa(0);
+  // 7.X1: returned medicines never go back on the shelf unless the branch allows it.
+  const noRestock = await pharmacy.noRestockVariants(
+    tx,
+    branchId,
+    lines.map(({ item }) => item.variantId),
+  );
   for (const [index, { line, item, refund, stock }] of lines.entries()) {
-    const locationId = line.restock ? floor.id : damaged.id;
+    const restock = line.restock && !noRestock.has(item.variantId);
+    const locationId = restock ? floor.id : damaged.id;
     for (const [variantId, part] of stock.parts) {
       const qtyMilli = stock.isBundle
         ? Math.round((part.qtyMilli * line.qtyMilli) / item.qtyMilli)
@@ -549,12 +557,19 @@ export async function writeReturn(
       qtyMilli: line.qtyMilli,
       amountPaisa: refund.amountPaisa,
       vatPaisa: refund.vatPaisa,
-      restock: line.restock,
+      restock,
       locationId,
       unitCostPaisa: item.unitCostPaisa,
     });
   }
 
+  await pharmacy.dispenseForReturn(tx, context, {
+    saleId: sale.id,
+    saleReturnId: body.id,
+    branchId,
+    businessDate: today,
+    lines: lines.map(({ line, item }) => ({ variantId: item.variantId, qtyMilli: line.qtyMilli })),
+  });
   const number = await issueNumber(tx, { branchId, docType: "sale_return", businessDate: today });
   await returnsRepository.insertReturn(tx, {
     id: body.id,

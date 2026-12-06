@@ -38,6 +38,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { saleLines } from "../accounting/document-postings";
+import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import * as serials from "../warehouse/serials.service";
@@ -611,6 +612,33 @@ async function createInTransaction(
       );
     }
   }
+
+  // 7.X1: prescription-only medicines need a pharmacist and a prescription naming them.
+  const drugClassOf = new Map(items.map((item) => [item.variantId, item.drugClass]));
+  const dispense = () =>
+    pharmacy.dispenseForSale(tx, context, {
+      id: body.id,
+      branchId,
+      customerId: body.customerId,
+      businessDate,
+      prescriptionId: body.prescriptionId,
+      lines: result.lines.map((line) => ({
+        variantId: line.variantId,
+        qtyMilli: line.qtyMilli,
+        drugClass: drugClassOf.get(line.variantId),
+      })),
+    });
+  if (offline) {
+    // The customer already left with the medicine: the bill is kept and flagged for review.
+    try {
+      await tx.transaction(async () => {
+        await dispense();
+      });
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      offlineNotes.pharmacy = error.details ?? { message: error.message };
+    }
+  } else await dispense();
 
   await writeSale(tx, context, {
     branchId,

@@ -462,6 +462,7 @@ export async function labels(context: AuthedContext, id: string): Promise<Repack
       lineNo: item.lineNo,
       sku: fact.sku,
       productName: fact.productName,
+      productNameBn: fact.productNameBn,
       variantName: fact.variantName,
       barcode: fact.barcode,
       netQuantity: net,
