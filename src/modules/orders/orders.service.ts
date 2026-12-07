@@ -44,7 +44,7 @@ import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
-import type { AuthedContext } from "../../lib/request-context";
+import { systemContext, type AuthedContext } from "../../lib/request-context";
 import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
@@ -55,6 +55,9 @@ import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
+import * as onlinePayments from "../online-payments/intents.service";
+import * as onlinePaymentsRepository from "../online-payments/online-payments.repository";
+import * as onlinePaymentsLinks from "../online-payments/pay-links";
 import { getSetting } from "../org/settings.service";
 import { deliveryCharge, deliveryVatOf } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
@@ -138,6 +141,10 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
       : null,
     source: order.source,
     paymentMethod: order.paymentMethod,
+    onlinePayment:
+      order.paymentMethod === "online"
+        ? ((await onlinePayments.onlinePaymentsOf(db, [order])).get(order.id) ?? null)
+        : null,
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
     ...(await deliveryVatOf(order)),
@@ -330,6 +337,8 @@ export async function confirm(
   const order = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertMove(current, "confirmed");
+    // ONL-14 (D-170): an order to be paid online is confirmed once its payment is in.
+    await onlinePayments.assertOrderPaid(tx, current);
     await moved(
       tx,
       context,
@@ -546,13 +555,19 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
   };
   const first = price(points);
   const due = first.totals.balanceDuePaisa;
-  const payments: CartPayment[] =
-    due > 0
-      ? [
-          ...points,
-          { method: order.paymentMethod === "credit" ? "credit" : "cod", amountPaisa: due },
-        ]
-      : points;
+  // ONL-14 (D-170): what was paid online pays first; anything more is cash on delivery.
+  const prepaid =
+    order.paymentMethod === "online"
+      ? Math.min(due, await onlinePayments.prepaidAvailable(tx, order.id))
+      : 0;
+  const rest = subtractPaisa(paisa(due), paisa(prepaid));
+  const payments: CartPayment[] = [
+    ...points,
+    ...(prepaid > 0 ? [{ method: "online" as const, amountPaisa: prepaid }] : []),
+    ...(rest > 0
+      ? [{ method: order.paymentMethod === "credit" ? ("credit" as const) : ("cod" as const), amountPaisa: rest }]
+      : []),
+  ];
   const result = price(payments);
   const blocking = result.issues.filter((issue) => issue.severity !== "warning");
   if (blocking.length > 0) {
@@ -562,7 +577,7 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
       { issues: blocking.map((issue) => ({ code: issue.code, message: issue.message })) },
     );
   }
-  return { result, catalog, payments, vatRegistered: rules.vatRegistered };
+  return { result, catalog, payments, prepaid, vatRegistered: rules.vatRegistered };
 }
 
 /** ONL-07: packed — the order becomes a sale. */
@@ -572,7 +587,7 @@ export async function pack(context: AuthedContext, id: string): Promise<OrderDto
     assertMove(order, "packed");
     const now = new Date();
     const businessDate = businessDateOf(now);
-    const { result, catalog, payments, vatRegistered } = await billOrder(tx, order, now);
+    const { result, catalog, payments, prepaid, vatRegistered } = await billOrder(tx, order, now);
     if (result.totals.creditPaisa > 0) {
       await creditLedger.assertCanBuy(tx, {
         customerId: order.customerId,
@@ -633,6 +648,14 @@ export async function pack(context: AuthedContext, id: string): Promise<OrderDto
       offlineNotes: {},
       approvals: [],
     });
+    if (order.paymentMethod === "online") {
+      // The prepayment pays the sale; any of it the sale did not need goes back (D-170).
+      await onlinePayments.applyToSale(tx, context, {
+        orderId: order.id,
+        saleId,
+        amountPaisa: prepaid,
+      });
+    }
     const pointsValue = result.totals.pointsRedeemedValuePaisa;
     await moved(
       tx,
@@ -951,6 +974,8 @@ export async function cancel(
       reason,
       "order.cancelled",
     );
+    // ONL-14 (D-170): money paid online goes back through its gateway.
+    await onlinePayments.refundOrder(tx, context, order.id, reason);
   });
   return get(context, id);
 }
@@ -1406,6 +1431,14 @@ export async function createStaffOrder(
   });
   const order = await ordersRepository.findOrder(db, body.id);
   if (!order) throw notFound("Order");
+  if (order.paymentMethod === "online" && order.onlinePayBy) {
+    // ONL-14 (D-170): the caller gets the pay link by SMS.
+    await tellCustomer(order, "order_payment_link", {
+      total: smsMoney(order.totalPaisa),
+      link: onlinePaymentsLinks.payUrl(order.id),
+      minutes: String(Math.round((order.onlinePayBy.getTime() - now.getTime()) / 60_000)),
+    });
+  }
   return { order: await orderDto(order), created: true };
 }
 
@@ -1437,7 +1470,57 @@ export async function cancelByCustomer(
       "Cancelled by the customer",
       "order.cancelled",
     );
+    await onlinePayments.refundOrder(tx, context, order.id, "Cancelled by the customer");
   });
+}
+
+/**
+ * ONL-14 (D-170): orders to be paid online still unpaid at their pay-by time are cancelled (run
+ * by the payment-intent expiry job after the attempts were asked about one last time).
+ */
+export async function cancelUnpaidOnline(now = new Date()): Promise<{ cancelled: number }> {
+  const due = await ordersRepository.unpaidOnlineDue(db, now);
+  let cancelled = 0;
+  for (const id of due) {
+    const done = await db.transaction(async (tx) => {
+      const order = await ordersRepository.lockOrder(tx, id);
+      if (order?.status !== "placed" || order.paymentMethod !== "online") return false;
+      if (!order.onlinePayBy || order.onlinePayBy > now) return false;
+      const status = onlinePayments.onlinePaymentOf(
+        order,
+        await onlinePaymentsRepository.lockIntentsOfOrder(tx, order.id),
+        now,
+      )?.status;
+      if (status === "paid") return false;
+      const reason = "Not paid online in time";
+      await ordersRepository.updateOrder(tx, order.id, {
+        status: "cancelled",
+        cancelledAt: now,
+        cancelReason: reason,
+      });
+      await ordersRepository.addEvent(tx, {
+        id: newId(),
+        orderId: order.id,
+        status: "cancelled",
+        note: reason,
+        actorId: null,
+      });
+      const context = systemContext(`order-unpaid:${order.id}`);
+      await audit.record(tx, context, {
+        action: "order.cancelled",
+        entityType: "order",
+        entityId: order.id,
+        branchId: order.branchId,
+        before: { status: order.status },
+        after: { status: "cancelled", number: order.number },
+        reason,
+      });
+      await onlinePayments.refundOrder(tx, context, order.id, reason);
+      return true;
+    });
+    if (done) cancelled += 1;
+  }
+  return { cancelled };
 }
 
 // ---------------------------------------------------------------------------------------------

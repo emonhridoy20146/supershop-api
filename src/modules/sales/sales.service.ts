@@ -46,6 +46,7 @@ import * as creditLedger from "../credit/credit-ledger.service";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
 import * as giftCardsService from "../stored-value/gift-cards.service";
+import * as onlinePayments from "../online-payments/intents.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
@@ -663,8 +664,45 @@ async function createInTransaction(
     campaignCodes: body.payments.map((payment) =>
       "campaignCode" in payment ? (payment.campaignCode ?? null) : null,
     ),
+    intentIds: body.payments.map((payment) =>
+      "intentId" in payment ? (payment.intentId ?? null) : null,
+    ),
   });
   return soldAt;
+}
+
+/**
+ * POS-25 (D-170): each `bangla_qr` payment that names a QR consumes it; where the branch has a
+ * dynamic QR merchant account, a counter sale made online must name one.
+ */
+async function qrReferences(tx: Tx, input: SaleWrite): Promise<Map<number, string>> {
+  const refs = new Map<number, string>();
+  const dynamic =
+    input.channel === "pos" && !input.offline
+      ? await getSetting("payments.banglaQrMerchant", input.branchId, tx)
+      : null;
+  for (const [index, payment] of input.result.payments.entries()) {
+    if (payment.method !== "bangla_qr") continue;
+    const intentId = input.intentIds?.[index] ?? null;
+    if (intentId) {
+      refs.set(
+        index,
+        await onlinePayments.consumeForSale(tx, {
+          intentId,
+          branchId: input.branchId,
+          amountPaisa: payment.amountPaisa,
+          saleId: input.body.id,
+        }),
+      );
+    } else if (dynamic) {
+      throw ruleError(
+        BUSINESS_RULES.PAYMENT_INTENT_INVALID,
+        "Show the bill's Bangla QR and take the payment it confirms",
+        { paymentIndex: index },
+      );
+    }
+  }
+  return refs;
 }
 
 /** Everything `writeSale` needs: the priced sale and where it is made. */
@@ -684,6 +722,8 @@ export interface SaleWrite {
   };
   /** The wallet campaign code entered with each payment, in payment order (PRC-14). */
   readonly campaignCodes: readonly (string | null)[];
+  /** POS-25 (D-170): the paid dynamic Bangla QR of each payment, in payment order. */
+  readonly intentIds?: readonly (string | null)[];
   /** POS-24: serials named per client line id (counter sales must name them). */
   readonly serialsByLine?: ReadonlyMap<string, readonly string[]>;
   readonly soldAt: Date;
@@ -897,6 +937,9 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
     createdBy: context.actor.id,
     payments: result.payments.filter((payment) => payment.method === "gift_card"),
   });
+  // POS-25 (D-170): a Bangla QR payment is the paid QR made for it; it keeps the QR's
+  // transaction id as its reference.
+  const qrRefs = await qrReferences(tx, input);
   let giftCardIndex = 0;
   await salesRepository.insertPayments(
     tx,
@@ -905,7 +948,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       const reference =
         payment.method === "gift_card"
           ? (giftCardRefs[giftCardIndex++] ?? null)
-          : payment.reference;
+          : (qrRefs.get(index) ?? payment.reference);
       return {
         id: newId(),
         soldAt,

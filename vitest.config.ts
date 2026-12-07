@@ -26,6 +26,10 @@ export default defineConfig({
       CORS_ORIGINS: "http://localhost:3000",
       LOG_LEVEL: "silent",
       STORAGE_DIR: path.join(os.tmpdir(), "supershop-test-storage"),
+      BKASH_MODE: "fake",
+      NAGAD_MODE: "fake",
+      SSLCOMMERZ_MODE: "fake",
+      BANGLA_QR_CALLBACK_SECRET: "test-bangla-qr-callback-secret",
     },
   },
 });

@@ -1,5 +1,5 @@
 import type { OrderStatus } from "@supershop/shared";
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { codDeposits, orderEvents, orderItems, orders, terminals, users } from "../../db/schema";
 
@@ -9,6 +9,22 @@ export type OrderItemRow = typeof orderItems.$inferSelect;
 export async function lockOrder(tx: Tx, id: string): Promise<OrderRow | undefined> {
   const [row] = await tx.select().from(orders).where(eq(orders.id, id)).for("update");
   return row;
+}
+
+/** ONL-14: orders to be paid online still placed after their pay-by time. */
+export async function unpaidOnlineDue(database: DbOrTx, now: Date): Promise<string[]> {
+  const rows = await database
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.paymentMethod, "online"),
+        eq(orders.status, "placed"),
+        lte(orders.onlinePayBy, now),
+      ),
+    )
+    .limit(200);
+  return rows.map((row) => row.id);
 }
 
 export async function findOrder(database: DbOrTx, id: string): Promise<OrderRow | undefined> {

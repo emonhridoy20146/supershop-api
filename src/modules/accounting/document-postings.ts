@@ -26,6 +26,8 @@ export const PAYMENT_ACCOUNT: Readonly<Record<PaymentMethod, SystemAccountKey>> 
   store_credit: "store_credit",
   gift_card: "gift_card_liability",
   cod: "cod_receivable",
+  /** D-170: the order's gateway prepayment, held until the order is billed. */
+  online: "order_prepayments",
 };
 
 function byAccount(

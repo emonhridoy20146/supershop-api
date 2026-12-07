@@ -247,6 +247,8 @@ export const orders = pgTable(
     packedAt: timestamptz(),
     deliveredAt: timestamptz(),
     cancelledAt: timestamptz(),
+    /** ONL-14 (D-170): an order to be paid online is cancelled if still unpaid at this time. */
+    onlinePayBy: timestamptz(),
     /** Staff who keyed a phone, WhatsApp or Facebook order (ONL-12). */
     enteredBy: uuid().references(() => users.id, restrict),
     createdAt: createdAt(),

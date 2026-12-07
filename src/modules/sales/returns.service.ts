@@ -46,6 +46,7 @@ import * as creditLedgerRepository from "../credit/credit-ledger.repository";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
 import * as giftCardsService from "../stored-value/gift-cards.service";
+import * as onlinePayments from "../online-payments/intents.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import { canSeeDetails } from "../customers/customers.service";
@@ -646,6 +647,17 @@ export async function writeReturn(
       amountPaisa: refund.amountPaisa,
     })),
   );
+  // ONL-14 (D-170): an online prepayment goes back through its gateway (sent after commit).
+  const onlineRefund = plan.refunds
+    .filter((refund) => refund.againstMethod === "online" && refund.to === "original_method")
+    .reduce((sum, refund) => addPaisa(paisa(sum), paisa(refund.amountPaisa)), paisa(0));
+  if (onlineRefund > 0) {
+    await onlinePayments.refundForReturn(tx, context, {
+      saleId,
+      returnId: body.id,
+      amountPaisa: onlineRefund,
+    });
+  }
   // WMS-11: the returned units' serials come back (in stock, or held as returned).
   await serials.takeBack(tx, context, {
     branchId,

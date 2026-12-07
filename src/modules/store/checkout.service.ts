@@ -30,6 +30,8 @@ import {
   type StoreQuoteDto,
   type StoreSlotDto,
   type StoreZoneDto,
+  type OrderOnlinePaymentDto,
+  type OrderPaymentMethod,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { findSession } from "../auth/session.repository";
@@ -55,6 +57,9 @@ import {
   zoneServing,
 } from "./catalog.service";
 import * as storeRepository from "./store.repository";
+import * as onlinePayments from "../online-payments/intents.service";
+
+const MS_PER_MINUTE = 60_000;
 
 const CART_DAYS = 30;
 
@@ -160,7 +165,7 @@ export interface CheckoutInput {
   readonly address?: StoreAddress | undefined;
   readonly slotId?: string | undefined;
   readonly slotDate?: string | undefined;
-  readonly paymentMethod: "cod" | "credit";
+  readonly paymentMethod: OrderPaymentMethod;
   readonly couponCodes: readonly string[];
   readonly pointsToRedeem: number;
   readonly note?: string | undefined;
@@ -224,6 +229,13 @@ export async function evaluate(
   if (!(await isOnline(input.branchId, database))) {
     add("branch_offline", "This branch does not take online orders");
     return empty();
+  }
+  // ONL-14 (D-170): paying online needs a gateway the branch offers and this server has.
+  if (
+    input.paymentMethod === "online" &&
+    (await onlinePayments.gatewaysOf(input.branchId, database)).length === 0
+  ) {
+    add("online_payment_unavailable", "This branch does not take online payment");
   }
   const lines =
     input.lines?.map((line) => ({ id: newId(), ...line })) ??
@@ -429,6 +441,7 @@ function orderDto(
   names: Map<string, string>,
   slot: { startTime: string; endTime: string } | null,
   deliveryVat: { deliveryVatRateBp: number; deliveryVatPaisa: number },
+  onlinePayment: OrderOnlinePaymentDto | null,
 ): StoreOrderDto {
   const { order, items } = found;
   return {
@@ -438,6 +451,7 @@ function orderDto(
     branch,
     fulfilment: order.fulfilment,
     paymentMethod: order.paymentMethod,
+    onlinePayment,
     address: (order.address as StoreAddress | null) ?? null,
     slotDate: order.slotDate,
     slot,
@@ -487,6 +501,7 @@ export async function orderOf(customerId: string, orderId: string): Promise<Stor
       ? { startTime: slotRow.startTime.slice(0, 5), endTime: slotRow.endTime.slice(0, 5) }
       : null,
     await deliveryVatOf(found.order),
+    (await onlinePayments.onlinePaymentsOf(db, [found.order])).get(found.order.id) ?? null,
   );
 }
 
@@ -619,6 +634,15 @@ export async function placeOrder(
       couponCode: input.input.couponCodes[0] ?? null,
       note: input.input.note ?? null,
       placedAt: input.now,
+      // ONL-14 (D-170): unpaid after this, the order is cancelled.
+      onlinePayBy:
+        input.input.paymentMethod === "online"
+          ? new Date(
+              input.now.getTime() +
+                (await getSetting("payments.onlinePaymentMinutes", input.input.branchId, tx)) *
+                  MS_PER_MINUTE,
+            )
+          : null,
       enteredBy: input.enteredBy,
     },
     priced.lines.map((line, index) => ({

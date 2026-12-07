@@ -4,6 +4,8 @@ import { z } from "zod";
 const blankIsUnset = <T extends z.ZodType>(inner: T) =>
   z.preprocess((value) => (value === "" ? undefined : value), inner);
 
+const GATEWAY_MODES = ["none", "fake", "sandbox", "live"] as const;
+
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -63,10 +65,47 @@ const schema = z.object({
   WHATSAPP_APP_SECRET: blankIsUnset(z.string().min(1).optional()),
   /** Answers Meta's webhook verification. */
   WHATSAPP_VERIFY_TOKEN: blankIsUnset(z.string().min(8).optional()),
+  /**
+   * INT-01 (D-170): where gateways send the customer back and post their notifications: this
+   * API's address as the internet sees it.
+   */
+  PUBLIC_API_URL: z.url().default("http://localhost:4000"),
+  /**
+   * INT-01 gateways. `none` = not offered; `fake` = development and tests only (pays when told
+   * to, never moves money); `sandbox` = the gateway's test system; `live` = real money.
+   */
+  BKASH_MODE: z.enum(GATEWAY_MODES).default("none"),
+  BKASH_APP_KEY: blankIsUnset(z.string().min(1).optional()),
+  BKASH_APP_SECRET: blankIsUnset(z.string().min(1).optional()),
+  BKASH_USERNAME: blankIsUnset(z.string().min(1).optional()),
+  BKASH_PASSWORD: blankIsUnset(z.string().min(1).optional()),
+  NAGAD_MODE: z.enum(GATEWAY_MODES).default("none"),
+  NAGAD_MERCHANT_ID: blankIsUnset(z.string().min(1).optional()),
+  /** The merchant's Nagad account number (01XXXXXXXXX). */
+  NAGAD_MERCHANT_NUMBER: blankIsUnset(z.string().min(11).optional()),
+  /** PEM or bare base64 keys; `\n` in the value stands for line breaks. */
+  NAGAD_MERCHANT_PRIVATE_KEY: blankIsUnset(z.string().min(20).optional()),
+  NAGAD_PG_PUBLIC_KEY: blankIsUnset(z.string().min(20).optional()),
+  SSLCOMMERZ_MODE: z.enum(GATEWAY_MODES).default("none"),
+  SSLCOMMERZ_STORE_ID: blankIsUnset(z.string().min(1).optional()),
+  SSLCOMMERZ_STORE_PASSWORD: blankIsUnset(z.string().min(1).optional()),
+  /**
+   * INT-02: the shared secret the Bangla QR acquirer signs its payment callbacks with
+   * (HMAC-SHA256 of the raw body, hex, in `X-Signature`). Unset: callbacks are refused and the
+   * cashier confirms QR payments with the transaction id.
+   */
+  BANGLA_QR_CALLBACK_SECRET: blankIsUnset(z.string().min(16).optional()),
 });
 
 const REQUIRED_FOR: readonly {
-  readonly key: "SMS_FALLBACK_PROVIDER" | "EMAIL_PROVIDER" | "PUSH_PROVIDER" | "WHATSAPP_PROVIDER";
+  readonly key:
+    | "SMS_FALLBACK_PROVIDER"
+    | "EMAIL_PROVIDER"
+    | "PUSH_PROVIDER"
+    | "WHATSAPP_PROVIDER"
+    | "BKASH_MODE"
+    | "NAGAD_MODE"
+    | "SSLCOMMERZ_MODE";
   readonly value: string;
   readonly needs: readonly (keyof z.infer<typeof schema>)[];
 }[] = [
@@ -96,6 +135,33 @@ const REQUIRED_FOR: readonly {
       "WHATSAPP_VERIFY_TOKEN",
     ],
   },
+  ...(["sandbox", "live"] as const).flatMap((value) => [
+    {
+      key: "BKASH_MODE" as const,
+      value,
+      needs: [
+        "BKASH_APP_KEY",
+        "BKASH_APP_SECRET",
+        "BKASH_USERNAME",
+        "BKASH_PASSWORD",
+      ] as const,
+    },
+    {
+      key: "NAGAD_MODE" as const,
+      value,
+      needs: [
+        "NAGAD_MERCHANT_ID",
+        "NAGAD_MERCHANT_NUMBER",
+        "NAGAD_MERCHANT_PRIVATE_KEY",
+        "NAGAD_PG_PUBLIC_KEY",
+      ] as const,
+    },
+    {
+      key: "SSLCOMMERZ_MODE" as const,
+      value,
+      needs: ["SSLCOMMERZ_STORE_ID", "SSLCOMMERZ_STORE_PASSWORD"] as const,
+    },
+  ]),
 ];
 
 const checked = schema.superRefine((value, ctx) => {
@@ -125,6 +191,17 @@ const checked = schema.superRefine((value, ctx) => {
           code: "custom",
           path: [key],
           message: "use a real provider or none in production",
+        });
+      }
+    }
+  }
+  if (value.NODE_ENV === "production") {
+    for (const key of ["BKASH_MODE", "NAGAD_MODE", "SSLCOMMERZ_MODE"] as const) {
+      if (value[key] === "fake") {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "the fake gateway never takes money: use sandbox, live or none",
         });
       }
     }

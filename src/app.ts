@@ -133,6 +133,12 @@ import {
   publicGiftCardsRouter,
   walletsRouter,
 } from "./modules/stored-value/stored-value.routes";
+import {
+  banglaQrWebhookRouter,
+  gatewayCallbacksRouter,
+  onlinePaymentsRouter,
+  publicOrderPaymentsRouter,
+} from "./modules/online-payments/online-payments.routes";
 import { tiersRouter } from "./modules/crm/tiers.routes";
 import {
   consentsRouter,
@@ -264,7 +270,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(helmet());
   app.use(cors({ origin: env.CORS_ORIGINS, credentials: true }));
   // Provider webhooks need the raw body to check signatures: mounted before the JSON parser.
+  app.use("/api/v1/webhooks/bangla-qr", banglaQrWebhookRouter);
   app.use("/api/v1/webhooks", webhooksRouter);
+  // Gateways post the customer back from their own origin; nothing they send is trusted (D-170).
+  app.use("/api/v1/public/payments", gatewayCallbacksRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
   app.use(originCheck(env.CORS_ORIGINS));
@@ -413,6 +422,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/referrals", referralsRouter);
   app.use("/api/v1/gift-cards", giftCardsRouter);
   app.use("/api/v1/wallets", walletsRouter);
+  app.use("/api/v1/online-payments", onlinePaymentsRouter);
+  app.use("/api/v1/public/order-payments", publicOrderPaymentsRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);
