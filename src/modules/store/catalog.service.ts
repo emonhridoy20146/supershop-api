@@ -12,7 +12,9 @@ import {
   showsImagesOnline,
   subtractPaisa,
   paisa,
+  pointInPolygon,
   vatFromInclusive,
+  type GeoPoint,
   type CartCharge,
   type PosCatalogItemDto,
   type PricingPromotion,
@@ -46,12 +48,13 @@ export async function deliveryCharge(
   id: string,
   feePaisa: number,
   database: DbOrTx = db,
+  name = "Home delivery",
 ): Promise<CartCharge> {
   const shop = await findBusiness(database);
   return {
     id,
     type: "delivery",
-    name: "Home delivery",
+    name,
     amountPaisa: feePaisa,
     vatRateBp: shop?.defaultVatRateBp ?? 0,
   };
@@ -99,6 +102,7 @@ export function zoneDto(
     name: row.name,
     areas: row.areas,
     postcodes: row.postcodes,
+    polygon: row.polygon ?? null,
     feePaisa: row.feePaisa,
     minOrderPaisa: row.minOrderPaisa,
     express: row.expressEnabled
@@ -116,8 +120,9 @@ export async function zones(branchId: string): Promise<StoreZoneDto[]> {
 const norm = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
 
 /**
- * The zone that serves an address (ONL-03, ONL-35): by area (union/ward/area) name, else by
- * upazila/thana name, else by postcode.
+ * The zone that serves an address (ONL-03, ONL-35, INT-11): a zone drawn on the map that holds
+ * the address's pin, else by area (union/ward/area) name, else by upazila/thana name, else by
+ * postcode.
  */
 export function zoneServing(
   zoneRows: readonly StoreZoneDto[],
@@ -125,8 +130,14 @@ export function zoneServing(
     area?: string | undefined;
     upazila?: string | undefined;
     postcode?: string | undefined;
+    location?: GeoPoint | undefined;
   },
 ): StoreZoneDto | null {
+  const pin = address.location;
+  if (pin) {
+    const drawn = zoneRows.find((zone) => zone.polygon && pointInPolygon(pin, zone.polygon));
+    if (drawn) return drawn;
+  }
   for (const place of [address.area, address.upazila]) {
     if (!place) continue;
     const wanted = norm(place);
@@ -145,10 +156,16 @@ export async function matchZone(query: {
   area?: string | undefined;
   upazila?: string | undefined;
   postcode?: string | undefined;
+  lat?: number | undefined;
+  lng?: number | undefined;
 }): Promise<StoreZoneDto | null> {
   const online = (await branches()).map((branch) => branch.id);
   const rows = (await storeRepository.zonesOf(db, online)).map(zoneDto);
-  return zoneServing(rows, query);
+  const { lat, lng, ...place } = query;
+  return zoneServing(
+    rows,
+    lat !== undefined && lng !== undefined ? { ...place, location: { lat, lng } } : place,
+  );
 }
 
 const timeOf = (value: string) => value.slice(0, 5);

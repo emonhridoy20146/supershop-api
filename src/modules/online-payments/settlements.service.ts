@@ -14,6 +14,7 @@ import {
   CONFLICT_REASONS,
   formatBDT,
   paisa,
+  subtractPaisa,
   type GatewayReconciliationDto,
   type GatewaySettlementDto,
   type PaymentIntentProvider,
@@ -418,7 +419,10 @@ export async function reconciliation(
         refundedPaisa: Number(r?.refundedPaisa ?? 0),
         settledGrossPaisa: Number(s?.grossPaisa ?? 0),
         feePaisa: Number(s?.feePaisa ?? 0),
-        unsettledPaisa: Number(p?.unsettledPaisa ?? 0) - Number(r?.unsettledPaisa ?? 0),
+        unsettledPaisa: subtractPaisa(
+          paisa(Number(p?.unsettledPaisa ?? 0)),
+          paisa(Number(r?.unsettledPaisa ?? 0)),
+        ),
         unsettledCount: p?.unsettledCount ?? 0,
         overdueCount: p?.overdueCount ?? 0,
       };

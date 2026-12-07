@@ -39,6 +39,9 @@ import {
   type PricingResult,
   type SmsTemplateKey,
   type SortSpec,
+  type OrderFulfilment,
+  distanceMetres,
+  geoPointSchema,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
@@ -56,6 +59,7 @@ import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
 import * as onlinePayments from "../online-payments/intents.service";
+import * as courierBookings from "../couriers/bookings.service";
 import * as onlinePaymentsRepository from "../online-payments/online-payments.repository";
 import * as onlinePaymentsLinks from "../online-payments/pay-links";
 import { getSetting } from "../org/settings.service";
@@ -107,6 +111,10 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
       : Promise.resolve(null),
   ]);
   const [assigned, entered, requester] = people;
+  // INT-11 (D-171): how far the pinned address is from the shop, for the rider and the courier.
+  const pin = geoPointSchema.safeParse((order.address as { location?: unknown } | null)?.location);
+  const distanceM =
+    pin.success && branch?.location ? distanceMetres(branch.location, pin.data) : null;
   const rejectedPaisa = order.saleId ? await ordersRepository.codReducedOf(db, order.saleId) : 0;
   const variantOf = (id: string) => {
     const variant = variants.get(id);
@@ -134,6 +142,11 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     contactPhone: order.contactPhone,
     fulfilment: order.fulfilment,
     address: order.address,
+    distanceM,
+    courier:
+      order.fulfilment === "courier"
+        ? ((await courierBookings.ofOrders(db, [order.id])).get(order.id) ?? null)
+        : null,
     zone: zone ? { id: zone.id, name: zone.name } : null,
     slotDate: order.slotDate,
     slot: slot
@@ -240,7 +253,7 @@ export async function list(
     sort: SortSpec<"placedAt" | "slotDate">;
     branchId?: string | undefined;
     status?: OrderStatus | "open" | undefined;
-    fulfilment?: "delivery" | "pickup" | undefined;
+    fulfilment?: OrderFulfilment | undefined;
     source?: string | undefined;
     assignedTo?: string | undefined;
     from?: string | undefined;
@@ -530,7 +543,16 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
   );
   const rules = await snapshot.pricingRules(tx, { branchId: order.branchId, userId: null });
   const charges =
-    order.deliveryFeePaisa > 0 ? [await deliveryCharge(newId(), order.deliveryFeePaisa, tx)] : [];
+    order.deliveryFeePaisa > 0
+      ? [
+          await deliveryCharge(
+            newId(),
+            order.deliveryFeePaisa,
+            tx,
+            order.fulfilment === "courier" ? "Courier delivery" : undefined,
+          ),
+        ]
+      : [];
   const cart = (payments: CartPayment[]): PricingCart => ({
     branchId: order.branchId,
     channel: "online",
@@ -565,7 +587,12 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
     ...points,
     ...(prepaid > 0 ? [{ method: "online" as const, amountPaisa: prepaid }] : []),
     ...(rest > 0
-      ? [{ method: order.paymentMethod === "credit" ? ("credit" as const) : ("cod" as const), amountPaisa: rest }]
+      ? [
+          {
+            method: order.paymentMethod === "credit" ? ("credit" as const) : ("cod" as const),
+            amountPaisa: rest,
+          },
+        ]
       : []),
   ];
   const result = price(payments);
@@ -732,7 +759,9 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
     if (current.fulfilment !== "delivery") {
       throw conflictError(
         CONFLICT_REASONS.INVALID_STATE,
-        "A pickup order is handed over, not sent out",
+        current.fulfilment === "courier"
+          ? "A courier parcel goes out when the courier picks it up"
+          : "A pickup order is handed over, not sent out",
         {
           status: current.status,
         },
@@ -782,6 +811,14 @@ export async function deliver(
   const order = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertMove(current, "delivered");
+    if (current.fulfilment === "courier") {
+      // ONL-18 (D-171): the courier's own tracking says when a parcel is delivered.
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        "The courier's tracking marks a parcel delivered",
+        { status: current.status },
+      );
+    }
     if (current.fulfilment === "delivery" && current.status !== "out_for_delivery") {
       throw conflictError(CONFLICT_REASONS.INVALID_STATE, "Send the order out for delivery first", {
         status: current.status,
@@ -995,6 +1032,17 @@ export async function takeBack(
     if (!order.saleId || !order.saleSoldAt) {
       throw new AppError("INTERNAL", "a packed order without its sale");
     }
+    // ONL-18 (D-171): a parcel still with the courier cannot come back into stock yet.
+    if (order.fulfilment === "courier" && order.status !== "delivered") {
+      const parcel = (await courierBookings.ofOrders(tx, [order.id])).get(order.id);
+      if (parcel && !["returned", "cancelled", "failed"].includes(parcel.status)) {
+        throw conflictError(
+          CONFLICT_REASONS.INVALID_STATE,
+          "The parcel is still with the courier: cancel the booking or wait for its return",
+          { status: order.status, courierStatus: parcel.status },
+        );
+      }
+    }
     const items = await returnsRepository.lockItems(tx, order.saleId, order.saleSoldAt);
     const lines = items
       .filter((item) => item.qtyMilli > item.returnedMilli)
@@ -1122,6 +1170,14 @@ export async function settleCod(
         throw ruleError(
           BUSINESS_RULES.SHIFT_NOT_OPEN,
           `Order ${order.number} belongs to another branch`,
+        );
+      }
+      if (order.fulfilment === "courier") {
+        // ONL-18, INT-03 (D-171): a courier pays its cash in with its remittance.
+        throw conflictError(
+          CONFLICT_REASONS.INVALID_STATE,
+          `Order ${order.number}'s cash comes with the courier's remittance`,
+          { status: order.status },
         );
       }
       if (order.status !== "delivered" || (order.codCollectedPaisa ?? 0) <= 0) {

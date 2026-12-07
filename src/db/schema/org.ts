@@ -6,6 +6,7 @@ import {
   DOCUMENT_TYPES,
   VAT_REGISTRATION_TYPES,
   TERMINAL_TYPE_VALUES,
+  type GeoPoint,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -171,6 +172,8 @@ export const branches = pgTable(
     code: text().notNull().unique("branches_code_uq"),
     name: text().notNull(),
     address: text(),
+    /** INT-11 (D-171): the shop's pin, for distances to customers and courier pickups. */
+    location: jsonb().$type<GeoPoint>(),
     phone: text(),
     email: text(),
     openingHours: jsonb().$type<OpeningHoursDay[]>().notNull().default([]),

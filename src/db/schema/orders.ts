@@ -4,6 +4,7 @@ import {
   DELIVERY_SPEEDS,
   ORDER_RETURN_REASONS,
   ORDER_FULFILMENTS,
+  type GeoPolygon,
   ORDER_ITEM_STATUSES,
   ORDER_PAYMENT_METHODS,
   ORDER_SOURCES,
@@ -75,6 +76,8 @@ export const deliveryZones = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** INT-11 (D-171): the zone drawn on the map; a pinned address inside it is served. */
+    polygon: jsonb().$type<GeoPolygon>(),
     feePaisa: paisaColumn().notNull(),
     minOrderPaisa: paisaColumn().notNull().default(0),
     /** ONL-21: express delivery here: fee + surcharge, within the minutes. */

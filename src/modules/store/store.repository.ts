@@ -1,4 +1,4 @@
-import type { SubstitutionPreference } from "@supershop/shared";
+import type { GeoPoint, SubstitutionPreference } from "@supershop/shared";
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
@@ -20,9 +20,10 @@ export async function activeBranches(database: DbOrTx) {
     name: string;
     address: string | null;
     phone: string | null;
+    location: GeoPoint | null;
     zones: number;
   }>(sql`
-    select b.id, b.code, b.name, b.address, b.phone,
+    select b.id, b.code, b.name, b.address, b.phone, b.location,
       (select count(*) from delivery_zones z where z.branch_id = b.id and z.is_active)::int as zones
     from branches b where b.is_active order by b.code`);
   return result.rows;

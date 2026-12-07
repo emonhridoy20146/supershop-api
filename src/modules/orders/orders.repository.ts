@@ -1,4 +1,4 @@
-import type { OrderStatus } from "@supershop/shared";
+import type { OrderFulfilment, OrderStatus } from "@supershop/shared";
 import { and, asc, desc, eq, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { codDeposits, orderEvents, orderItems, orders, terminals, users } from "../../db/schema";
@@ -89,7 +89,7 @@ export async function eventsOf(database: DbOrTx, orderId: string) {
 export interface OrderListFilters {
   readonly branchIds: readonly string[] | "all";
   readonly status?: OrderStatus | "open" | undefined;
-  readonly fulfilment?: "delivery" | "pickup" | undefined;
+  readonly fulfilment?: OrderFulfilment | undefined;
   readonly source?: string | undefined;
   readonly assignedTo?: string | undefined;
   readonly from?: string | undefined;

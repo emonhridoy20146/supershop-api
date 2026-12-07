@@ -785,6 +785,13 @@
       "when": 1796643711291,
       "tag": "0111_online_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1796645639020,
+      "tag": "0112_couriers_maps",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,432 @@
+import { and, eq } from "drizzle-orm";
+import request from "supertest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../../app";
+import { db } from "../../db/client";
+import {
+  accounts,
+  courierBookings,
+  journalEntries,
+  journalLines,
+  notifications,
+  orders,
+} from "../../db/schema";
+import { newId } from "../../lib/ids";
+import { resetRateLimits } from "../../middleware/rate-limit";
+import { buildTerminal, systemRole } from "../../test/builders";
+import { actor } from "../inventory/doc-test-helpers";
+import { refuseNextFakeParcel, setFakeParcel } from "../integrations/couriers/fake";
+import { devOutbox } from "../sms/provider";
+import { onlineShop, shopper, type Headers } from "../store/test-support";
+import { trackDue } from "./bookings.service";
+
+const app = createApp();
+const WEBHOOK_SECRET = "test-courier-webhook-secret-0001";
+const MINUTE = 60_000;
+// A pin in Mirpur, Dhaka; the shop is at Satmatha, Bogura.
+const MIRPUR = { lat: 23.8069, lng: 90.3687 };
+const SATMATHA = { lat: 24.8465, lng: 89.3773 };
+
+beforeAll(async () => {
+  for (const role of ["customer", "picker", "manager"] as const) await systemRole(db, role);
+});
+beforeEach(() => resetRateLimits());
+
+async function journalOf(sourceType: string, sourceId: string) {
+  const rows = await db
+    .select({
+      key: accounts.systemKey,
+      code: accounts.code,
+      debit: journalLines.debitPaisa,
+      credit: journalLines.creditPaisa,
+    })
+    .from(journalLines)
+    .innerJoin(journalEntries, eq(journalEntries.id, journalLines.journalEntryId))
+    .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+    .where(and(eq(journalEntries.sourceType, sourceType), eq(journalEntries.sourceId, sourceId)));
+  const net: Record<string, number> = {};
+  for (const row of rows) {
+    const key = row.key ?? row.code;
+    net[key] = (net[key] ?? 0) + row.debit - row.credit;
+  }
+  return net;
+}
+
+async function setting(headers: Headers, key: string, value: unknown, branchId: string) {
+  const res = await request(app)
+    .put(`/api/v1/settings/${key}`)
+    .set(headers)
+    .send({ value, branchId });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+}
+
+const DHAKA_ADDRESS = {
+  line: "House 12, Road 3",
+  area: "Mirpur 10",
+  district: "Dhaka",
+  postcode: "1216",
+  location: MIRPUR,
+};
+
+/** An online shop sending parcels by Steadfast and Pathao, out-of-district fee ৳130.50. */
+async function courierShop() {
+  const shop = await onlineShop();
+  const customer = await shopper();
+  const picker = await actor({ roles: ["picker"], branchIds: [shop.branch.id] }, shop.branch.id);
+  const { owner } = shop;
+  const checkout = async (address: object = DHAKA_ADDRESS, fulfilment = "courier") => {
+    await request(app)
+      .put("/api/v1/store/cart")
+      .set(customer)
+      .send({
+        branchId: shop.branch.id,
+        lines: [{ variantId: shop.oil.variant.id, qtyMilli: 1_000 }],
+      })
+      .expect(200);
+    return request(app).post("/api/v1/store/checkout").set(customer).send({
+      id: newId(),
+      branchId: shop.branch.id,
+      fulfilment,
+      paymentMethod: "cod",
+      address,
+    });
+  };
+  const move = (headers: Headers, id: string, action: string, body: object = {}) =>
+    request(app).post(`/api/v1/orders/${id}/${action}`).set(headers).send(body);
+  const packed = async () => {
+    const placed = await checkout();
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    const id = placed.body.data.id as string;
+    const confirmed = await move(owner.headers, id, "confirm");
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
+    await move(picker.headers, id, "start-picking").expect(200);
+    const itemId = confirmed.body.data.items[0].id as string;
+    await move(picker.headers, id, "pick", { lines: [{ itemId, pickedMilli: 1_000 }] }).expect(200);
+    const done = await move(picker.headers, id, "pack");
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    return done.body.data as { id: string; number: string; codDuePaisa: number };
+  };
+  const book = (orderId: string, courier = "steadfast", id = newId()) =>
+    request(app)
+      .post("/api/v1/couriers/bookings")
+      .set(owner.headers)
+      .send({ id, orderId, courier, weightGrams: 1_200, instructions: "Call before coming" });
+  const order = async (id: string) =>
+    (await request(app).get(`/api/v1/orders/${id}`).set(owner.headers).expect(200)).body.data;
+  return { shop, owner, customer, picker, checkout, move, packed, book, order };
+}
+
+async function enableCouriers(s: Awaited<ReturnType<typeof courierShop>>) {
+  const branchId = s.shop.branch.id;
+  await setting(s.owner.headers, "online.couriers", ["steadfast", "pathao"], branchId);
+  await setting(s.owner.headers, "online.courierHomeDistrict", "Bogura", branchId);
+  await setting(s.owner.headers, "online.courierFeeOutsidePaisa", 13_050, branchId);
+}
+
+const webhook = (courier: string, body: object, secret = WEBHOOK_SECRET) =>
+  request(app)
+    .post(`/api/v1/webhooks/couriers/${courier}`)
+    .set("Authorization", `Bearer ${secret}`)
+    .send(body);
+
+describe("courier parcels for out-of-area orders (ONL-18, INT-03, D-171)", () => {
+  it("charges by district, books, tracks to delivery and takes the cash in with the remittance", async () => {
+    const s = await courierShop();
+    const branchId = s.shop.branch.id;
+
+    // Not offered yet: the checkout says so.
+    const refused = await s.checkout();
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toContain("courier_unavailable");
+    await enableCouriers(s);
+    const noDistrict = await s.checkout({ line: "House 1", area: "Mirpur 10" });
+    expect(JSON.stringify(noDistrict.body)).toContain("Choose the district");
+
+    // Out of the home district: ৳130.50; the shop's pin gives the distance.
+    await request(app)
+      .patch(`/api/v1/branches/${branchId}`)
+      .set(s.owner.headers)
+      .send({ location: SATMATHA })
+      .expect(200);
+    const placed = await s.checkout();
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    expect(placed.body.data).toMatchObject({
+      fulfilment: "courier",
+      deliveryFeePaisa: 13_050,
+      totalPaisa: 36_050,
+    });
+    const placedOrder = await s.order(placed.body.data.id as string);
+    expect(placedOrder.address).toMatchObject({ district: "Dhaka", location: MIRPUR });
+    expect(placedOrder.distanceM).toBeGreaterThan(150_000);
+    expect(placedOrder.deliverBy).toBeTruthy();
+    await s
+      .move(s.owner.headers, placedOrder.id as string, "cancel", { reason: "Test" })
+      .expect(200);
+
+    const packed = await s.packed();
+    expect(packed.codDuePaisa).toBe(36_050);
+    // Not sent out or delivered by our own riders.
+    const dispatched = await s.move(s.owner.headers, packed.id, "dispatch");
+    expect(dispatched.status).toBe(409);
+    expect(dispatched.body.error.message).toContain("courier picks it up");
+    const delivered = await s.move(s.owner.headers, packed.id, "deliver", {
+      codCollectedPaisa: 36_050,
+    });
+    expect(delivered.status).toBe(409);
+
+    // A courier the branch does not use is refused; Steadfast books, collecting whole taka.
+    const redx = await s.book(packed.id, "redx");
+    expect(redx.body.error.details.rule).toBe("COURIER_UNAVAILABLE");
+    const bookingId = newId();
+    const booked = await s.book(packed.id, "steadfast", bookingId);
+    expect(booked.status, JSON.stringify(booked.body)).toBe(201);
+    expect(booked.body.data).toMatchObject({
+      status: "booked",
+      courier: "steadfast",
+      codPaisa: 36_000,
+      weightGrams: 1_200,
+      recipient: { phone: expect.any(String), district: "Dhaka" },
+    });
+    const consignment = booked.body.data.consignmentId as string;
+    // The fake courier's ids start with its name: "STEADFAST-000001-ab12" matches, "PATHAO-1" not.
+    expect(consignment).toMatch(/^STEADFAST-/);
+    expect((await s.book(packed.id, "steadfast", bookingId)).status).toBe(200);
+    const twice = await s.book(packed.id, "pathao");
+    expect(twice.body.error.details.rule).toBe("COURIER_BOOKING_INVALID");
+
+    const label = await request(app)
+      .get(`/api/v1/couriers/bookings/${bookingId}/label`)
+      .set(s.owner.headers)
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => done(null, Buffer.concat(chunks)));
+      });
+    expect(label.status).toBe(200);
+    expect(label.headers["content-type"]).toBe("application/pdf");
+    expect((label.body as Buffer).subarray(0, 4).toString()).toBe("%PDF");
+    expect((await s.order(packed.id)).courier).toMatchObject({ id: bookingId, status: "booked" });
+
+    // A webhook is only a nudge: without the secret it is refused; with it we ask the courier.
+    setFakeParcel(consignment, { status: "picked_up", note: "Picked up from the shop" });
+    expect(
+      (await webhook("steadfast", { consignment_id: consignment }, "x".repeat(32))).status,
+    ).toBe(401);
+    const nudged = await webhook("steadfast", { consignment_id: consignment });
+    expect(nudged.status).toBe(202);
+    expect(nudged.body.data).toEqual({ received: true });
+    expect((await webhook("steadfast", { consignment_id: "UNKNOWN-1" })).body.data).toEqual({
+      received: false,
+    });
+    expect((await s.order(packed.id)).status).toBe("out_for_delivery");
+    const shippedSms = [...devOutbox()].reverse().find((sent) => sent.text.includes(consignment));
+    expect(shippedSms?.text).toContain("Steadfast");
+
+    // The tracking job finds the delivery; the cash due is owed by the courier now.
+    setFakeParcel(consignment, { status: "delivered", collectedPaisa: 36_000, chargePaisa: 6_000 });
+    const tracked = await trackDue(new Date(Date.now() + 31 * MINUTE));
+    expect(tracked.checked).toBeGreaterThanOrEqual(1);
+    const done = await s.order(packed.id);
+    expect(done).toMatchObject({ status: "delivered", codCollectedPaisa: 36_050 });
+    expect(done.courier).toMatchObject({ status: "delivered", collectedPaisa: 36_000 });
+    // Its cash is not handed in at a till: it comes with the courier's remittance.
+    const till = await buildTerminal(db, { branchId });
+    await request(app)
+      .post("/api/v1/shifts")
+      .set(s.owner.headers)
+      .send({ id: newId(), terminalId: till.id, openingFloatPaisa: 100_000 })
+      .expect(201);
+    const handIn = await request(app)
+      .post("/api/v1/orders/cod-settlements")
+      .set(s.owner.headers)
+      .send({ id: newId(), orderIds: [packed.id] });
+    expect(handIn.status).toBe(409);
+    expect(handIn.body.error.message).toContain("courier's remittance");
+
+    // The remittance: our parcel plus a line that is not ours.
+    const bankId = newId();
+    await request(app)
+      .post("/api/v1/cash-accounts")
+      .set(s.owner.headers)
+      .send({
+        id: bankId,
+        type: "bank",
+        name: `Steadfast payouts ${bankId.slice(-6)}`,
+        branchId,
+        bankName: "City Bank",
+        accountNo: "1100223355",
+      })
+      .expect(201);
+    const reference = `SF-${newId().slice(-8)}`;
+    const body = {
+      id: newId(),
+      courier: "steadfast",
+      paidOn: new Date().toISOString().slice(0, 10),
+      reference,
+      cashAccountId: bankId,
+      netPaisa: 30_500,
+      lines: [
+        { consignmentId: consignment.toLowerCase(), codPaisa: 36_000, feePaisa: 6_000 },
+        { consignmentId: "NOT-OURS-9", codPaisa: 500, feePaisa: 0 },
+      ],
+    };
+    const wrong = await request(app)
+      .post("/api/v1/couriers/remittances")
+      .set(s.owner.headers)
+      .send({ ...body, id: newId(), netPaisa: 30_000 });
+    expect(wrong.body.error.details.rule).toBe("SETTLEMENT_MISMATCH");
+    const created = await request(app)
+      .post("/api/v1/couriers/remittances")
+      .set(s.owner.headers)
+      .send(body);
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.data).toMatchObject({
+      status: "draft",
+      codPaisa: 36_500,
+      feePaisa: 6_000,
+      matchedLines: 1,
+      exceptionLines: 1,
+    });
+    expect(created.body.data.lines.map((line: { match: string }) => line.match)).toEqual([
+      "matched",
+      "unmatched",
+    ]);
+    const again = await request(app)
+      .post("/api/v1/couriers/remittances")
+      .set(s.owner.headers)
+      .send({ ...body, id: newId() });
+    expect(again.status).toBe(409);
+
+    const strict = await request(app)
+      .post(`/api/v1/couriers/remittances/${body.id}/post`)
+      .set(s.owner.headers)
+      .send({});
+    expect(strict.body.error.details.rule).toBe("SETTLEMENT_MISMATCH");
+    const posted = await request(app)
+      .post(`/api/v1/couriers/remittances/${body.id}/post`)
+      .set(s.owner.headers)
+      .send({ acceptExceptions: true, note: "Unknown ৳5 from Steadfast" });
+    expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+    expect(posted.body.data.status).toBe("posted");
+    const journal = await journalOf("courier_remittance", body.id);
+    expect(journal).toMatchObject({
+      cod_receivable: -36_050,
+      courier_charges: 6_000,
+      cash_rounding: 50,
+      other_income: -500,
+    });
+    expect(Object.values(journal).reduce((sum, value) => sum + value, 0)).toBe(0);
+    const [remitted] = await db
+      .select()
+      .from(courierBookings)
+      .where(eq(courierBookings.id, bookingId));
+    expect(remitted?.remittanceId).toBe(body.id);
+    const repost = await request(app)
+      .post(`/api/v1/couriers/remittances/${body.id}/post`)
+      .set(s.owner.headers)
+      .send({ acceptExceptions: true });
+    expect(repost.status).toBe(409);
+
+    const list = await request(app)
+      .get(`/api/v1/couriers/bookings?branchId=${branchId}&unremitted=true`)
+      .set(s.owner.headers);
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body.data.map((row: { id: string }) => row.id)).not.toContain(bookingId);
+  });
+
+  it("keeps a refused booking, cancels one not picked up and brings a returned parcel back", async () => {
+    const s = await courierShop();
+    await enableCouriers(s);
+    const packed = await s.packed();
+
+    refuseNextFakeParcel();
+    const failed = await s.book(packed.id, "pathao");
+    expect(failed.status, JSON.stringify(failed.body)).toBe(201);
+    expect(failed.body.data).toMatchObject({ status: "failed", error: expect.any(String) });
+
+    const first = await s.book(packed.id, "pathao");
+    expect(first.body.data.status).toBe("booked");
+    const cancelled = await request(app)
+      .post(`/api/v1/couriers/bookings/${first.body.data.id as string}/cancel`)
+      .set(s.owner.headers)
+      .send({ reason: "Customer will collect from a friend in Bogura" });
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+    expect(cancelled.body.data.status).toBe("cancelled");
+
+    const second = await s.book(packed.id, "steadfast");
+    const bookingId = second.body.data.id as string;
+    const consignment = second.body.data.consignmentId as string;
+    // Still with the courier: the order cannot come back into stock.
+    const early = await s.move(s.owner.headers, packed.id, "return", {
+      reason: "Refused",
+      restock: true,
+    });
+    expect(early.status).toBe(409);
+
+    setFakeParcel(consignment, { status: "returned", note: "Customer refused" });
+    const refreshed = await request(app)
+      .post(`/api/v1/couriers/bookings/${bookingId}/refresh`)
+      .set(s.owner.headers)
+      .send({});
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    expect(refreshed.body.data.status).toBe("returned");
+    const told = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.type, "courier.returned"));
+    expect(told.some((row) => JSON.stringify(row.data).includes(packed.id))).toBe(true);
+
+    const back = await s.move(s.owner.headers, packed.id, "return", {
+      reason: "Refused at the door",
+      restock: true,
+    });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    const [row] = await db.select().from(orders).where(eq(orders.id, packed.id));
+    expect(row?.status).toBe("returned");
+  });
+});
+
+describe("map search and drawn zones (INT-11, ONL-03, D-171)", () => {
+  it("finds places through the server and routes a pinned address to the zone drawn around it", async () => {
+    const suggestions = await request(app).get("/api/v1/maps/autocomplete?q=satm");
+    expect(suggestions.status).toBe(200);
+    expect(suggestions.body.data).toEqual([
+      { placeId: "fake-satmatha", text: "Satmatha, Bogura", secondary: "Bogura" },
+    ]);
+    const place = await request(app).get("/api/v1/maps/places/fake-satmatha");
+    expect(place.body.data).toMatchObject({ district: "Bogura", location: SATMATHA });
+    expect((await request(app).get("/api/v1/maps/places/nowhere")).status).toBe(404);
+    const reverse = await request(app).get("/api/v1/maps/reverse?lat=24.85&lng=89.37");
+    expect(reverse.body.data.location).toEqual({ lat: 24.85, lng: 89.37 });
+
+    const shop = await onlineShop();
+    const square = [
+      { lat: 24.83, lng: 89.36 },
+      { lat: 24.83, lng: 89.4 },
+      { lat: 24.87, lng: 89.4 },
+      { lat: 24.87, lng: 89.36 },
+    ];
+    const zone = await request(app).post("/api/v1/delivery-zones").set(shop.owner.headers).send({
+      branchId: shop.branch.id,
+      name: "Town centre (drawn)",
+      areas: [],
+      postcodes: [],
+      polygon: square,
+      feePaisa: 3_000,
+    });
+    expect(zone.status, JSON.stringify(zone.body)).toBe(201);
+    expect(zone.body.data.polygon).toEqual(square);
+    const nothing = await request(app)
+      .post("/api/v1/delivery-zones")
+      .set(shop.owner.headers)
+      .send({ branchId: shop.branch.id, name: "Empty", areas: [], postcodes: [], feePaisa: 3_000 });
+    expect(nothing.status).toBe(400);
+
+    const matched = await request(app).get(
+      `/api/v1/store/zones/match?lat=${SATMATHA.lat}&lng=${SATMATHA.lng}`,
+    );
+    expect(matched.status, JSON.stringify(matched.body)).toBe(200);
+    expect(matched.body.data).toMatchObject({ polygon: square, feePaisa: 3_000 });
+  });
+});

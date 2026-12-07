@@ -95,6 +95,38 @@ const schema = z.object({
    * cashier confirms QR payments with the transaction id.
    */
   BANGLA_QR_CALLBACK_SECRET: blankIsUnset(z.string().min(16).optional()),
+  /**
+   * INT-03 couriers (D-171). Same modes as the gateways: `fake` books pretend parcels for
+   * development and tests; `sandbox` and `live` talk to the courier.
+   */
+  STEADFAST_MODE: z.enum(GATEWAY_MODES).default("none"),
+  STEADFAST_API_KEY: blankIsUnset(z.string().min(1).optional()),
+  STEADFAST_SECRET_KEY: blankIsUnset(z.string().min(1).optional()),
+  PATHAO_MODE: z.enum(GATEWAY_MODES).default("none"),
+  PATHAO_CLIENT_ID: blankIsUnset(z.string().min(1).optional()),
+  PATHAO_CLIENT_SECRET: blankIsUnset(z.string().min(1).optional()),
+  PATHAO_USERNAME: blankIsUnset(z.string().min(1).optional()),
+  PATHAO_PASSWORD: blankIsUnset(z.string().min(1).optional()),
+  PATHAO_STORE_ID: blankIsUnset(z.string().min(1).optional()),
+  REDX_MODE: z.enum(GATEWAY_MODES).default("none"),
+  REDX_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  PAPERFLY_MODE: z.enum(GATEWAY_MODES).default("none"),
+  PAPERFLY_USERNAME: blankIsUnset(z.string().min(1).optional()),
+  PAPERFLY_PASSWORD: blankIsUnset(z.string().min(1).optional()),
+  PAPERFLY_KEY: blankIsUnset(z.string().min(1).optional()),
+  PAPERFLY_MERCHANT_CODE: blankIsUnset(z.string().min(1).optional()),
+  /**
+   * The secret couriers send with status webhooks (Bearer, X-PATHAO-Signature or ?token). A
+   * webhook only prompts us to ask the courier again; it is never trusted on its own. Unset:
+   * webhooks are refused and the tracking job polls.
+   */
+  COURIER_WEBHOOK_SECRET: blankIsUnset(z.string().min(24).optional()),
+  /** Pathao checks this header on our webhook answer when its integration is set up. */
+  PATHAO_WEBHOOK_INTEGRATION_SECRET: blankIsUnset(z.string().min(1).optional()),
+  /** INT-11 map search for addresses. The key stays on the server. */
+  MAPS_MODE: z.enum(["none", "fake", "google", "barikoi"]).default("none"),
+  GOOGLE_MAPS_API_KEY: blankIsUnset(z.string().min(1).optional()),
+  BARIKOI_API_KEY: blankIsUnset(z.string().min(1).optional()),
 });
 
 const REQUIRED_FOR: readonly {
@@ -105,7 +137,12 @@ const REQUIRED_FOR: readonly {
     | "WHATSAPP_PROVIDER"
     | "BKASH_MODE"
     | "NAGAD_MODE"
-    | "SSLCOMMERZ_MODE";
+    | "SSLCOMMERZ_MODE"
+    | "STEADFAST_MODE"
+    | "PATHAO_MODE"
+    | "REDX_MODE"
+    | "PAPERFLY_MODE"
+    | "MAPS_MODE";
   readonly value: string;
   readonly needs: readonly (keyof z.infer<typeof schema>)[];
 }[] = [
@@ -139,12 +176,7 @@ const REQUIRED_FOR: readonly {
     {
       key: "BKASH_MODE" as const,
       value,
-      needs: [
-        "BKASH_APP_KEY",
-        "BKASH_APP_SECRET",
-        "BKASH_USERNAME",
-        "BKASH_PASSWORD",
-      ] as const,
+      needs: ["BKASH_APP_KEY", "BKASH_APP_SECRET", "BKASH_USERNAME", "BKASH_PASSWORD"] as const,
     },
     {
       key: "NAGAD_MODE" as const,
@@ -161,7 +193,36 @@ const REQUIRED_FOR: readonly {
       value,
       needs: ["SSLCOMMERZ_STORE_ID", "SSLCOMMERZ_STORE_PASSWORD"] as const,
     },
+    {
+      key: "STEADFAST_MODE" as const,
+      value,
+      needs: ["STEADFAST_API_KEY", "STEADFAST_SECRET_KEY"] as const,
+    },
+    {
+      key: "PATHAO_MODE" as const,
+      value,
+      needs: [
+        "PATHAO_CLIENT_ID",
+        "PATHAO_CLIENT_SECRET",
+        "PATHAO_USERNAME",
+        "PATHAO_PASSWORD",
+        "PATHAO_STORE_ID",
+      ] as const,
+    },
+    { key: "REDX_MODE" as const, value, needs: ["REDX_API_TOKEN"] as const },
+    {
+      key: "PAPERFLY_MODE" as const,
+      value,
+      needs: [
+        "PAPERFLY_USERNAME",
+        "PAPERFLY_PASSWORD",
+        "PAPERFLY_KEY",
+        "PAPERFLY_MERCHANT_CODE",
+      ] as const,
+    },
   ]),
+  { key: "MAPS_MODE", value: "google", needs: ["GOOGLE_MAPS_API_KEY"] },
+  { key: "MAPS_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
 ];
 
 const checked = schema.superRefine((value, ctx) => {
@@ -196,12 +257,21 @@ const checked = schema.superRefine((value, ctx) => {
     }
   }
   if (value.NODE_ENV === "production") {
-    for (const key of ["BKASH_MODE", "NAGAD_MODE", "SSLCOMMERZ_MODE"] as const) {
+    for (const key of [
+      "BKASH_MODE",
+      "NAGAD_MODE",
+      "SSLCOMMERZ_MODE",
+      "STEADFAST_MODE",
+      "PATHAO_MODE",
+      "REDX_MODE",
+      "PAPERFLY_MODE",
+      "MAPS_MODE",
+    ] as const) {
       if (value[key] === "fake") {
         ctx.addIssue({
           code: "custom",
           path: [key],
-          message: "the fake gateway never takes money: use sandbox, live or none",
+          message: "the fake adapter never reaches the real service: use a real mode or none",
         });
       }
     }

@@ -31,6 +31,7 @@ import {
   type StoreSlotDto,
   type StoreZoneDto,
   type OrderOnlinePaymentDto,
+  type OrderFulfilment,
   type OrderPaymentMethod,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
@@ -58,6 +59,7 @@ import {
 } from "./catalog.service";
 import * as storeRepository from "./store.repository";
 import * as onlinePayments from "../online-payments/intents.service";
+import * as couriers from "../couriers/bookings.service";
 
 const MS_PER_MINUTE = 60_000;
 
@@ -161,7 +163,7 @@ export async function putCart(
 
 export interface CheckoutInput {
   readonly branchId: string;
-  readonly fulfilment: "delivery" | "pickup";
+  readonly fulfilment: OrderFulfilment;
   readonly address?: StoreAddress | undefined;
   readonly slotId?: string | undefined;
   readonly slotDate?: string | undefined;
@@ -190,6 +192,34 @@ interface Evaluation {
 }
 
 type Problem = StoreQuoteDto["problems"][number];
+
+const COURIER_CHARGE_NAME = "Courier delivery";
+
+/**
+ * ONL-18, INT-03 (D-171): a courier parcel needs a courier the branch offers and this server is
+ * set up for, and the district; the fee is the branch's inside or outside-district rate.
+ */
+async function courierFeeOf(
+  database: DbOrTx,
+  input: CheckoutInput,
+  add: (code: CheckoutProblem, message: string) => void,
+): Promise<number | null> {
+  if ((await couriers.couriersOf(input.branchId, database)).length === 0) {
+    add("courier_unavailable", "This branch does not send parcels by courier");
+    return null;
+  }
+  const district = input.address?.district;
+  if (!district) {
+    add("courier_unavailable", "Choose the district the parcel goes to");
+    return null;
+  }
+  const home = await getSetting("online.courierHomeDistrict", input.branchId, database);
+  return getSetting(
+    district === home ? "online.courierFeeInsidePaisa" : "online.courierFeeOutsidePaisa",
+    input.branchId,
+    database,
+  );
+}
 
 export async function evaluate(
   database: DbOrTx,
@@ -269,12 +299,15 @@ export async function evaluate(
     }
   }
 
-  // Where it goes (ONL-03) and when (ONL-02, ONL-20).
+  // Where it goes (ONL-03, ONL-18) and when (ONL-02, ONL-20).
   let zone: StoreZoneDto | null = null;
+  let courierFee: number | null = null;
   if (input.fulfilment === "delivery") {
     const zones = (await storeRepository.zonesOf(database, [input.branchId])).map(zoneDto);
     zone = input.address ? zoneServing(zones, input.address) : null;
     if (!zone) add("zone_not_served", "This branch does not deliver to that area");
+  } else if (input.fulfilment === "courier") {
+    courierFee = await courierFeeOf(database, input, add);
   } else if (!(await getSetting("online.pickupEnabled", input.branchId, database))) {
     add("pickup_unavailable", "This branch does not offer pickup");
   }
@@ -335,6 +368,9 @@ export async function evaluate(
     userId: context.actor.type === "customer" ? context.actor.id : null,
   });
   const charges = zone ? [await deliveryCharge(zone.id, feePaisa, database)] : [];
+  if (courierFee !== null) {
+    charges.push(await deliveryCharge(input.branchId, courierFee, database, COURIER_CHARGE_NAME));
+  }
   const priceWith = (payments: CartPayment[]): PricingResult =>
     priceCart(
       {
@@ -608,7 +644,7 @@ export async function placeOrder(
       contactName: input.input.contactName ?? input.customer.name,
       contactPhone: input.customer.phone ?? "",
       fulfilment: input.input.fulfilment,
-      address: input.input.fulfilment === "delivery" ? { ...input.input.address } : null,
+      address: input.input.fulfilment === "pickup" ? null : { ...input.input.address },
       zoneId: input.zone?.id ?? null,
       slotId: input.slot?.slotId ?? null,
       slotDate: input.slot?.date ?? null,
@@ -618,13 +654,19 @@ export async function placeOrder(
       substitutionPreference: input.input.substitutionPreference ?? "call_me",
       speed: result.speed ?? "scheduled",
       etaAt: result.etaAt ? new Date(result.etaAt) : null,
-      ...(input.input.fulfilment === "delivery"
-        ? commerceDeadlines(input.now, {
+      ...(input.input.fulfilment === "pickup"
+        ? {}
+        : commerceDeadlines(input.now, {
             handoverHours: await getSetting("online.handoverHours", undefined, tx),
-            // Zones are the branch's own area; out-of-area courier orders come with ONL-18.
-            deliveryDays: await getSetting("online.deliveryDaysLocal", undefined, tx),
-          })
-        : {}),
+            // Zones are the branch's own area; courier parcels go out of it (ONL-18, D-171).
+            deliveryDays: await getSetting(
+              input.input.fulfilment === "courier"
+                ? "online.deliveryDaysOther"
+                : "online.deliveryDaysLocal",
+              undefined,
+              tx,
+            ),
+          })),
       subtotalPaisa: priced.totals.subtotalPaisa,
       discountPaisa: priced.totals.discountPaisa,
       deliveryFeePaisa: priced.totals.chargesPaisa,

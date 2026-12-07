@@ -36,6 +36,7 @@ import { expireDue as expireGiftCards } from "../modules/stored-value/gift-cards
 import { expireDue as expirePaymentIntents } from "../modules/online-payments/intents.service";
 import { processDue as processPaymentRefunds } from "../modules/online-payments/refunds.service";
 import { cancelUnpaidOnline } from "../modules/orders/orders.service";
+import { trackDue as trackCourierParcels } from "../modules/couriers/bookings.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
@@ -324,6 +325,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "* * * * *",
     retryLimit: 1,
     run: async () => ({ ...(await processPaymentRefunds()) }),
+  },
+  {
+    name: "courier-tracking",
+    label: "Courier parcel tracking",
+    description:
+      "Every ten minutes, asks each courier about open parcels not checked in the last half hour and moves their orders on (INT-03, ONL-18).",
+    schedule: "*/10 * * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await trackCourierParcels()) }),
   },
   {
     name: "points-expiry",

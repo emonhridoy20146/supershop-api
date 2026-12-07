@@ -78,6 +78,7 @@ function zoneSnapshot(row: repository.ZoneRow) {
     name: row.name,
     areas: row.areas,
     postcodes: row.postcodes,
+    polygon: row.polygon ?? null,
     feePaisa: row.feePaisa,
     minOrderPaisa: row.minOrderPaisa,
     sortOrder: row.sortOrder,
@@ -106,6 +107,7 @@ async function zoneDtos(rows: readonly repository.ZoneRow[]): Promise<DeliveryZo
     name: row.name,
     areas: row.areas,
     postcodes: row.postcodes,
+    polygon: row.polygon ?? null,
     feePaisa: row.feePaisa,
     minOrderPaisa: row.minOrderPaisa,
     sortOrder: row.sortOrder,
@@ -184,6 +186,7 @@ export async function createZone(
         name: body.name,
         areas: trimmed(body.areas),
         postcodes: body.postcodes,
+        polygon: body.polygon,
         feePaisa: body.feePaisa,
         minOrderPaisa: body.minOrderPaisa,
         sortOrder: body.sortOrder,
@@ -227,9 +230,10 @@ export async function updateZone(
       assertFresh(current.updatedAt, body.ifUnmodifiedSince, "zone");
       const areas = changes.areas ? trimmed(changes.areas) : current.areas;
       const postcodes = changes.postcodes ?? current.postcodes;
-      if (areas.length + postcodes.length === 0) {
+      const polygon = changes.polygon === undefined ? current.polygon : changes.polygon;
+      if (areas.length + postcodes.length === 0 && !polygon) {
         throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
-          { path: "areas", message: "List at least one area or postcode" },
+          { path: "areas", message: "List at least one area or postcode, or draw the zone" },
         ]);
       }
       if (

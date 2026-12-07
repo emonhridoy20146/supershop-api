@@ -34,3 +34,4 @@ export * from "./messaging";
 export * from "./crm";
 export * from "./stored-value";
 export * from "./online-payments";
+export * from "./couriers";
