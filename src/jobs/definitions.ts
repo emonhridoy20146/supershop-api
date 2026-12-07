@@ -2,6 +2,7 @@
  * Every background job (OPS-01, ADM-06): its schedule (cron, Asia/Dhaka), retries, and the work.
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
+import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
@@ -409,6 +410,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "45 20 * * *",
     retryLimit: 1,
     run: async () => ({ ...(await alertKpisBehind()) }),
+  },
+  {
+    name: "ticket-sla",
+    label: "Ticket response times",
+    description:
+      "Every 15 minutes, tells the assignee (or the branch managers) once when a service ticket has had no reply in time or is past its resolution time (SVC-02).",
+    schedule: "*/15 * * * *",
+    retryLimit: 1,
+    run: async () => ({ breached: await alertTicketBreaches() }),
   },
   {
     name: "analytics-emails",

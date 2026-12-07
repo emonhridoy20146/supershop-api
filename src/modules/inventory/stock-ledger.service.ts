@@ -112,8 +112,16 @@ export interface IssueInput {
   readonly allowExpired?: boolean;
   /** SRM-09: first-expiry-first-out over the shop's own stock only (returns to own suppliers). */
   readonly ownStockOnly?: boolean;
+  /**
+   * SVC-05: an offline bill already sold recalled goods; take them as they were (the sale is
+   * kept). Online, sales, repacks and production never take stock under an open recall.
+   */
+  readonly acceptRecalled?: boolean;
   readonly ref: MovementRef;
 }
+
+/** SVC-05 (D-182): stock-outs that may not take stock under an open recall. */
+const RECALL_BLOCKED_OUT: readonly StockOutType[] = ["sale", "repack_out", "production_out"];
 
 export interface IssuedPart {
   readonly batchId: string | null;
@@ -389,10 +397,19 @@ async function planIssue(
     allowNegative: boolean;
     allowExpired: boolean;
     ownStockOnly?: boolean | undefined;
+    blockRecalled: boolean;
     today: string;
     sku: string;
   },
 ): Promise<Take[]> {
+  const recalled = async (batchId: string | null) => {
+    const numbers = await ledgerRepository.recallsBlocking(tx, input.variantId, batchId);
+    return ruleError(
+      BUSINESS_RULES.BATCH_RECALLED,
+      `${input.sku} is under product recall ${numbers.join(", ")}: it may not be sold`,
+      { variantId: input.variantId, sku: input.sku, batchId, recalls: numbers },
+    );
+  };
   const insufficient = (availableMilli: number) =>
     ruleError(BUSINESS_RULES.NEGATIVE_STOCK, `Not enough stock of ${input.sku}`, {
       variantId: input.variantId,
@@ -411,6 +428,12 @@ async function planIssue(
         expiryDate: batch.expiryDate,
       });
     }
+    if (
+      input.blockRecalled &&
+      (await ledgerRepository.recallsBlocking(tx, input.variantId, batch.id)).length > 0
+    ) {
+      throw await recalled(batch.id);
+    }
     const available = await ledgerRepository.levelQty(tx, {
       variantId: input.variantId,
       locationId: input.locationId,
@@ -420,12 +443,14 @@ async function planIssue(
     return [{ batchId: batch.id, qtyMilli: input.qtyMilli }];
   }
 
-  const levels = await ledgerRepository.positiveLevels(
+  const allLevels = await ledgerRepository.positiveLevels(
     tx,
     input.variantId,
     input.locationId,
     input.ownStockOnly === true,
   );
+  const levels = input.blockRecalled ? allLevels.filter((level) => !level.recalled) : allLevels;
+  const blocked = allLevels.find((level) => level.recalled);
   const { allocations, shortMilli } = allocateFefo(
     levels.map((level) => ({
       batchId: level.batchId ?? NO_BATCH,
@@ -441,6 +466,8 @@ async function planIssue(
     qtyMilli: allocation.qtyMilli,
   }));
   if (shortMilli === 0) return takes;
+  // Recalled stock is on the shelf: the sale is refused, never booked short against it.
+  if (input.blockRecalled && blocked) throw await recalled(blocked.batchId);
 
   if (!input.allowNegative) {
     const sellable = input.qtyMilli - shortMilli;
@@ -531,6 +558,7 @@ export async function issue(
     allowNegative: input.allowNegative === true,
     allowExpired: input.allowExpired === true,
     ownStockOnly: input.ownStockOnly,
+    blockRecalled: RECALL_BLOCKED_OUT.includes(input.type) && input.acceptRecalled !== true,
     today: input.ref.businessDate,
     sku: variant.sku,
   });
@@ -615,6 +643,7 @@ export async function relocate(
     batchId: input.batchId,
     allowNegative: false,
     allowExpired: true,
+    blockRecalled: false,
     today: input.ref.businessDate,
     sku: variant.sku,
   });

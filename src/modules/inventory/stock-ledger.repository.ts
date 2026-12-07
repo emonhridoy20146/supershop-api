@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   bundleComponents,
@@ -122,6 +122,31 @@ export async function levelQty(
 }
 
 /** Levels of a SKU in one location that hold stock, with their batch (if any). */
+/**
+ * SVC-05 (D-182): stock of a SKU under an open recall — the recall names its batch number, or
+ * recalls every batch (and stock without a batch).
+ */
+export function recalledStock(variantId: SQL, batchNo: SQL, batchId: SQL): SQL {
+  return sql`exists (select 1 from recall_items ri join recalls r on r.id = ri.recall_id
+    where r.status = 'open' and ri.variant_id = ${variantId}
+      and (ri.batch_no is null or (${batchId} is not null and ri.batch_no = ${batchNo})))`;
+}
+
+/** The open recalls that block a batch (or the SKU's stock without a batch). */
+export async function recallsBlocking(
+  tx: DbOrTx,
+  variantId: string,
+  batchId: string | null,
+): Promise<string[]> {
+  const rows = await tx.execute<{ number: string }>(sql`
+    select distinct r.number from recall_items ri join recalls r on r.id = ri.recall_id
+    left join stock_batches b on b.id = ${batchId}::uuid
+    where r.status = 'open' and ri.variant_id = ${variantId}::uuid
+      and (ri.batch_no is null or (b.id is not null and ri.batch_no = b.batch_no))
+    order by r.number`);
+  return rows.rows.map((row) => row.number);
+}
+
 export function positiveLevels(
   tx: Tx,
   variantId: string,
@@ -134,6 +159,7 @@ export function positiveLevels(
       qtyMilli: stockLevels.qtyMilli,
       expiryDate: stockBatches.expiryDate,
       receivedAt: stockBatches.receivedAt,
+      recalled: sql<boolean>`${recalledStock(sql`${stockLevels.variantId}`, sql`${stockBatches.batchNo}`, sql`${stockLevels.batchId}`)}`,
     })
     .from(stockLevels)
     .leftJoin(stockBatches, eq(stockBatches.id, stockLevels.batchId))

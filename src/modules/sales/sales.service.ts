@@ -822,6 +822,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
           type: "sale",
           qtyMilli: (line.qtyMilli / MILLI) * component.qtyMilli,
           allowNegative,
+          acceptRecalled: offline,
           ref,
         });
         value = addPaisa(value, paisa(issued.valuePaisa));
@@ -838,6 +839,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
         qtyMilli: line.qtyMilli,
         batchId: line.batchId,
         allowNegative,
+        acceptRecalled: offline,
         ref,
       });
       unitCostPaisa = issued.unitCostPaisa;

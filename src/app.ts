@@ -14,6 +14,12 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { cashFlowRouter } from "./modules/accounting/cash-flow.routes";
+import {
+  recallsRouter,
+  storeTicketsRouter,
+  ticketsRouter,
+  warrantyServicesRouter,
+} from "./modules/service/service.routes";
 import { journalEntriesRouter, ownerTransactionsRouter } from "./modules/accounting/ledger.routes";
 import {
   jobsRouter,
@@ -363,7 +369,11 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/credit-provisions", creditProvisionsRouter);
   app.use("/api/v1/sms", smsRouter);
   app.use("/api/v1/store/schedules", storeSchedulesRouter);
+  app.use("/api/v1/store/tickets", storeTicketsRouter);
   app.use("/api/v1/store", storeRouter);
+  app.use("/api/v1/tickets", ticketsRouter);
+  app.use("/api/v1/warranty-services", warrantyServicesRouter);
+  app.use("/api/v1/recalls", recallsRouter);
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);

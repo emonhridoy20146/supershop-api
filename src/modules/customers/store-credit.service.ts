@@ -17,6 +17,7 @@ const SIGN: Readonly<Record<StoreCreditEntryType, 1 | -1 | 0>> = {
   topup: 1,
   withdraw: -1,
   cashback: 1,
+  goodwill: 1,
 };
 
 export function balanceOf(database: DbOrTx, customerId: string): Promise<number> {
