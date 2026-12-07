@@ -13,6 +13,7 @@
  * anything not used — the order was cancelled, billed for less, paid twice, paid late or for the
  * wrong amount — goes back through the gateway (refunds, `refunds.service.ts`).
  */
+import { isEnabled } from "../platform/feature-flags.service";
 import { randomBytes } from "node:crypto";
 import {
   addPaisa,
@@ -828,6 +829,11 @@ export async function createQr(
       throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "This id was used for another QR");
     }
     return { intent: await get(context, body.id), created: false };
+  }
+  if (!(await isEnabled("pos.dynamicBanglaQr", branchId))) {
+    throw ruleError(BUSINESS_RULES.FEATURE_DISABLED, "Dynamic Bangla QR is switched off here", {
+      feature: "pos.dynamicBanglaQr",
+    });
   }
   const merchant = await getSetting("payments.banglaQrMerchant", branchId);
   if (!merchant) {

@@ -18,6 +18,16 @@ export interface Actor {
    * key's id, and the permissions are the key's scopes held by its issuer.
    */
   readonly apiKeyId?: string;
+  /**
+   * OPS-08 (D-184): set while a support user views the system as this actor. `id`, `name` and
+   * the rights are the viewed user's; every change is refused except stopping and signing out.
+   */
+  readonly impersonation?: {
+    readonly id: string;
+    readonly impersonatorId: string;
+    readonly impersonatorName: string;
+    readonly endsAt: Date;
+  };
 }
 
 /**

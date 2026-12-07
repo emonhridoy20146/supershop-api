@@ -13,6 +13,7 @@ import {
   type SettingKey,
   type SettingValue,
 } from "@supershop/shared";
+import { isEnabled } from "../platform/feature-flags.service";
 import { db, type DbOrTx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -160,7 +161,9 @@ export async function paymentSettings(
     enabledMethods: await getSetting("payments.enabledMethods", branchId, database),
     accounts: await getSetting("payments.accounts", branchId, database),
     qrImages,
-    dynamicBanglaQr: (await getSetting("payments.banglaQrMerchant", branchId, database)) !== null,
+    dynamicBanglaQr:
+      (await getSetting("payments.banglaQrMerchant", branchId, database)) !== null &&
+      (await isEnabled("pos.dynamicBanglaQr", branchId, database)),
   };
 }
 

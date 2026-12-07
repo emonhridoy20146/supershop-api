@@ -2,13 +2,15 @@
  * Platform (INT-05; task 7.16, D-183): API keys for third-party systems (stored as a SHA-256
  * hash, shown once) and outbound webhooks — endpoints with an encrypted signing secret, and the
  * delivery outbox filled in the same transaction as the audited change that raised the event.
+ * OPS-05 / OPS-08 (D-184): feature flags with branch exceptions, and "view as user" sessions.
  */
-import { WEBHOOK_DELIVERY_STATUSES } from "@supershop/shared";
+import { IMPERSONATION_END_REASONS, WEBHOOK_DELIVERY_STATUSES } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
   index,
+  primaryKey,
   integer,
   jsonb,
   pgEnum,
@@ -17,7 +19,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { createdAt, id, restrict, timestamptz, updatedAt } from "./columns";
-import { users } from "./users";
+import { branches } from "./org";
+import { sessions, users } from "./users";
 
 export const webhookDeliveryStatus = pgEnum("webhook_delivery_status", WEBHOOK_DELIVERY_STATUSES);
 
@@ -33,7 +36,10 @@ export const apiKeys = pgTable(
     scopes: text().array().notNull(),
     /** null = every branch the issuer may act in. */
     branchIds: uuid().array(),
-    allowedIps: text().array().notNull().default(sql`'{}'::text[]`),
+    allowedIps: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     expiresAt: timestamptz(),
     lastUsedAt: timestamptz(),
     lastUsedIp: text(),
@@ -113,5 +119,69 @@ export const webhookDeliveries = pgTable(
     index("webhook_deliveries_due_idx")
       .on(t.nextAttemptAt)
       .where(sql`${t.status} in ('pending', 'failed')`),
+  ],
+);
+
+/** OPS-05: a flag someone has set (flags never set run at their catalogue default). */
+export const featureFlags = pgTable(
+  "feature_flags",
+  {
+    key: text().primaryKey(),
+    enabled: boolean().notNull(),
+    note: text().notNull(),
+    updatedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("feature_flags_updated_by_idx").on(t.updatedBy)],
+);
+
+/** Branch exceptions to a flag's business-wide state (the rollout). */
+export const featureFlagBranches = pgTable(
+  "feature_flag_branches",
+  {
+    flagKey: text()
+      .notNull()
+      .references(() => featureFlags.key, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    enabled: boolean().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.flagKey, t.branchId] }),
+    index("feature_flag_branches_branch_idx").on(t.branchId),
+  ],
+);
+
+export const impersonationEndReason = pgEnum("impersonation_end_reason", IMPERSONATION_END_REASONS);
+
+/** OPS-08: one "view as user" period of a support user's session. */
+export const impersonations = pgTable(
+  "impersonations",
+  {
+    id: id(),
+    sessionId: uuid()
+      .notNull()
+      .references(() => sessions.id, restrict),
+    impersonatorId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    targetUserId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    reason: text().notNull(),
+    startedAt: timestamptz().notNull().defaultNow(),
+    endsAt: timestamptz().notNull(),
+    endedAt: timestamptz(),
+    endReason: impersonationEndReason(),
+  },
+  (t) => [
+    index("impersonations_session_idx").on(t.sessionId),
+    index("impersonations_impersonator_idx").on(t.impersonatorId, t.startedAt),
+    index("impersonations_target_idx").on(t.targetUserId, t.startedAt),
+    check("impersonations_ended_ck", sql`(${t.endedAt} is null) = (${t.endReason} is null)`),
+    check("impersonations_not_self_ck", sql`${t.impersonatorId} <> ${t.targetUserId}`),
   ],
 );

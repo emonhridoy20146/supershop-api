@@ -5,6 +5,7 @@
  * same checkout engine as the storefront: products no longer sold or out of stock are left out
  * (and named in the SMS); when nothing can be placed the run fails and the schedule moves on.
  */
+import { isEnabled } from "../platform/feature-flags.service";
 import {
   addBusinessDays,
   addMonths,
@@ -323,6 +324,13 @@ export async function create(
       throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "Another scheduled order has this id");
     }
     return { schedule: await scheduleDto(existing), created: false };
+  }
+  if (!(await isEnabled("store.scheduledOrders", body.branchId))) {
+    throw ruleError(
+      BUSINESS_RULES.FEATURE_DISABLED,
+      "Scheduled orders are not available from this branch",
+      { feature: "store.scheduledOrders" },
+    );
   }
   await db.transaction(async (tx) => {
     const limit = await getSetting("online.scheduleMaxActive", undefined, tx);

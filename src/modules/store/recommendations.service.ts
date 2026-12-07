@@ -4,6 +4,7 @@
  * customer, the branch's best sellers and the featured products for everyone. Only products sold
  * online at the branch are shown (the product cards filter them).
  */
+import { isEnabled } from "../platform/feature-flags.service";
 import {
   STORE_HOME_SECTION_TITLES,
   type StoreHomeDto,
@@ -38,6 +39,7 @@ export async function boughtTogether(
   productId: string,
 ): Promise<StoreProductCardDto[]> {
   await assertOnlineBranch(branchId);
+  if (!(await isEnabled("store.recommendations", branchId))) return [];
   return top(await productCards(branchId, await repository.relatedTo(db, [productId], READ_SIZE)));
 }
 
@@ -74,6 +76,8 @@ export async function homeFor(
   now = new Date(),
 ): Promise<StoreHomeDto> {
   await assertOnlineBranch(branchId);
+  // OPS-05: with recommendations off the signed-in home is the public one.
+  if (!(await isEnabled("store.recommendations", branchId))) return home(branchId, now);
   const customerId = await customerOf(context);
   const bought = await repository.boughtBy(db, customerId, await sinceDays(now), READ_SIZE);
   const [again, forYou, best, featured] = await Promise.all([

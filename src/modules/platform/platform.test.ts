@@ -1,11 +1,11 @@
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
-import { webhookDeliveries } from "../../db/schema";
+import { impersonations, notifications, webhookDeliveries } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { buildCategory, buildProduct, systemRole } from "../../test/builders";
 import { app, crmScene, newCustomer, sell } from "../crm/test-support";
@@ -248,5 +248,148 @@ describe("outbound webhooks (INT-05)", () => {
     });
     expect(refused.status).toBe(403);
     expect(refused.body.error.details).toMatchObject({ missing: ["sale.view"] });
+  });
+});
+
+describe("feature flags (OPS-05)", () => {
+  it("rolls a feature out branch by branch and enforces it", async () => {
+    const world = await crmScene();
+    const admin = await actor(
+      { roles: ["system_admin"], branchIds: [world.branch.id] },
+      world.branch.id,
+    );
+    const listed = await get(admin.headers, "/feature-flags");
+    expect(listed.status).toBe(200);
+    expect(listed.body.data).toContainEqual(
+      expect.objectContaining({
+        key: "store.scheduledOrders",
+        enforcedBy: "api",
+        defaultEnabled: true,
+      }),
+    );
+    expect((await get(world.cashier.headers, "/feature-flags")).status).toBe(403);
+
+    const set = await request(app)
+      .put("/api/v1/feature-flags/pos.dynamicBanglaQr")
+      .set(admin.headers)
+      .send({
+        enabled: true,
+        branches: [{ branchId: world.branch.id, enabled: false }],
+        note: "Pilot elsewhere first",
+      });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.data).toMatchObject({
+      enabled: true,
+      branches: [{ branch: { id: world.branch.id }, enabled: false }],
+      updatedBy: { id: admin.id },
+    });
+    // Any signed-in user reads the state for their branch; the business-wide state differs.
+    const here = await get(world.cashier.headers, "/feature-flags/effective");
+    expect(here.body.data).toMatchObject({
+      "pos.dynamicBanglaQr": false,
+      "store.recommendations": true,
+    });
+    const everywhere = await request(app)
+      .get("/api/v1/feature-flags/effective")
+      .set({ Cookie: String(admin.headers.Cookie) });
+    expect(everywhere.body.data).toMatchObject({ "pos.dynamicBanglaQr": true });
+    // Enforced: the till's payment settings no longer offer the dynamic QR.
+    const qr = await post(world.cashier.headers, "/online-payments/intents/qr", {
+      id: newId(),
+      terminalId: newId(),
+      amountPaisa: 10_000,
+    });
+    expect(qr.body.error?.details).toMatchObject({ rule: "FEATURE_DISABLED" });
+
+    const reset = await request(app)
+      .put("/api/v1/feature-flags/pos.dynamicBanglaQr")
+      .set(admin.headers)
+      .send({ enabled: true, note: "Rolled out everywhere" });
+    expect(reset.body.data.branches).toEqual([]);
+  });
+});
+
+describe("view as user (OPS-08)", () => {
+  it("lets support see as a user, read-only, audited, until stopped or timed out", async () => {
+    const world = await crmScene();
+    const started = await post(world.owner.headers, "/impersonation/start", {
+      userId: world.cashier.user.id,
+      reason: "Cashier cannot see the shift report",
+      minutes: 15,
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(started.body.data).toMatchObject({
+      active: true,
+      target: { id: world.cashier.user.id },
+      impersonator: { id: world.owner.user.id },
+    });
+    const viewingId = started.body.data.id as string;
+
+    const me = await get(world.owner.headers, "/auth/me");
+    expect(me.body.data).toMatchObject({
+      user: { id: world.cashier.user.id },
+      isOwner: false,
+      impersonation: { id: viewingId, by: { id: world.owner.user.id } },
+    });
+    // The cashier's rights, and nothing can change.
+    expect((await get(world.owner.headers, "/api-keys")).status).toBe(403);
+    const write = await post(world.owner.headers, "/customers", { id: newId(), name: "X" });
+    expect(write.status).toBe(422);
+    expect(write.body.error.details).toMatchObject({ rule: "IMPERSONATION_READ_ONLY" });
+    const [told] = await db
+      .select()
+      .from(notifications)
+      .where(
+        and(
+          eq(notifications.userId, world.cashier.user.id),
+          sql`${notifications.data}->>'impersonationId' = ${viewingId}`,
+        ),
+      );
+    expect(told).toBeDefined();
+
+    const stopped = await post(world.owner.headers, "/impersonation/stop");
+    expect(stopped.body.data).toMatchObject({ active: false, endReason: "stopped" });
+    const back = await get(world.owner.headers, "/auth/me");
+    expect(back.body.data).toMatchObject({
+      user: { id: world.owner.user.id },
+      impersonation: null,
+    });
+
+    // Runs out by itself.
+    const again = await post(world.owner.headers, "/impersonation/start", {
+      userId: world.cashier.user.id,
+      reason: "Second look at the shift report",
+    });
+    await db
+      .update(impersonations)
+      .set({ endsAt: new Date(Date.now() - 1_000) })
+      .where(eq(impersonations.id, String(again.body.data.id)));
+    const after = await get(world.owner.headers, "/auth/me");
+    expect(after.body.data.user.id).toBe(world.owner.user.id);
+    const ended = await get(world.owner.headers, `/impersonation/${String(again.body.data.id)}`);
+    expect(ended.body.data).toMatchObject({ active: false, endReason: "expired" });
+    const history = await get(
+      world.owner.headers,
+      `/impersonation?targetUserId=${world.cashier.user.id}`,
+    );
+    expect(history.body.data).toHaveLength(2);
+  });
+
+  it("refuses yourself, people without the right, and users with more rights", async () => {
+    const world = await crmScene();
+    const manager = await actor(
+      { roles: ["manager"], branchIds: [world.branch.id] },
+      world.branch.id,
+    );
+    const self = await post(world.owner.headers, "/impersonation/start", {
+      userId: world.owner.user.id,
+      reason: "Looking at my own screens",
+    });
+    expect(self.status).toBe(403);
+    const noRight = await post(manager.headers, "/impersonation/start", {
+      userId: world.cashier.user.id,
+      reason: "Helping the cashier out",
+    });
+    expect(noRight.status).toBe(403);
   });
 });

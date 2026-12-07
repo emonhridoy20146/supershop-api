@@ -4,6 +4,7 @@ import { AppError, forbidden, ruleError } from "../lib/errors";
 import type { Actor } from "../lib/request-context";
 import { authenticate } from "../modules/auth/session.service";
 import { authenticateKey, looksLikeApiKey } from "../modules/platform/api-keys.service";
+import { actorFor, assertMayWrite } from "../modules/platform/impersonation.service";
 import { SESSION_COOKIE } from "../modules/auth/session-tokens";
 import { checkBranchAccess } from "../modules/users/access.service";
 import { applyLimiter, sessionLimiter } from "./rate-limit";
@@ -87,7 +88,7 @@ export function requireAuth(
       throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
     }
     const { session, user, access } = found;
-    const actor: Actor = {
+    const own: Actor = {
       id: user.id,
       type: user.type,
       name: user.name,
@@ -97,6 +98,11 @@ export function requireAuth(
       branchIds: access.branchIds,
       sessionId: session.id,
     };
+    const viewed = session.impersonationId
+      ? await actorFor(session.impersonationId, { id: user.id, name: user.name }, session.id)
+      : null;
+    if (viewed) assertMayWrite(req.method, req.originalUrl);
+    const actor = viewed ?? own;
     req.auth = {
       actor,
       sessionId: session.id,

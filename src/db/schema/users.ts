@@ -291,6 +291,11 @@ export const sessions = pgTable(
     expiresAt: timestamptz().notNull(),
     revokedAt: timestamptz(),
     revokedReason: sessionEndReason(),
+    /**
+     * OPS-08 (D-184): the live "view as user" of this session, if any (no FK: `impersonations`
+     * refers back to the session). Requests then act as the impersonated user, read-only.
+     */
+    impersonationId: uuid(),
     createdAt: createdAt(),
   },
   (t) => [

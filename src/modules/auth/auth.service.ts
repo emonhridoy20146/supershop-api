@@ -30,6 +30,7 @@ import { assertPasswordFitsAccount } from "./password-policy";
 import * as sessionRepository from "./session.repository";
 import { hashSessionToken, newSessionToken, SESSION_LIFETIMES } from "./session-tokens";
 import { isSessionLive } from "./session.service";
+import { bannerOf, stop as stopImpersonation } from "../platform/impersonation.service";
 
 const INVALID_CREDENTIALS = "The phone number, username or password is incorrect";
 
@@ -108,6 +109,7 @@ export async function buildMe(
     customer: customer
       ? { id: customer.id, code: customer.code, name: customer.name, phone: customer.phone }
       : null,
+    impersonation: await bannerOf(sessionId),
   };
 }
 
@@ -202,6 +204,8 @@ export function me(context: AuthedContext): Promise<MeDto> {
 }
 
 export async function logout(context: AuthedContext): Promise<void> {
+  const viewing = context.actor.impersonation;
+  if (viewing) await stopImpersonation(context, "signed_out");
   await db.transaction(async (tx) => {
     const revoked = await sessionRepository.revokeSession(
       tx,
@@ -214,6 +218,7 @@ export async function logout(context: AuthedContext): Promise<void> {
         action: "auth.logout",
         entityType: "session",
         entityId: context.actor.sessionId,
+        ...(viewing ? { actor: { id: viewing.impersonatorId, roleKeys: [] } } : {}),
       });
     }
   });
