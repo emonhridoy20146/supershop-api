@@ -45,6 +45,7 @@ import * as creditLedger from "../credit/credit-ledger.service";
 import * as creditLedgerRepository from "../credit/credit-ledger.repository";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
+import * as giftCardsService from "../stored-value/gift-cards.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import { canSeeDetails } from "../customers/customers.service";
@@ -487,6 +488,17 @@ export async function writeReturn(
       createdBy: context.actor.id,
     });
   }
+  if (plan.giftCardPaisa > 0) {
+    // D-169: back onto the cards that paid, never into store credit.
+    await giftCardsService.refundForReturn(tx, {
+      saleId,
+      returnId: body.id,
+      amountPaisa: plan.giftCardPaisa,
+      branchId,
+      businessDate: today,
+      createdBy: context.actor.id,
+    });
+  }
   if (plan.cashPaisa > 0) {
     if (!shift) {
       throw ruleError(
@@ -588,6 +600,7 @@ export async function writeReturn(
     refundPaisa: addPaisa(
       paisa(plan.cashPaisa),
       paisa(plan.storeCreditPaisa),
+      paisa(plan.giftCardPaisa),
       paisa(plan.originalMethodPaisa),
     ),
     cashRoundingPaisa: plan.cashRoundingPaisa,
@@ -613,6 +626,7 @@ export async function writeReturn(
       cashPaisa: plan.cashPaisa,
       cashRoundingPaisa: plan.cashRoundingPaisa,
       storeCreditPaisa: plan.storeCreditPaisa,
+      giftCardPaisa: plan.giftCardPaisa,
       originalMethod: plan.refunds
         .filter((refund) => refund.to === "original_method")
         .map((refund) => ({ method: refund.againstMethod, amountPaisa: refund.amountPaisa })),
@@ -649,6 +663,7 @@ export async function writeReturn(
       amountPaisa: amount,
       cashPaisa: plan.cashPaisa,
       storeCreditPaisa: plan.storeCreditPaisa,
+      giftCardPaisa: plan.giftCardPaisa,
       creditReducedPaisa: plan.creditReductionPaisa,
       pointsReversed,
       pointsRestored: plan.pointsRestored,
@@ -791,6 +806,12 @@ export async function voidSale(
         createdBy: context.actor.id,
       });
     }
+    await giftCardsService.restoreForVoid(tx, {
+      saleId,
+      branchId,
+      businessDate: today,
+      createdBy: context.actor.id,
+    });
     await returnsRepository.uncountPromotions(tx, saleId);
     // ACC-02: a void reverses the sale's whole journal entry on its own business date.
     await posting.reverse(tx, context, {

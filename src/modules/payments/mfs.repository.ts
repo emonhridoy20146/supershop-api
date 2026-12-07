@@ -9,10 +9,18 @@ import {
 import { and, eq, gte, inArray, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, customerPayments, salePayments, sales, users } from "../../db/schema";
+import {
+  branches,
+  customerPayments,
+  salePayments,
+  sales,
+  storedValueTransactions,
+  users,
+} from "../../db/schema";
 
 const saleVerifier = alias(users, "sale_verifier");
 const paymentVerifier = alias(users, "payment_verifier");
+const storedValueVerifier = alias(users, "stored_value_verifier");
 
 export interface MfsFilters {
   readonly branchIds: readonly string[] | "all";
@@ -23,7 +31,7 @@ export interface MfsFilters {
 }
 
 export interface MfsRow {
-  readonly source: "sale" | "customer_payment";
+  readonly source: "sale" | "customer_payment" | "stored_value";
   readonly id: string;
   readonly soldAt: Date | null;
   readonly documentId: string;
@@ -38,7 +46,10 @@ export interface MfsRow {
 }
 
 function branchCondition(
-  column: typeof sales.branchId | typeof customerPayments.branchId,
+  column:
+    | typeof sales.branchId
+    | typeof customerPayments.branchId
+    | typeof storedValueTransactions.branchId,
   ids: readonly string[] | "all",
 ) {
   if (ids === "all") return undefined;
@@ -129,6 +140,46 @@ async function collectionRows(database: DbOrTx, filters: MfsFilters, extra?: SQL
   }));
 }
 
+/** D-169: gift cards sold and wallets topped up by MFS or QR (money in only). */
+async function storedValueRows(database: DbOrTx, filters: MfsFilters, extra?: SQL) {
+  const t = storedValueTransactions;
+  const where = and(
+    inArray(t.kind, ["gift_card_sale", "wallet_topup"]),
+    inArray(t.method, [...MFS_VERIFY_METHODS]),
+    branchCondition(t.branchId, filters.branchIds),
+    filters.method ? eq(t.method, filters.method) : undefined,
+    filters.status === "unverified" ? isNull(t.verifiedAt) : undefined,
+    filters.status === "verified" ? isNotNull(t.verifiedAt) : undefined,
+    filters.from ? gte(t.businessDate, filters.from) : undefined,
+    filters.to ? sql`${t.businessDate} <= ${filters.to}::date` : undefined,
+    extra,
+  );
+  const rows = await database
+    .select({
+      doc: t,
+      branch: { id: branches.id, code: branches.code, name: branches.name },
+      verifierName: storedValueVerifier.name,
+    })
+    .from(t)
+    .innerJoin(branches, eq(branches.id, t.branchId))
+    .leftJoin(storedValueVerifier, eq(storedValueVerifier.id, t.verifiedBy))
+    .where(where);
+  return rows.map(({ doc, branch, verifierName }): MfsRow => ({
+    source: "stored_value",
+    id: doc.id,
+    soldAt: null,
+    documentId: doc.id,
+    documentNumber: doc.number,
+    branch,
+    method: doc.method as MfsRow["method"],
+    amountPaisa: doc.amountPaisa,
+    reference: doc.reference,
+    at: doc.createdAt,
+    verifiedAt: doc.verifiedAt,
+    verifiedBy: doc.verifiedBy ? { id: doc.verifiedBy, name: verifierName ?? "" } : null,
+  }));
+}
+
 /** Both sources, sorted and paged in memory (a statement period is a few thousand rows). */
 export async function listMfs(
   database: DbOrTx,
@@ -138,6 +189,7 @@ export async function listMfs(
   const all = [
     ...(await saleRows(database, filters)),
     ...(await collectionRows(database, filters)),
+    ...(await storedValueRows(database, filters)),
   ];
   const sign = page.sort.direction === "desc" ? -1 : 1;
   all.sort((a, b) => {
@@ -177,6 +229,32 @@ export async function lockCustomerPayments(tx: Tx, ids: readonly string[]) {
     .for("update");
 }
 
+export async function lockStoredValue(tx: Tx, ids: readonly string[]) {
+  if (ids.length === 0) return [];
+  return tx
+    .select()
+    .from(storedValueTransactions)
+    .where(
+      and(
+        inArray(storedValueTransactions.id, [...ids]),
+        inArray(storedValueTransactions.kind, ["gift_card_sale", "wallet_topup"]),
+      ),
+    )
+    .for("update");
+}
+
+export async function markStoredValueVerified(
+  tx: Tx,
+  ids: readonly string[],
+  values: { verifiedAt: Date; verifiedBy: string },
+) {
+  if (ids.length === 0) return;
+  await tx
+    .update(storedValueTransactions)
+    .set(values)
+    .where(inArray(storedValueTransactions.id, [...ids]));
+}
+
 export async function markSalePaymentsVerified(
   tx: Tx,
   keys: readonly { id: string; soldAt: Date }[],
@@ -212,6 +290,7 @@ export async function unverifiedOn(
   const rows = [
     ...(await saleRows(database, filters)),
     ...(await collectionRows(database, filters)),
+    ...(await storedValueRows(database, filters)),
   ];
   return {
     count: rows.length,

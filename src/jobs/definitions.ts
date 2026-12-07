@@ -32,6 +32,7 @@ import { refreshAll as refreshSegments } from "../modules/crm/segments.service";
 import { runAll as runAutomations } from "../modules/crm/automations.service";
 import { dispatch as dispatchCampaigns } from "../modules/crm/campaigns.service";
 import { qualifyAll as qualifyReferrals } from "../modules/crm/referrals.service";
+import { expireDue as expireGiftCards } from "../modules/stored-value/gift-cards.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
@@ -293,6 +294,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "15 * * * *",
     retryLimit: 2,
     run: async () => ({ ...(await qualifyReferrals()) }),
+  },
+  {
+    name: "gift-card-expiry",
+    label: "Gift card expiry",
+    description:
+      "Each night, moves gift card balances past their expiry date to breakage income (MKT-05).",
+    schedule: "50 0 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await expireGiftCards()) }),
   },
   {
     name: "points-expiry",

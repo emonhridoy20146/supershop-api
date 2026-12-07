@@ -45,6 +45,7 @@ import * as serials from "../warehouse/serials.service";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
+import * as giftCardsService from "../stored-value/gift-cards.service";
 import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
@@ -888,10 +889,23 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
     })),
     serialsByLine: input.serialsByLine ?? new Map(),
   });
+  // POS-23 (D-169): gift card payments come off their cards here; only masked numbers are kept.
+  const giftCardRefs = await giftCardsService.redeemForSale(tx, {
+    saleId: body.id,
+    branchId,
+    businessDate,
+    createdBy: context.actor.id,
+    payments: result.payments.filter((payment) => payment.method === "gift_card"),
+  });
+  let giftCardIndex = 0;
   await salesRepository.insertPayments(
     tx,
     result.payments.map((payment, index) => {
       const campaignCode = input.campaignCodes[index] ?? null;
+      const reference =
+        payment.method === "gift_card"
+          ? (giftCardRefs[giftCardIndex++] ?? null)
+          : payment.reference;
       return {
         id: newId(),
         soldAt,
@@ -899,7 +913,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
         lineNo: index + 1,
         method: payment.method,
         amountPaisa: payment.amountPaisa,
-        reference: payment.reference,
+        reference,
         cardBin: payment.cardBin,
         campaignCode,
       };

@@ -45,13 +45,21 @@ export interface CashPosting {
   readonly createdBy: string | null;
 }
 
-const OUTWARD: ReadonlySet<CashMovementType> = new Set(["refund", "cash_out", "drop", "void"]);
+const OUTWARD: ReadonlySet<CashMovementType> = new Set([
+  "refund",
+  "cash_out",
+  "drop",
+  "void",
+  "wallet_withdraw",
+]);
 const INWARD: ReadonlySet<CashMovementType> = new Set([
   "float",
   "sale",
   "cash_in",
   "collection",
   "cod",
+  "gift_card",
+  "wallet_topup",
 ]);
 
 /** The only writer of `cash_movements`; the caller holds the shift row lock. */

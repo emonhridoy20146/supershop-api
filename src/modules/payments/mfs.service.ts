@@ -27,9 +27,8 @@ import * as mfsRepository from "./mfs.repository";
 import type { MfsRow } from "./mfs.repository";
 
 function keyOf(row: MfsRow): string {
-  return row.source === "sale" && row.soldAt
-    ? `sale:${row.id}:${row.soldAt.toISOString()}`
-    : `customer_payment:${row.id}`;
+  if (row.source === "sale" && row.soldAt) return `sale:${row.id}:${row.soldAt.toISOString()}`;
+  return `${row.source}:${row.id}`;
 }
 
 function toDto(row: MfsRow): MfsPaymentDto {
@@ -73,12 +72,14 @@ export async function list(
 interface ParsedKeys {
   readonly sales: { id: string; soldAt: Date }[];
   readonly collections: string[];
+  /** D-169: gift card sales and wallet top-ups. */
+  readonly storedValue: string[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parseKeys(keys: readonly string[]): ParsedKeys {
-  const parsed: ParsedKeys = { sales: [], collections: [] };
+  const parsed: ParsedKeys = { sales: [], collections: [], storedValue: [] };
   keys.forEach((key, index) => {
     const [source, id, ...rest] = key.split(":");
     const soldAt = rest.join(":");
@@ -86,6 +87,8 @@ function parseKeys(keys: readonly string[]): ParsedKeys {
       parsed.sales.push({ id, soldAt: new Date(soldAt) });
     } else if (source === "customer_payment" && id && UUID.test(id) && rest.length === 0) {
       parsed.collections.push(id);
+    } else if (source === "stored_value" && id && UUID.test(id) && rest.length === 0) {
+      parsed.storedValue.push(id);
     } else {
       throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
         { path: `keys.${index}`, message: "Not a payment key" },
@@ -104,15 +107,18 @@ export async function verify(
   return db.transaction(async (tx) => {
     const salePayments = await mfsRepository.lockSalePayments(tx, parsed.sales);
     const collections = await mfsRepository.lockCustomerPayments(tx, parsed.collections);
+    const storedValue = await mfsRepository.lockStoredValue(tx, parsed.storedValue);
     if (
       salePayments.length !== parsed.sales.length ||
-      collections.length !== parsed.collections.length
+      collections.length !== parsed.collections.length ||
+      storedValue.length !== parsed.storedValue.length
     ) {
       throw notFound("Payment");
     }
     const items = [
       ...salePayments.map(({ payment, branchId }) => ({ ...payment, branchId })),
       ...collections,
+      ...storedValue.map((doc) => ({ ...doc, method: doc.method ?? "none" })),
     ];
     const branchIds = new Set(items.map((item) => item.branchId));
     for (const item of items) {
@@ -153,6 +159,7 @@ export async function verify(
     const values = { verifiedAt: now, verifiedBy: context.actor.id };
     await mfsRepository.markSalePaymentsVerified(tx, parsed.sales, values);
     await mfsRepository.markCustomerPaymentsVerified(tx, parsed.collections, values);
+    await mfsRepository.markStoredValueVerified(tx, parsed.storedValue, values);
     const amountPaisa = addPaisa(...items.map((item) => paisa(item.amountPaisa)));
     const batchId = newId();
     await posting.post(tx, context, {

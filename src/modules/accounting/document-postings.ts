@@ -24,7 +24,7 @@ export const PAYMENT_ACCOUNT: Readonly<Record<PaymentMethod, SystemAccountKey>> 
   credit: "accounts_receivable",
   points: "loyalty_expense",
   store_credit: "store_credit",
-  gift_card: "store_credit",
+  gift_card: "gift_card_liability",
   cod: "cod_receivable",
 };
 
@@ -92,6 +92,8 @@ export function returnLines(ret: {
   readonly cashPaisa: number;
   readonly cashRoundingPaisa: number;
   readonly storeCreditPaisa: number;
+  /** D-169: put back on the gift cards that paid. */
+  readonly giftCardPaisa?: number;
   /** D-159: MFS, card and bank money sent back by the original method (out of its clearing). */
   readonly originalMethod?: readonly {
     readonly method: PaymentMethod;
@@ -111,6 +113,7 @@ export function returnLines(ret: {
     { account: "output_vat", debitPaisa: ret.vatPaisa },
     { account: "cash_tills", creditPaisa: ret.cashPaisa },
     { account: "store_credit", creditPaisa: ret.storeCreditPaisa },
+    { account: "gift_card_liability", creditPaisa: ret.giftCardPaisa ?? 0 },
     { account: "accounts_receivable", creditPaisa: ret.creditReductionPaisa },
     { account: "cod_receivable", creditPaisa: ret.codReductionPaisa ?? 0 },
     { account: "loyalty_expense", creditPaisa: ret.pointsRestoredValuePaisa },

@@ -128,6 +128,11 @@ import {
   referralsRouter,
 } from "./modules/crm/marketing.routes";
 import { segmentsRouter } from "./modules/crm/segments.routes";
+import {
+  giftCardsRouter,
+  publicGiftCardsRouter,
+  walletsRouter,
+} from "./modules/stored-value/stored-value.routes";
 import { tiersRouter } from "./modules/crm/tiers.routes";
 import {
   consentsRouter,
@@ -406,6 +411,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/automations", automationsRouter);
   app.use("/api/v1/feedback", feedbackRouter);
   app.use("/api/v1/referrals", referralsRouter);
+  app.use("/api/v1/gift-cards", giftCardsRouter);
+  app.use("/api/v1/wallets", walletsRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);
@@ -429,6 +436,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/public/receipts", publicReceiptsRouter);
   app.use("/api/v1/public/statements", publicStatementsRouter);
   app.use("/api/v1/public/feedback", publicFeedbackRouter);
+  app.use("/api/v1/public/gift-cards", publicGiftCardsRouter);
   app.use("/api/v1/public/unsubscribe", publicUnsubscribeRouter);
   app.use("/api/v1/held-carts", heldCartsRouter);
   app.use("/api/v1/government-prices", governmentPricesRouter);

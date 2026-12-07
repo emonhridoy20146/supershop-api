@@ -32,3 +32,4 @@ export * from "./pharmacy";
 export * from "./workflow";
 export * from "./messaging";
 export * from "./crm";
+export * from "./stored-value";
