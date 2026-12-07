@@ -28,6 +28,7 @@ import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
+import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
 
@@ -243,6 +244,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "5 0 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await generateFor(businessDateOf(new Date()))) }),
+  },
+  {
+    name: "tier-evaluation",
+    label: "Membership tiers",
+    description:
+      "Each night, moves customers up or down the membership tiers by their spend over the qualifying window (MKT-01).",
+    schedule: "20 0 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await evaluateTiers()) }),
   },
   {
     name: "points-expiry",

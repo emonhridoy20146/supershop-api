@@ -7,9 +7,11 @@ import {
   customerCodeSeq,
   customerGroups,
   customerPoints,
+  customerTiers,
   customers,
   saleItems,
   sales,
+  tiers,
 } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
 
@@ -194,12 +196,18 @@ export function customerFacts(database: DbOrTx, ids: readonly string[]) {
       creditLimitPaisa: creditAccounts.limitPaisa,
       creditBalancePaisa: creditAccounts.balancePaisa,
       creditOverdueSince: creditAccounts.overdueSince,
+      tierId: customerTiers.tierId,
+      tierName: tiers.name,
+      tierActive: tiers.isActive,
+      tierValidUntil: customerTiers.validUntil,
     })
     .from(customers)
     .leftJoin(customerGroups, eq(customerGroups.id, customers.groupId))
     .leftJoin(branches, eq(branches.id, customers.homeBranchId))
     .leftJoin(customerPoints, eq(customerPoints.customerId, customers.id))
     .leftJoin(creditAccounts, eq(creditAccounts.customerId, customers.id))
+    .leftJoin(customerTiers, eq(customerTiers.customerId, customers.id))
+    .leftJoin(tiers, eq(tiers.id, customerTiers.tierId))
     .where(inArray(customers.id, [...ids]));
 }
 

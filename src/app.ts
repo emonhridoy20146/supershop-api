@@ -119,6 +119,7 @@ import {
   tasksRouter,
 } from "./modules/workflow/tasks.routes";
 import { workflowRouter } from "./modules/workflow/workflow.routes";
+import { tiersRouter } from "./modules/crm/tiers.routes";
 import {
   consentsRouter,
   messagesRouter,
@@ -390,6 +391,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/messages", messagesRouter);
   app.use("/api/v1/consents", consentsRouter);
   app.use("/api/v1/push-devices", pushDevicesRouter);
+  app.use("/api/v1/tiers", tiersRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);

@@ -31,3 +31,4 @@ export * from "./production";
 export * from "./pharmacy";
 export * from "./workflow";
 export * from "./messaging";
+export * from "./crm";

@@ -188,7 +188,7 @@ describe("promotions (PRC-03…05)", () => {
     expect(missing.status).toBe(400);
     expect(missing.body.error.details.map((d: { path: string }) => d.path).sort()).toEqual([
       "eligibility.customerGroupIds.0",
-      "eligibility.tierIds",
+      "eligibility.tierIds.0",
       "targets.0.id",
     ]);
     const wallet = await request(app)

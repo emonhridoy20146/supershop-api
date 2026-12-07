@@ -13,6 +13,7 @@ import {
   promotionTargets,
   salePromotions,
   suppliers,
+  tiers,
   users,
   variants,
 } from "../../db/schema";
@@ -236,6 +237,19 @@ export async function activeCustomerGroupIds(
     .select({ id: customerGroups.id })
     .from(customerGroups)
     .where(and(inArray(customerGroups.id, [...ids]), eq(customerGroups.isActive, true)));
+  return new Set(rows.map((row) => row.id));
+}
+
+/** MKT-01: tiers a promotion may be limited to (tier pricing). */
+export async function activeTierIds(
+  database: DbOrTx,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await database
+    .select({ id: tiers.id })
+    .from(tiers)
+    .where(and(inArray(tiers.id, [...ids]), eq(tiers.isActive, true)));
   return new Set(rows.map((row) => row.id));
 }
 

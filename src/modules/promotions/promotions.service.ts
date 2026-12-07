@@ -306,12 +306,18 @@ async function checkReferences(database: DbOrTx, definition: PromotionDefinition
       });
     }
   });
-  if (definition.eligibility.tierIds.length > 0) {
-    issues.push({
-      path: "eligibility.tierIds",
-      message: "Membership tiers are not set up yet (they come with the loyalty programme)",
-    });
-  }
+  const tierIds = await promotionsRepository.activeTierIds(
+    database,
+    definition.eligibility.tierIds,
+  );
+  definition.eligibility.tierIds.forEach((id, i) => {
+    if (!tierIds.has(id)) {
+      issues.push({
+        path: `eligibility.tierIds.${i}`,
+        message: "This membership tier does not exist or is closed",
+      });
+    }
+  });
   if (issues.length > 0)
     throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", issues);
 

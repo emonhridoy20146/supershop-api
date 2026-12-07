@@ -253,6 +253,7 @@ async function customerDtos(
   ]);
   const masked = !canSeeDetails(context);
   const showCredit = !masked && context.actor.permissions.has("credit.view");
+  const today = businessDateOf(new Date());
   return rows.map((row) => {
     const fact = facts.find((candidate) => candidate.id === row.id);
     const dto: CustomerDto = {
@@ -265,6 +266,14 @@ async function customerDtos(
         row.groupId === null || !fact?.groupName
           ? null
           : { id: row.groupId, name: fact.groupName, discountBp: fact.groupDiscountBp ?? null },
+      tier:
+        fact?.tierId &&
+        fact.tierName &&
+        fact.tierActive &&
+        fact.tierValidUntil &&
+        fact.tierValidUntil >= today
+          ? { id: fact.tierId, name: fact.tierName, validUntil: fact.tierValidUntil }
+          : null,
       marketingConsent: row.marketingConsent,
       notes: row.notes,
       homeBranch:

@@ -11,6 +11,7 @@ import {
   customerGroups,
   customerPoints,
   customers,
+  customerTiers,
   governmentPrices,
   locations,
   priceTiers,
@@ -26,6 +27,7 @@ import {
   settings,
   stockBatches,
   stockLevels,
+  tiers,
   units,
   userRoles,
   variantBranch,
@@ -320,11 +322,17 @@ export async function customerFacts(database: DbOrTx, customerId: string) {
       creditBalancePaisa: creditAccounts.balancePaisa,
       creditBranchIds: creditAccounts.allowedBranchIds,
       creditChannels: creditAccounts.allowedChannels,
+      tierId: customerTiers.tierId,
+      tierValidUntil: customerTiers.validUntil,
+      tierActive: tiers.isActive,
+      tierEarnMultiplierBp: tiers.earnMultiplierBp,
     })
     .from(customers)
     .leftJoin(customerGroups, eq(customerGroups.id, customers.groupId))
     .leftJoin(customerPoints, eq(customerPoints.customerId, customers.id))
     .leftJoin(creditAccounts, eq(creditAccounts.customerId, customers.id))
+    .leftJoin(customerTiers, eq(customerTiers.customerId, customers.id))
+    .leftJoin(tiers, eq(tiers.id, customerTiers.tierId))
     .where(eq(customers.id, customerId));
   return row;
 }

@@ -317,12 +317,18 @@ export async function pricingCustomer(
   }
   const groupActive = row.groupId !== null && row.groupActive === true;
   const creditOpen = row.creditStatus === "active" && creditHere;
+  // MKT-01: the tier counts while it is active and has not run out.
+  const tierHeld =
+    row.tierId !== null &&
+    row.tierActive === true &&
+    row.tierValidUntil !== null &&
+    row.tierValidUntil >= options.today;
   return {
     id: row.id,
     groupId: groupActive ? row.groupId : null,
     groupDiscountBp: groupActive ? (row.groupDiscountBp ?? null) : null,
-    tierId: null,
-    earnMultiplierBp: null,
+    tierId: tierHeld ? row.tierId : null,
+    earnMultiplierBp: tierHeld ? (row.tierEarnMultiplierBp ?? null) : null,
     priceListId: null,
     pointsBalance: row.pointsBalance ?? 0,
     creditAvailablePaisa:
