@@ -5,6 +5,7 @@
 import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
+import { submitDue as submitFiscalReceipts } from "../modules/fiscal/fiscal.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
@@ -439,6 +440,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/5 * * * *",
     retryLimit: 0,
     run: async () => refreshShelfLabels(),
+  },
+  {
+    name: "fiscal-submit",
+    label: "Fiscal receipts",
+    description:
+      "Every minute, signs queued fiscal receipts of PKI devices again (1 minute up to 12 hours apart, then marks them failed) and tells branch managers once an hour when receipts wait longer than the branch allows (VAT-18).",
+    schedule: "* * * * *",
+    retryLimit: 0,
+    run: async () => submitFiscalReceipts(),
   },
   {
     name: "analytics-emails",

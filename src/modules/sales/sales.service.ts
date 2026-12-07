@@ -54,6 +54,7 @@ import * as stockLedger from "../inventory/stock-ledger.service";
 import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { issueNumber } from "../org/number-series.service";
 import * as overridesService from "../overrides/overrides.service";
+import * as fiscal from "../fiscal/fiscal.service";
 import * as snapshot from "../pos/snapshot.service";
 import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
 import * as salesRepository from "./sales.repository";
@@ -184,6 +185,7 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       sale.buyerName !== null && sale.buyerAddress !== null
         ? { name: sale.buyerName, address: sale.buyerAddress, bin: sale.buyerBin }
         : null,
+    fiscal: (await fiscal.stampsOf(db, "sale", [id])).get(id) ?? null,
     returns: returns.map((ret) => ({
       id: ret.id,
       number: ret.number,
@@ -1117,6 +1119,30 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       createdBy: context.actor.id,
     });
   }
+
+  // VAT-18/19 (D-187): the fiscal receipt is written with the sale (online orders at packing).
+  await fiscal.enqueue(tx, context, {
+    docType: "sale",
+    docId: body.id,
+    docNo: invoiceNo,
+    docAt: soldAt,
+    businessDate,
+    branchId,
+    terminalId: input.terminalId,
+    buyer: { name: body.buyer?.name ?? null, bin: body.buyer?.bin ?? null },
+    refersTo: null,
+    lines: result.lines.map((line) => ({
+      sku: line.sku,
+      name: line.name,
+      qtyMilli: line.qtyMilli,
+      netPaisa: line.netPaisa,
+      vatRateBp: line.vatRateBp,
+      vatPaisa: line.vatPaisa,
+    })),
+    netPaisa: totals.netPaisa,
+    vatPaisa: totals.vatPaisa,
+    totalPaisa: totals.totalPaisa,
+  });
 
   await audit.record(tx, context, {
     action: "sale.completed",

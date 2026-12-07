@@ -1,3 +1,4 @@
+import { fiscalRouter } from "./modules/fiscal/fiscal.routes";
 import { eslRouter, planogramRouter } from "./modules/shelf/shelf.routes";
 import {
   apiKeysRouter,
@@ -387,6 +388,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/impersonation", impersonationRouter);
   app.use("/api/v1/planogram", planogramRouter);
   app.use("/api/v1/esl", eslRouter);
+  app.use("/api/v1/fiscal", fiscalRouter);
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);

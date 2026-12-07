@@ -37,6 +37,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { returnLines } from "../accounting/document-postings";
+import * as fiscal from "../fiscal/fiscal.service";
 import * as pharmacy from "../pharmacy/pharmacy.service";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
@@ -112,6 +113,7 @@ async function returnDto(id: string, context: AuthedContext): Promise<SaleReturn
     id: ret.id,
     number: ret.number,
     sale: { id: ret.originalSaleId, invoiceNo: row.invoiceNo },
+    fiscal: (await fiscal.stampsOf(db, "return", [ret.id])).get(ret.id) ?? null,
     branch: { id: ret.branchId, code: row.branchCode, name: row.branchName },
     customer: ret.customerId ? { id: ret.customerId, name: customerName } : null,
     businessDate: ret.businessDate,
@@ -614,6 +616,22 @@ export async function writeReturn(
     createdBy: context.actor.id,
   });
   await returnsRepository.insertReturnItems(tx, itemRows);
+  // VAT-18 (D-187): the credit note's fiscal receipt, with the return.
+  await fiscal.enqueue(tx, context, {
+    docType: "return",
+    docId: body.id,
+    docNo: number,
+    docAt: now,
+    businessDate: today,
+    branchId,
+    terminalId: input.counter.terminalId,
+    buyer: { name: sale.buyerName, bin: sale.buyerBin },
+    refersTo: sale.invoiceNo,
+    lines: await fiscal.returnLines(tx, itemRows),
+    netPaisa: amount,
+    vatPaisa: vat,
+    totalPaisa: amount,
+  });
   // ACC-02: the return's journal entry (docs/07 §12).
   await posting.post(tx, context, {
     sourceType: "sale_return",
@@ -838,6 +856,21 @@ export async function voidSale(
       voidReason: body.reason,
       voidOverrideId: body.approvalId,
     });
+    // VAT-18 (D-187): a fiscalised sale's void gets its own signed cancellation document.
+    if ((await fiscal.stampsOf(tx, "sale", [saleId])).has(saleId)) {
+      await fiscal.enqueueVoid(tx, context, {
+        id: saleId,
+        soldAt: anchor.soldAt,
+        invoiceNo: sale.invoiceNo,
+        branchId: sale.branchId,
+        terminalId: sale.terminalId,
+        businessDate: today,
+        netPaisa: sale.netPaisa,
+        vatPaisa: sale.vatPaisa,
+        totalPaisa: sale.totalPaisa,
+        buyer: { name: sale.buyerName, bin: sale.buyerBin },
+      });
+    }
     await audit.record(tx, context, {
       action: "sale.voided",
       entityType: "sale",
