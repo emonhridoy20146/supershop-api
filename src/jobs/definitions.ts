@@ -2,6 +2,8 @@
  * Every background job (OPS-01, ADM-06): its schedule (cron, Asia/Dhaka), retries, and the work.
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
+import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
+import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
 import { businessDateOf, type JobName } from "@supershop/shared";
 import { sql } from "drizzle-orm";
@@ -365,6 +367,27 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "5 0 * * *",
     retryLimit: 1,
     run: async () => ({ expired: await expireQuotes() }),
+  },
+  {
+    name: "fact-refresh",
+    label: "Reporting store",
+    description:
+      "Each night, rebuilds the analytics summaries (sales, baskets, stock) for the last few days up to yesterday (BIZ-01), so late uploads and returns reach the dashboards.",
+    schedule: "30 2 * * *",
+    retryLimit: 2,
+    run: async () => {
+      const result = await refreshFacts(systemContext("job:fact-refresh"));
+      return { ...result };
+    },
+  },
+  {
+    name: "analytics-emails",
+    label: "Scheduled analytics emails",
+    description:
+      "Each morning, after the reporting store is rebuilt, sends every scheduled analytics report that is due (BIZ-02).",
+    schedule: "15 7 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await sendAnalyticsEmails()) }),
   },
   {
     name: "rider-location-purge",

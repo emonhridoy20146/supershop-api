@@ -10,6 +10,13 @@ import type { MessageChannel } from "@supershop/shared";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 
+/** A file sent with an e-mail (a scheduled analytics spreadsheet, BIZ-02). */
+export interface MessageAttachment {
+  readonly filename: string;
+  readonly contentType: string;
+  readonly content: Buffer;
+}
+
 export interface ChannelSendRequest {
   readonly messageId: string;
   /** E-mail address, push token, or a phone in national form (WhatsApp). */
@@ -23,6 +30,8 @@ export interface ChannelSendRequest {
     readonly language: string;
     readonly params: readonly string[];
   } | null;
+  /** E-mail only; other channels ignore it. */
+  readonly attachments?: readonly MessageAttachment[];
 }
 
 export type ChannelSendResult =
@@ -87,6 +96,15 @@ export function smtpProvider(config: {
           subject: request.subject ?? "",
           text: request.text,
           headers: { "X-Message-Id": request.messageId },
+          ...(request.attachments
+            ? {
+                attachments: request.attachments.map((file) => ({
+                  filename: file.filename,
+                  contentType: file.contentType,
+                  content: file.content,
+                })),
+              }
+            : {}),
         });
         return { ok: true, providerRef: info.messageId };
       } catch (error) {

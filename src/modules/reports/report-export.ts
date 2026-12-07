@@ -14,6 +14,11 @@ import PDFDocument from "pdfkit";
 import { pdfFonts } from "../../lib/pdf";
 import { writeXlsx } from "../imports/tabular";
 
+/** Excel caps a sheet name at 31 characters. */
+const SHEET_NAME_MAX = 31;
+/** Characters Excel refuses in a sheet name: [ ] : * ? / \ */
+const SHEET_NAME_FORBIDDEN = /[[\]:*?/\\]/g;
+
 function display(cell: ReportCell | undefined, column: ReportColumnDto, plain: boolean): string {
   if (cell === null || cell === undefined) return "";
   if (typeof cell === "string") return cell;
@@ -46,20 +51,32 @@ export function exportFileName(report: ReportDto, format: "xlsx" | "pdf"): strin
 }
 
 export async function reportXlsx(report: ReportDto): Promise<Buffer> {
-  const header = report.columns.map((column) => column.label);
-  const rows = report.rows.map((row) =>
-    report.columns.map((column) => display(row.cells[column.key], column, true)),
+  return tableXlsx(report);
+}
+
+/** Any titled table as a one-sheet workbook, with a totals row when there are totals. */
+export async function tableXlsx(table: {
+  readonly title: string;
+  readonly columns: readonly ReportColumnDto[];
+  readonly rows: readonly { readonly cells: Readonly<Record<string, ReportCell>> }[];
+  readonly totals: Readonly<Record<string, ReportCell>> | null;
+}): Promise<Buffer> {
+  const header = table.columns.map((column) => column.label);
+  const rows = table.rows.map((row) =>
+    table.columns.map((column) => display(row.cells[column.key], column, true)),
   );
-  if (report.totals) {
+  if (table.totals) {
     rows.push(
-      report.columns.map((column, index) =>
-        index === 0 && report.totals?.[column.key] === undefined
+      table.columns.map((column, index) =>
+        index === 0 && table.totals?.[column.key] === undefined
           ? "Total"
-          : display(report.totals?.[column.key], column, true),
+          : display(table.totals?.[column.key], column, true),
       ),
     );
   }
-  return writeXlsx([{ name: report.title.slice(0, 31), header, rows }]);
+  return writeXlsx([
+    { name: table.title.replace(SHEET_NAME_FORBIDDEN, " ").slice(0, SHEET_NAME_MAX), header, rows },
+  ]);
 }
 
 export function reportPdf(report: ReportDto, shopName: string, printedBy: string): Promise<Buffer> {

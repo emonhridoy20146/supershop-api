@@ -62,7 +62,7 @@ import { smsFallbackProvider, smsProvider } from "../sms/provider";
 import { renderMessage, sendSms } from "../sms/sms.service";
 import * as consents from "./consents.repository";
 import * as repository from "./messaging.repository";
-import { channelProvider, type ChannelSendRequest } from "./providers";
+import { channelProvider, type ChannelSendRequest, type MessageAttachment } from "./providers";
 
 // Consent ----------------------------------------------------------------------------------------
 
@@ -201,6 +201,8 @@ export interface SendMessageInput {
   readonly email?: string | null;
   readonly branchId?: string | null;
   readonly related?: { readonly type: string; readonly id: string };
+  /** Sent with the e-mail only (BIZ-02 scheduled spreadsheets). */
+  readonly attachments?: readonly MessageAttachment[];
 }
 
 export interface SendMessageAttempt {
@@ -369,7 +371,13 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
         "email",
         base,
         { address: email, logged: email },
-        { subject, text: rendered.text, template: input.template, whatsapp: null },
+        {
+          subject,
+          text: rendered.text,
+          template: input.template,
+          whatsapp: null,
+          ...(input.attachments ? { attachments: input.attachments } : {}),
+        },
         previous,
       );
       attempts.push({ channel, id: sent.id, status: sent.status });
