@@ -1,4 +1,5 @@
 import { analyticsRouter } from "./modules/analytics/analytics.routes";
+import { forecastingRouter } from "./modules/forecasting/forecasting.routes";
 import { b2bRouter, businessPortalRouter } from "./modules/b2b/b2b.routes";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -479,6 +480,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/b2b", b2bRouter);
   app.use("/api/v1/business-portal", businessPortalRouter);
   app.use("/api/v1/analytics", analyticsRouter);
+  app.use("/api/v1/forecasting", forecastingRouter);
 
   options.mount?.(app);
   app.use(notFound);

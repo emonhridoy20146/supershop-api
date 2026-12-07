@@ -37,6 +37,7 @@ import {
 } from "../inventory/scope";
 import * as transfers from "../inventory/transfers.service";
 import { issueNumber } from "../org/number-series.service";
+import { forecastDaily } from "../forecasting/forecasting.service";
 import { getSetting } from "../org/settings.service";
 import * as repository from "./replenishment.repository";
 import type { ReplenishmentItemRow, ReplenishmentRow } from "./replenishment.repository";
@@ -196,9 +197,15 @@ export async function suggest(
     getSetting("inventory.replenishCoverDays", toBranchId, database),
   ]);
   const rows = await repository.needs(database, { toBranchId, fromBranchId, historyDays });
+  // BIZ-03 (D-175): the branch's demand forecast over lead + cover replaces the plain average.
+  const forecast = await forecastDaily(database, toBranchId);
   const out: Suggested[] = [];
   for (const row of rows) {
-    const daily = divRoundHalfUp(BigInt(row.sold), BigInt(historyDays));
+    const forecastRate = forecast?.(row.variantId, lead + cover) ?? null;
+    const daily =
+      forecastRate === null
+        ? divRoundHalfUp(BigInt(row.sold), BigInt(historyDays))
+        : BigInt(forecastRate);
     const onHand = BigInt(row.onHand);
     const available = onHand + BigInt(row.incoming);
     const min = row.minQty === null ? null : BigInt(row.minQty);

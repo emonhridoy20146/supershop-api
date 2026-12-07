@@ -5,6 +5,8 @@
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
+import { classify as classifyAssortment } from "../modules/forecasting/assortment.service";
+import { runNightly as runDemandForecast } from "../modules/forecasting/forecasting.service";
 import { businessDateOf, type JobName } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { db } from "../db/client";
@@ -379,6 +381,24 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       const result = await refreshFacts(systemContext("job:fact-refresh"));
       return { ...result };
     },
+  },
+  {
+    name: "demand-forecast",
+    label: "Demand forecast",
+    description:
+      "Each night, forecasts every product's daily sales per branch for the coming weeks from its history, the weekday pattern, forecast events and planned promotions (BIZ-03); reorder suggestions use it.",
+    schedule: "0 3 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await runDemandForecast()) }),
+  },
+  {
+    name: "assortment-classes",
+    label: "ABC / XYZ classes",
+    description:
+      "Each night, ranks every product per branch by sales value (ABC) and demand variability (XYZ) and suggests expand, keep, review or delist (BIZ-04).",
+    schedule: "40 3 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await classifyAssortment()) }),
   },
   {
     name: "analytics-emails",

@@ -2,7 +2,8 @@
  * PUR-04: reorder suggestions per branch from the sales rate, stock on hand, stock on order,
  * the branch's min/max and the preferred supplier's lead time and pack.
  *
- * daily rate = sold over the history window ÷ its days. Reorder point = max(min, rate × lead).
+ * daily rate = the demand forecast over lead time + cover (BIZ-03, D-175) when the branch has one and
+ * `inventory.forecasting.feedReorder` is on, else sold over the history window ÷ its days. Reorder point = max(min, rate × lead).
  * When on hand + on order is at or below it, order up to max(max, rate × (lead + cover)) — or the
  * branch's fixed reorder quantity — rounded up to whole packs and at least the supplier's minimum.
  */
@@ -15,6 +16,7 @@ import {
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { db } from "../../db/client";
+import { forecastDaily } from "../forecasting/forecasting.service";
 import { getSetting } from "../org/settings.service";
 import { num, rowsOf } from "../reports/report-kit";
 
@@ -69,13 +71,17 @@ export async function reorderSuggestions(
     where vb.branch_id = ${branchId}::uuid and vb.is_listed and p.status = 'active' ${supplier}
     order by name`,
   );
+  // BIZ-03 (D-175): the demand forecast over lead time + cover replaces the plain average.
+  const forecast = await forecastDaily(db, branchId);
   const out: ReorderSuggestionDto[] = [];
   for (const row of rows) {
     const onHand = BigInt(num(row.on_hand));
     const onOrder = BigInt(num(row.on_order));
     const sold = BigInt(Math.max(num(row.sold), 0));
-    const daily = divRoundHalfUp(sold, BigInt(historyDays));
     const lead = BigInt(row.lead_time_days === null ? 0 : num(row.lead_time_days));
+    const forecastRate = forecast?.(String(row.variant_id), Number(lead) + coverDays) ?? null;
+    const daily =
+      forecastRate === null ? divRoundHalfUp(sold, BigInt(historyDays)) : BigInt(forecastRate);
     const min = row.min_qty === null ? null : BigInt(num(row.min_qty));
     const max = row.max_qty === null ? null : BigInt(num(row.max_qty));
     const available = onHand + onOrder;
@@ -103,6 +109,7 @@ export async function reorderSuggestions(
       onHandMilli: Number(onHand),
       onOrderMilli: Number(onOrder),
       dailySalesMilli: Number(daily),
+      dailySource: forecastRate === null ? "history" : "forecast",
       leadTimeDays: Number(lead),
       minQtyMilli: min === null ? null : Number(min),
       maxQtyMilli: max === null ? null : Number(max),

@@ -820,6 +820,13 @@
       "when": 1796654491397,
       "tag": "0116_analytics",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796656702753,
+      "tag": "0117_forecasting",
+      "breakpoints": true
     }
   ]
 }

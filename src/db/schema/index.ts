@@ -37,3 +37,4 @@ export * from "./online-payments";
 export * from "./couriers";
 export * from "./b2b";
 export * from "./analytics";
+export * from "./forecasting";
