@@ -40,3 +40,4 @@ export * from "./analytics";
 export * from "./forecasting";
 export * from "./service";
 export * from "./platform";
+export * from "./shelf";

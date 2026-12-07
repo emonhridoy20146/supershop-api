@@ -4,6 +4,7 @@
  */
 import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
+import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
@@ -429,6 +430,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "* * * * *",
     retryLimit: 0,
     run: async () => deliverWebhooks(),
+  },
+  {
+    name: "esl-refresh",
+    label: "Shelf label feed",
+    description:
+      "Every 5 minutes, re-prices every label of each branch with shelf labels on (as the till would, with promotions that started or ended) and adds the changes to the branch's label feed (INT-06).",
+    schedule: "*/5 * * * *",
+    retryLimit: 0,
+    run: async () => refreshShelfLabels(),
   },
   {
     name: "analytics-emails",

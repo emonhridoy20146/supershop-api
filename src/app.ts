@@ -1,3 +1,4 @@
+import { eslRouter, planogramRouter } from "./modules/shelf/shelf.routes";
 import {
   apiKeysRouter,
   featureFlagsRouter,
@@ -384,6 +385,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/webhook-endpoints", webhookEndpointsRouter);
   app.use("/api/v1/feature-flags", featureFlagsRouter);
   app.use("/api/v1/impersonation", impersonationRouter);
+  app.use("/api/v1/planogram", planogramRouter);
+  app.use("/api/v1/esl", eslRouter);
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);
