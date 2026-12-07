@@ -13,6 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=.env src/db/seed.ts",
+    "db:seed:history": "tsx --env-file-if-exists=.env src/db/seed-history.ts",
     "db:up": "docker compose up -d postgres",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "format": "prettier --write .",

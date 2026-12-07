@@ -399,15 +399,22 @@ export function rewardVariantIds(
   return ids;
 }
 
+/**
+ * `clock` is for the development history seed only (`pnpm db:seed:history`, D-185): no route
+ * passes it, so every sale a client posts is dated by the server.
+ */
 export async function create(
   context: AuthedContext,
   body: SaleBody,
+  clock: { readonly now?: Date } = {},
 ): Promise<{ sale: SaleDto; created: boolean }> {
   const branchId = resolveBranchId(context);
   const existing = await salesRepository.findAnchor(db, body.id);
   if (existing) return { sale: await sameSale(context, body.id, existing.soldAt), created: false };
   try {
-    const soldAt = await db.transaction((tx) => createInTransaction(tx, context, branchId, body));
+    const soldAt = await db.transaction((tx) =>
+      createInTransaction(tx, context, branchId, body, clock.now ?? new Date()),
+    );
     return { sale: await toDto(context, body.id, soldAt), created: true };
   } catch (error) {
     if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "sale_invoices_sale_id_uq")) {
@@ -431,6 +438,7 @@ async function createInTransaction(
   context: AuthedContext,
   branchId: string,
   input: SaleBody,
+  now: Date,
 ): Promise<Date> {
   let body = input;
   const shift = await lockOpenShiftOf(tx, context.actor.id, context.terminalId);
@@ -443,7 +451,6 @@ async function createInTransaction(
     tx,
   );
   const offline = body.origin === "offline";
-  const now = new Date();
   const soldAt = offline && body.soldAt ? new Date(body.soldAt) : now;
   const offlineNotes: Record<string, unknown> = {};
   if (offline) {

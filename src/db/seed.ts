@@ -83,7 +83,11 @@ export const SEED_UNITS = [
   { code: "bag", name: "Bag", allowsFraction: false },
 ] as const;
 
-async function seedNumberSeries(tx: DbOrTx, branchId: string, terminalId: string): Promise<void> {
+export async function seedNumberSeries(
+  tx: DbOrTx,
+  branchId: string,
+  terminalId: string,
+): Promise<void> {
   const rows = DOCUMENT_TYPES.map((docType) => ({
     id: newId(),
     branchId,

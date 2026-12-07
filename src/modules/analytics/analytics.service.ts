@@ -87,6 +87,14 @@ export async function refresh(
 }
 
 /** The nightly job: the last `sales.analyticsRefreshDays` days up to yesterday. */
+/** Rebuilds a chosen range as the system (the development history seed, D-185). */
+export function rebuildRange(
+  context: RequestContext,
+  range: { readonly from: string; readonly to: string },
+): Promise<AnalyticsRefreshResultDto> {
+  return rebuild(context, range, null);
+}
+
 export async function refreshRecent(context: RequestContext): Promise<AnalyticsRefreshResultDto> {
   const days = await getSetting("sales.analyticsRefreshDays");
   const to = addBusinessDays(businessDateOf(new Date()), -1);
