@@ -5,6 +5,8 @@
  */
 import {
   ATTENDANCE_SOURCES,
+  COMMISSION_BASES,
+  type CommissionRule,
   ATTENDANCE_STATUSES,
   EMPLOYEE_GENDERS,
   EMPLOYEE_STATUSES,
@@ -18,6 +20,7 @@ import {
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -38,6 +41,8 @@ import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./
 import { files } from "./files";
 import { branches } from "./org";
 import { users } from "./users";
+
+export const commissionBasis = pgEnum("commission_basis", COMMISSION_BASES);
 
 export const employeeStatus = pgEnum("employee_status", EMPLOYEE_STATUSES);
 export const employeeGender = pgEnum("employee_gender", EMPLOYEE_GENDERS);
@@ -459,25 +464,35 @@ export const employeeAdvances = pgTable(
   ],
 );
 
+/** HRM-09 (D-178): a commission or incentive scheme; `rule` is `CommissionRule`. */
 export const commissionSchemes = pgTable(
   "commission_schemes",
   {
     id: id(),
     name: text().notNull(),
-    rule: jsonb().$type<Record<string, unknown>>().notNull(),
+    rule: jsonb().$type<CommissionRule>().notNull(),
     validFrom: date({ mode: "string" }).notNull(),
     validTo: date({ mode: "string" }),
     isActive: boolean().notNull().default(true),
     createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
     check(
       "commission_schemes_dates_ck",
       sql`${t.validTo} is null or ${t.validTo} >= ${t.validFrom}`,
     ),
+    index("commission_schemes_created_by_idx").on(t.createdBy),
+    index("commission_schemes_updated_by_idx").on(t.updatedBy),
   ],
 );
 
+/**
+ * What a scheme earned an employee in a month (`YYYY-MM`). Recalculated freely until the payroll
+ * run that pays it is approved, which sets `payslip_id` and freezes the row.
+ */
 export const commissionEarnings = pgTable(
   "commission_earnings",
   {
@@ -488,14 +503,25 @@ export const commissionEarnings = pgTable(
     employeeId: uuid()
       .notNull()
       .references(() => employees.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
     period: text().notNull(),
+    basis: commissionBasis().notNull(),
+    /** Paisa, or milli-units for the quantity basis. */
+    basisAmount: bigint({ mode: "number" }).notNull(),
     amountPaisa: paisaColumn().notNull(),
     payslipId: uuid().references(() => payslips.id, restrict),
+    calculatedAt: timestamptz().notNull().defaultNow(),
+    calculatedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [
     unique("commission_earnings_uq").on(t.schemeId, t.employeeId, t.period),
     index("commission_earnings_employee_idx").on(t.employeeId),
     index("commission_earnings_payslip_id_idx").on(t.payslipId),
+    index("commission_earnings_period_idx").on(t.period, t.branchId),
+    index("commission_earnings_branch_id_idx").on(t.branchId),
+    index("commission_earnings_calculated_by_idx").on(t.calculatedBy),
     check("commission_earnings_amount_ck", sql`${t.amountPaisa} >= 0`),
   ],
 );

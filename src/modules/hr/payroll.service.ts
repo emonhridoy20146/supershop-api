@@ -43,6 +43,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import { findOriginal } from "../accounting/posting.repository";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
+import * as commissionsRepository from "./commissions.repository";
 import { getSetting } from "../org/settings.service";
 import * as complianceRepository from "./compliance.repository";
 import { idTaken } from "../inventory/doc-support";
@@ -289,11 +290,12 @@ async function calculate(tx: Tx, run: PayrollRunRow): Promise<void> {
     (person) => !elsewhere.has(person.id),
   );
   const ids = people.map((person) => person.id);
-  const [inputs, rules, bonuses, advances] = await Promise.all([
+  const [inputs, rules, bonuses, advances, commissions] = await Promise.all([
     payInputs(tx, ids, from, to),
     payRules(tx, to),
     repository.bonusesInYear(tx, ids, Number(run.period.slice(0, 4))),
     repository.openAdvances(tx, ids),
+    commissionsRepository.unpaidFor(tx, run.period, ids),
   ]);
   const slips: Parameters<typeof repository.insertPayslips>[1] = [];
   const lines: Parameters<typeof repository.insertPayslips>[2] = [];
@@ -319,6 +321,14 @@ async function calculate(tx: Tx, run: PayrollRunRow): Promise<void> {
     if (!pay) continue;
     const own: PayLine[] = [
       ...pay.lines,
+      // HRM-09 (D-178): the month's calculated commissions, one line per scheme.
+      ...commissions
+        .filter((earning) => earning.employeeId === person.id)
+        .map((earning) => ({
+          code: "commission" as const,
+          label: `Commission: ${earning.schemeName}`,
+          amountPaisa: earning.amountPaisa,
+        })),
       ...adjustmentsOf(person.id).map((line) => ({
         code: line.code as PayLineCode,
         label: line.label,
@@ -661,6 +671,7 @@ export async function approveRun(context: AuthedContext, id: string): Promise<Pa
       );
       if (advance > 0) await recoverAdvances(tx, employee.id, advance);
     }
+    await commissionsRepository.markPaid(tx, run.period, slips);
     const journalEntryId = await posting.post(tx, context, {
       sourceType: "payroll_run",
       sourceId: id,
