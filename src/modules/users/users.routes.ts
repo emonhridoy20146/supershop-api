@@ -1,4 +1,5 @@
 import {
+  userDirectoryQuerySchema,
   createUserBodySchema,
   deactivateUserBodySchema,
   idParamSchema,
@@ -13,12 +14,28 @@ import {
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
-import { requireAuth, requirePermission } from "../../middleware/auth";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
+import { directoryLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
+import { directory } from "./directory.service";
 import * as usersService from "./users.service";
 
 /** /api/v1/users — staff user management (AUTH-08). */
 export const usersRouter: Router = Router();
+
+const directorySchemas = { query: userDirectoryQuerySchema };
+/** D-167: colleagues by name for the mention, delegation and assignee pickers. */
+usersRouter.get(
+  "/directory",
+  requireAuth(),
+  requireAnyPermission("task.view", "approval.view"),
+  directoryLimiter,
+  validate(directorySchemas),
+  async (req, res) => {
+    const { query } = input(req, directorySchemas);
+    res.json({ data: await directory(authedCtx(req), query) });
+  },
+);
 
 const listSchemas = { query: userListQuerySchema };
 usersRouter.get(

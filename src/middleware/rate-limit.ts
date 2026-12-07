@@ -220,3 +220,11 @@ export const webhookLimiter = limiter({
   keyGenerator: (req) => `webhook:${clientIp(req)}`,
   message: "Too many requests.",
 });
+
+/** D-167: the colleague directory — 120 lookups a minute per user (pickers search as you type). */
+export const directoryLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 120,
+  keyGenerator: (req) => `directory:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many searches. Wait a minute and try again.",
+});
