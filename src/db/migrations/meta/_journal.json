@@ -743,6 +743,13 @@
       "when": 1796631098681,
       "tag": "0105_tasks_comments",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1796634594163,
+      "tag": "0106_messaging",
+      "breakpoints": true
     }
   ]
 }

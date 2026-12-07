@@ -119,6 +119,12 @@ import {
   tasksRouter,
 } from "./modules/workflow/tasks.routes";
 import { workflowRouter } from "./modules/workflow/workflow.routes";
+import {
+  consentsRouter,
+  messagesRouter,
+  pushDevicesRouter,
+  webhooksRouter,
+} from "./modules/messaging/messaging.routes";
 import { productionRouter, recipesRouter } from "./modules/production/production.routes";
 import {
   dockAppointmentsRouter,
@@ -242,6 +248,8 @@ export function createApp(options: AppOptions = {}): Express {
   );
   app.use(helmet());
   app.use(cors({ origin: env.CORS_ORIGINS, credentials: true }));
+  // Provider webhooks need the raw body to check signatures: mounted before the JSON parser.
+  app.use("/api/v1/webhooks", webhooksRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
   app.use(originCheck(env.CORS_ORIGINS));
@@ -379,6 +387,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/task-templates", taskTemplatesRouter);
   app.use("/api/v1/comments", commentsRouter);
   app.use("/api/v1/documents", documentsRouter);
+  app.use("/api/v1/messages", messagesRouter);
+  app.use("/api/v1/consents", consentsRouter);
+  app.use("/api/v1/push-devices", pushDevicesRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);

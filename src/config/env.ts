@@ -38,7 +38,65 @@ const schema = z.object({
   SMS_NONMASKING_SENDER_ID: blankIsUnset(z.string().min(1).optional()),
   /** NTF-05: a separate token for the non-masking route, when the gateway gives one. */
   SMS_NONMASKING_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  /** INT-04 (D-166): a second SMS gateway, tried when the first one fails; `none` = no failover. */
+  SMS_FALLBACK_PROVIDER: z.enum(["none", "sslwireless", "bulksmsbd"]).default("none"),
+  SMS_FALLBACK_API_URL: blankIsUnset(z.url().optional()),
+  SMS_FALLBACK_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  SMS_FALLBACK_SENDER_ID: blankIsUnset(z.string().min(1).optional()),
+  /** INT-04: e-mail. `none` = not set up (logged as skipped); `log` = development only. */
+  EMAIL_PROVIDER: z.enum(["none", "log", "smtp"]).default("none"),
+  /** `smtps://user:password@smtp.example.com:465` */
+  SMTP_URL: blankIsUnset(z.url().optional()),
+  EMAIL_FROM: blankIsUnset(z.string().min(3).optional()),
+  /** INT-04: push through Firebase Cloud Messaging (HTTP v1, a service account). */
+  PUSH_PROVIDER: z.enum(["none", "log", "fcm"]).default("none"),
+  FCM_PROJECT_ID: blankIsUnset(z.string().min(1).optional()),
+  FCM_CLIENT_EMAIL: blankIsUnset(z.string().min(3).optional()),
+  /** The service account's PEM key; `\n` in the value stands for line breaks. */
+  FCM_PRIVATE_KEY: blankIsUnset(z.string().min(20).optional()),
+  /** INT-04: WhatsApp Business through Meta's Cloud API. */
+  WHATSAPP_PROVIDER: z.enum(["none", "log", "cloud"]).default("none"),
+  WHATSAPP_API_URL: z.url().default("https://graph.facebook.com/v21.0"),
+  WHATSAPP_PHONE_NUMBER_ID: blankIsUnset(z.string().min(1).optional()),
+  WHATSAPP_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  /** Signs the webhook calls (X-Hub-Signature-256). */
+  WHATSAPP_APP_SECRET: blankIsUnset(z.string().min(1).optional()),
+  /** Answers Meta's webhook verification. */
+  WHATSAPP_VERIFY_TOKEN: blankIsUnset(z.string().min(8).optional()),
 });
+
+const REQUIRED_FOR: readonly {
+  readonly key: "SMS_FALLBACK_PROVIDER" | "EMAIL_PROVIDER" | "PUSH_PROVIDER" | "WHATSAPP_PROVIDER";
+  readonly value: string;
+  readonly needs: readonly (keyof z.infer<typeof schema>)[];
+}[] = [
+  {
+    key: "SMS_FALLBACK_PROVIDER",
+    value: "sslwireless",
+    needs: ["SMS_FALLBACK_API_URL", "SMS_FALLBACK_API_TOKEN", "SMS_FALLBACK_SENDER_ID"],
+  },
+  {
+    key: "SMS_FALLBACK_PROVIDER",
+    value: "bulksmsbd",
+    needs: ["SMS_FALLBACK_API_URL", "SMS_FALLBACK_API_TOKEN", "SMS_FALLBACK_SENDER_ID"],
+  },
+  { key: "EMAIL_PROVIDER", value: "smtp", needs: ["SMTP_URL", "EMAIL_FROM"] },
+  {
+    key: "PUSH_PROVIDER",
+    value: "fcm",
+    needs: ["FCM_PROJECT_ID", "FCM_CLIENT_EMAIL", "FCM_PRIVATE_KEY"],
+  },
+  {
+    key: "WHATSAPP_PROVIDER",
+    value: "cloud",
+    needs: [
+      "WHATSAPP_PHONE_NUMBER_ID",
+      "WHATSAPP_TOKEN",
+      "WHATSAPP_APP_SECRET",
+      "WHATSAPP_VERIFY_TOKEN",
+    ],
+  },
+];
 
 const checked = schema.superRefine((value, ctx) => {
   if (value.SMS_PROVIDER !== "log") {
@@ -48,6 +106,25 @@ const checked = schema.superRefine((value, ctx) => {
           code: "custom",
           path: [key],
           message: `required for ${value.SMS_PROVIDER}`,
+        });
+      }
+    }
+  }
+  for (const rule of REQUIRED_FOR) {
+    if (value[rule.key] !== rule.value) continue;
+    for (const key of rule.needs) {
+      if (!value[key]) {
+        ctx.addIssue({ code: "custom", path: [key], message: `required for ${rule.value}` });
+      }
+    }
+  }
+  if (value.NODE_ENV === "production") {
+    for (const key of ["EMAIL_PROVIDER", "PUSH_PROVIDER", "WHATSAPP_PROVIDER"] as const) {
+      if (value[key] === "log") {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "use a real provider or none in production",
         });
       }
     }

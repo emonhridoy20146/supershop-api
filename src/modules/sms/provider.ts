@@ -116,7 +116,73 @@ export function sslWirelessProvider(config: {
   };
 }
 
+interface BulkSmsBdResponse {
+  readonly response_code?: number;
+  readonly success_message?: string;
+  readonly error_message?: string;
+}
+
+/** INT-04 (D-166): BulkSMSBD, used as the second gateway (`POST {url}`, code 202 = accepted). */
+export function bulkSmsBdProvider(config: {
+  readonly url: string;
+  readonly token: string;
+  readonly senderId: string;
+}): SmsProvider {
+  return {
+    name: "bulksmsbd",
+    async send(request) {
+      try {
+        const response = await fetch(config.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            api_key: config.token,
+            senderid: config.senderId,
+            number: `88${request.to}`,
+            message: request.text,
+            type: "text",
+          }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        const body = (await response.json().catch(() => ({}))) as BulkSmsBdResponse;
+        if (response.ok && body.response_code === 202) return { ok: true, providerRef: null };
+        return {
+          ok: false,
+          error:
+            `gateway refused (${body.response_code ?? response.status}): ${body.error_message ?? "unknown"}`.slice(
+              0,
+              300,
+            ),
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.name : "error";
+        return { ok: false, error: `gateway unreachable (${reason})` };
+      }
+    },
+  };
+}
+
 let override: SmsProvider | null = null;
+let fallbackOverride: SmsProvider | null | undefined;
+
+/** Tests: replace the second gateway (`undefined` restores the configured one). */
+export function setSmsFallbackProviderForTests(provider: SmsProvider | null | undefined): void {
+  fallbackOverride = provider;
+}
+
+/** INT-04: the gateway tried when the first one fails, if one is set up. */
+export function smsFallbackProvider(): SmsProvider | null {
+  if (fallbackOverride !== undefined) return fallbackOverride;
+  const url = env.SMS_FALLBACK_API_URL;
+  const token = env.SMS_FALLBACK_API_TOKEN;
+  const senderId = env.SMS_FALLBACK_SENDER_ID;
+  if (!url || !token || !senderId) return null;
+  if (env.SMS_FALLBACK_PROVIDER === "bulksmsbd") return bulkSmsBdProvider({ url, token, senderId });
+  if (env.SMS_FALLBACK_PROVIDER === "sslwireless") {
+    return sslWirelessProvider({ url, token, senderId });
+  }
+  return null;
+}
 
 /** Tests: replace the gateway (null restores the configured one). */
 export function setSmsProviderForTests(provider: SmsProvider | null): void {

@@ -10,6 +10,8 @@ import {
   smsRouteFor,
   addPaisa,
   BUSINESS_RULES,
+  consentAllows,
+  consentPurposeOf,
   businessDateEnd,
   businessDateOf,
   businessDateStart,
@@ -41,8 +43,9 @@ import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { notify } from "../notifications/notify";
+import { consentEventsOf } from "../messaging/consents.repository";
 import { getSetting } from "../org/settings.service";
-import { smsProvider } from "./provider";
+import { smsFallbackProvider, smsProvider } from "./provider";
 import * as smsRepository from "./sms.repository";
 import type { SmsMessageRow } from "./sms.repository";
 
@@ -52,6 +55,10 @@ export interface SendSmsInput {
   readonly values: Readonly<Record<string, string>>;
   readonly branchId?: string | null;
   readonly related?: { readonly type: string; readonly id: string };
+  /** MKT-11: the customer it is for; found by the number when left out. */
+  readonly customerId?: string | null;
+  /** INT-04: the failed message on another channel this SMS replaces. */
+  readonly fallbackOfId?: string | null;
 }
 
 export interface SendSmsResult {
@@ -77,6 +84,24 @@ async function templateBody(key: SmsTemplateKey): Promise<string> {
 /** The trading name: what customers know the shop by. */
 async function shopName(): Promise<string> {
   return (await smsRepository.businessName(db)) ?? "SuperShop";
+}
+
+/**
+ * A template rendered for any channel (INT-04): the text to send, the text to keep (an OTP's code
+ * masked) and the values with the shop's name.
+ */
+export async function renderMessage(
+  key: SmsTemplateKey,
+  input: Readonly<Record<string, string>>,
+): Promise<{ text: string; logged: string; values: Readonly<Record<string, string>> }> {
+  const values: Readonly<Record<string, string>> = { shop: await shopName(), ...input };
+  const body = await templateBody(key);
+  const text = renderSmsTemplate(body, values);
+  const logged =
+    SMS_TEMPLATES[key].purpose === "otp"
+      ? renderSmsTemplate(body, { ...values, code: "*".repeat(values.code?.length ?? 6) })
+      : text;
+  return { text, logged, values };
 }
 
 /** Sends one SMS (or logs why it was not sent). Never throws for a gateway failure. */
@@ -119,6 +144,13 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
     branchId: input.branchId ?? null,
     relatedType: input.related?.type ?? null,
     relatedId: input.related?.id ?? null,
+    customerId:
+      input.customerId !== undefined
+        ? input.customerId
+        : to
+          ? await smsRepository.customerIdByPhone(db, to)
+          : null,
+    fallbackOfId: input.fallbackOfId ?? null,
   };
   if (!to || !isBdMobile(to)) {
     await smsRepository.insertMessage(db, {
@@ -128,6 +160,21 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
       error: "Not a Bangladeshi mobile number",
     });
     return { id, status: "failed" };
+  }
+
+  // CUS-07 (D-166): a customer who withdrew consent for this purpose gets no SMS.
+  const consentPurpose = consentPurposeOf(definition.purpose);
+  if (base.customerId && consentPurpose) {
+    const events = await consentEventsOf(db, base.customerId);
+    if (!consentAllows(events, consentPurpose, "sms")) {
+      await smsRepository.insertMessage(db, {
+        ...base,
+        status: "skipped",
+        costPaisa: 0,
+        error: "The customer has not agreed to these messages",
+      });
+      return { id, status: "skipped" };
+    }
   }
 
   const month = businessDateOf(new Date()).slice(0, 7);
@@ -146,10 +193,23 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
   }
 
   await smsRepository.insertMessage(db, { ...base, status: "queued" });
-  const result = await provider.send({ messageId: id, to, text, template: input.template, route });
+  const request = { messageId: id, to, text, template: input.template, route };
+  let result = await provider.send(request);
+  // INT-04 (D-166): a failed send goes once more through the second gateway, if there is one.
+  const fallback = result.ok ? null : smsFallbackProvider();
+  let usedProvider = provider.name;
+  if (!result.ok && fallback) {
+    const first = result.error;
+    result = await fallback.send(request);
+    usedProvider = fallback.name;
+    if (!result.ok)
+      result = { ok: false, error: `${first}; ${fallback.name}: ${result.error}`.slice(0, 600) };
+    logger.warn({ smsId: id, provider: provider.name, fallback: fallback.name }, "sms failover");
+  }
   if (result.ok) {
     await smsRepository.updateMessage(db, id, {
       status: "sent",
+      provider: usedProvider,
       providerRef: result.providerRef,
       sentAt: new Date(),
     });
@@ -158,6 +218,7 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
   }
   await smsRepository.updateMessage(db, id, {
     status: "failed",
+    provider: usedProvider,
     costPaisa: 0,
     error: result.error,
   });

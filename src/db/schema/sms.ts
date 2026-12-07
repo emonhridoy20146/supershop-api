@@ -11,6 +11,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
+import { customers } from "./customers";
 import { branches } from "./org";
 import { users } from "./users";
 
@@ -59,6 +60,10 @@ export const smsMessages = pgTable(
     branchId: uuid().references(() => branches.id, { onDelete: "restrict", onUpdate: "restrict" }),
     relatedType: text(),
     relatedId: uuid(),
+    /** MKT-11 (D-166): the customer the number belongs to when it was sent. */
+    customerId: uuid().references(() => customers.id, restrict),
+    /** INT-04: the failed attempt on another channel this SMS replaced. */
+    fallbackOfId: uuid(),
     createdAt: createdAt(),
     sentAt: timestamptz(),
     deliveredAt: timestamptz(),
@@ -68,6 +73,7 @@ export const smsMessages = pgTable(
     index("sms_messages_phone_idx").on(t.toPhone, t.createdAt),
     index("sms_messages_related_idx").on(t.relatedType, t.relatedId),
     index("sms_messages_branch_id_idx").on(t.branchId),
+    index("sms_messages_customer_idx").on(t.customerId, t.createdAt),
     check("sms_messages_cost_ck", sql`${t.costPaisa} >= 0 and ${t.segments} > 0`),
     check("sms_messages_related_ck", sql`(${t.relatedType} is null) = (${t.relatedId} is null)`),
     // CRD-16/17 (D-125): one message per ledger entry or statement, whatever the retries.

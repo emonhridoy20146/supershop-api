@@ -25,6 +25,7 @@ import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { recordConsentIn } from "../messaging/messaging.service";
 import * as customersRepository from "./customers.repository";
 import type { CustomerAddressRow, CustomerGroupRow, CustomerRow } from "./customers.repository";
 import * as pointsRepository from "./points.repository";
@@ -444,6 +445,16 @@ export async function create(
         updatedBy: context.actor.id,
       });
       for (const address of body.addresses) await insertAddressRow(tx, row.id, address, now);
+      // CUS-07 (D-166): the tick on the form is a consent record of its own.
+      if (body.marketingConsent) {
+        await recordConsentIn(tx, context, {
+          customerId: row.id,
+          purpose: "marketing",
+          channel: null,
+          action: "grant",
+          source: "staff",
+        });
+      }
       await audit.record(tx, context, {
         action: "customer.created",
         entityType: "customer",
@@ -512,6 +523,15 @@ export async function update(
         before: Object.fromEntries(changed.map((key) => [key, current[key]])),
         after: values,
       });
+      if (changed.includes("marketingConsent")) {
+        await recordConsentIn(tx, context, {
+          customerId: id,
+          purpose: "marketing",
+          channel: null,
+          action: body.marketingConsent ? "grant" : "withdraw",
+          source: "staff",
+        });
+      }
     });
   } catch (error) {
     mapCustomerViolation(error);

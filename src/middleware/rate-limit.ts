@@ -204,3 +204,19 @@ export const storefrontLimiter = limiter({
   keyGenerator: (req) => `store:${clientIp(req)}`,
   message: "Too many requests. Slow down and try again in a minute.",
 });
+
+/** INT-04 (D-166): test messages cost money and reach real people — 10 per hour per user. */
+export const testMessageLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `test-message:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many test messages. Try again later.",
+});
+
+/** Provider webhooks (WhatsApp delivery reports and replies): 600 a minute per address. */
+export const webhookLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 600,
+  keyGenerator: (req) => `webhook:${clientIp(req)}`,
+  message: "Too many requests.",
+});

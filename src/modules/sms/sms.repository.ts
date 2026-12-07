@@ -20,6 +20,14 @@ export async function updateMessage(
   await database.update(smsMessages).set(values).where(eq(smsMessages.id, id));
 }
 
+/** MKT-11: the active customer who has this number (merged customers point to their survivor). */
+export async function customerIdByPhone(database: DbOrTx, phone: string): Promise<string | null> {
+  const result = await database.execute<{ id: string }>(
+    sql`select coalesce(merged_into_id, id) as id from customers where phone = ${phone} limit 1`,
+  );
+  return result.rows[0]?.id ?? null;
+}
+
 /** What the gateway charged in the period: messages sent or delivered. */
 export async function spentBetween(database: DbOrTx, start: Date, end: Date): Promise<number> {
   const [row] = await database
