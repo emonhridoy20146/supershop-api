@@ -46,6 +46,9 @@ export const DOCUMENT_LOCATORS: Readonly<Record<DocRefType, Locator>> = {
   repack: branch("repacks"),
   production_order: branch("production_orders"),
   pick_list: branch("pick_lists"),
+  quote: branch("quotes"),
+  sales_order: branch("sales_orders"),
+  challan: branch("challans"),
   shipment: {
     table: "shipments",
     idColumn: "id",

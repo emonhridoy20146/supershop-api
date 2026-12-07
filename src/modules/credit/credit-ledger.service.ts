@@ -14,6 +14,7 @@ import {
   subtractPaisa,
   type CreditCheckProblem,
   type CreditItemSource,
+  type SaleChannel,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, ruleError } from "../../lib/errors";
@@ -51,7 +52,7 @@ export function isOverdueBlocked(
 /** Where the bill is made (CRD-14); left out, nothing is checked against the account's scope. */
 export interface CreditPlace {
   readonly branchId: string;
-  readonly channel: "pos" | "online";
+  readonly channel: SaleChannel;
 }
 
 /** Problems no manager approval can lift (CRD-14 and a closed account). */

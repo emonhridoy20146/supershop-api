@@ -1,3 +1,4 @@
+import { b2bRouter, businessPortalRouter } from "./modules/b2b/b2b.routes";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
@@ -474,6 +475,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/public/purchase-orders", publicPurchaseOrdersRouter);
   app.use("/api/v1/goods-receipts", goodsReceiptsRouter);
   app.use("/api/v1/purchase-returns", purchaseReturnsRouter);
+  app.use("/api/v1/b2b", b2bRouter);
+  app.use("/api/v1/business-portal", businessPortalRouter);
 
   options.mount?.(app);
   app.use(notFound);

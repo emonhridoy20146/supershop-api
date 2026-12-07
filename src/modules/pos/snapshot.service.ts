@@ -18,6 +18,7 @@ import {
   type PricingRules,
   type ProductStatus,
   type PurchaseLimitPeriod,
+  type SaleChannel,
 } from "@supershop/shared";
 import type { DbOrTx } from "../../db/client";
 import { heldCreditOf } from "../credit/credit-ledger.repository";
@@ -66,6 +67,11 @@ export async function pricingItems(
     ? await snapshotRepository.onHand(database, ids, options.branchId)
     : [];
   const groups = await branchGroupPrices(database, options.branchId, ids);
+  const contracts = await snapshotRepository.contractPrices(
+    database,
+    options.variantIds === "all" ? "all" : ids,
+    options.today,
+  );
 
   const group = <T extends { variantId: string }>(list: readonly T[]) => {
     const map = new Map<string, T[]>();
@@ -75,6 +81,7 @@ export async function pricingItems(
   const codesBy = group(codes);
   const tiersBy = group(tiers);
   const batchesBy = group(batches);
+  const contractsBy = group(contracts);
   const maximaBy = new Map(maxima.map((row) => [row.variantId, row.maxPricePaisa]));
   const stockBy = new Map(stock.map((row) => [row.variantId, Number(row.qtyMilli)]));
   const bundlesBy = new Map<string, { variantId: string; qtyMilli: number }[]>();
@@ -122,7 +129,11 @@ export async function pricingItems(
         pricePaisa: tier.pricePaisa,
       })),
       groupPrices: [],
-      priceListPrices: [],
+      priceListPrices: (contractsBy.get(row.variantId) ?? []).map((price) => ({
+        priceListId: price.priceListId,
+        minQtyMilli: price.minQtyMilli,
+        pricePaisa: price.pricePaisa,
+      })),
       promotionExcluded: row.promotionExcluded,
       discountRestricted: restricted,
       pointsExcluded: row.pointsExcluded,
@@ -283,6 +294,8 @@ export async function pricingCustomer(
     readonly limitPeriods: ReadonlyMap<string, PurchaseLimitPeriod>;
     /** CRD-14: the counter's branch; credit is 0 where the account may not buy. */
     readonly branchId?: string;
+    /** CRD-14: where the sale is made (default the counter). */
+    readonly channel?: SaleChannel;
   },
 ): Promise<PricingCustomer | null> {
   const row = await snapshotRepository.customerFacts(database, options.customerId);
@@ -297,7 +310,7 @@ export async function pricingCustomer(
       !row.creditBranchIds ||
       row.creditBranchIds.length === 0 ||
       row.creditBranchIds.includes(options.branchId)) &&
-    (!row.creditChannels || row.creditChannels.includes("pos"));
+    (!row.creditChannels || row.creditChannels.includes(options.channel ?? "pos"));
   const purchasedMilli: Record<string, number> = {};
   const byStart = new Map<string, string[]>();
   for (const [variantId, period] of options.limitPeriods) {
@@ -329,7 +342,11 @@ export async function pricingCustomer(
     groupDiscountBp: groupActive ? (row.groupDiscountBp ?? null) : null,
     tierId: tierHeld ? row.tierId : null,
     earnMultiplierBp: tierHeld ? (row.tierEarnMultiplierBp ?? null) : null,
-    priceListId: null,
+    // B2B-02: a company on hold or closed buys at the shelf price.
+    priceListId:
+      row.priceListId && row.businessStatus === "active"
+        ? await snapshotRepository.livePriceList(database, row.priceListId, options.today)
+        : null,
     pointsBalance: row.pointsBalance ?? 0,
     creditAvailablePaisa:
       row.creditStatus === null || row.creditStatus === undefined

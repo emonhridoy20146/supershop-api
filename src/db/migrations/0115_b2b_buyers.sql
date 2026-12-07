@@ -1,0 +1,2 @@
+DROP INDEX "users_customer_uq";--> statement-breakpoint
+CREATE UNIQUE INDEX "users_customer_uq" ON "users" USING btree ("customer_id") WHERE "users"."customer_id" is not null and "users"."phone" is null;

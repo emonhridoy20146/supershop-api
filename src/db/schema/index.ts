@@ -35,3 +35,4 @@ export * from "./crm";
 export * from "./stored-value";
 export * from "./online-payments";
 export * from "./couriers";
+export * from "./b2b";

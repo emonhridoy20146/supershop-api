@@ -14,6 +14,7 @@ import { AppError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import * as b2bRepository from "../b2b/b2b.repository";
 import * as customersRepository from "../customers/customers.repository";
 import { sendSms } from "../sms/sms.service";
 import { buildMe } from "./auth.service";
@@ -113,21 +114,28 @@ export async function verifyCode(
       return { ok: false as const, reason: "wrong_code" };
     }
     await authRepository.consumeCode(tx, active.id, now);
-    const { customer } = await customerFor(tx, context, input.phone, input.name);
-    if (!customer.isActive) return { ok: false as const, reason: "inactive" };
-
-    let user = await authRepository.findCustomerUser(tx, customer.id);
-    if (!user) {
-      const roleId = await authRepository.customerRoleId(tx);
-      if (!roleId) throw new AppError("INTERNAL", "the customer role is missing; run the seed");
-      const id = newId();
-      // The phone lives on the customer record; the sign-in account points at it.
-      await authRepository.insertCustomerUser(
-        tx,
-        { id, type: "customer", name: customer.name, phone: null, customerId: customer.id },
-        roleId,
-      );
-      user = await authRepository.findUser(tx, id);
+    // B2B-07 (D-173): a company's buyer signs in to their own account, not the retail one.
+    const buyer = await b2bRepository.activeBuyerByPhone(tx, input.phone);
+    if (buyer && (buyer.status === "closed" || !buyer.customerActive)) {
+      return { ok: false as const, reason: "inactive" };
+    }
+    let user = buyer ? await authRepository.findUser(tx, buyer.buyer.userId) : undefined;
+    if (!buyer) {
+      const { customer } = await customerFor(tx, context, input.phone, input.name);
+      if (!customer.isActive) return { ok: false as const, reason: "inactive" };
+      user = await authRepository.findCustomerUser(tx, customer.id);
+      if (!user) {
+        const roleId = await authRepository.customerRoleId(tx);
+        if (!roleId) throw new AppError("INTERNAL", "the customer role is missing; run the seed");
+        const id = newId();
+        // The phone lives on the customer record; the sign-in account points at it.
+        await authRepository.insertCustomerUser(
+          tx,
+          { id, type: "customer", name: customer.name, phone: null, customerId: customer.id },
+          roleId,
+        );
+        user = await authRepository.findUser(tx, id);
+      }
     }
     if (!user || !user.isActive) return { ok: false as const, reason: "inactive" };
 
@@ -149,7 +157,7 @@ export async function verifyCode(
       action: "auth.login",
       entityType: "session",
       entityId: session.id,
-      actor: { id: user.id, roleKeys: ["customer"] },
+      actor: { id: user.id, roleKeys: [buyer ? "b2b_buyer" : "customer"] },
       after: { client: input.client, method: "otp" },
     });
     return {

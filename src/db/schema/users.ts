@@ -87,9 +87,11 @@ export const users = pgTable(
     index("users_supplier_id_idx").on(t.supplierId),
     check("users_supplier_ck", sql`${t.supplierId} is null or ${t.type} = 'supplier'`),
     check("users_customer_ck", sql`(${t.customerId} is not null) = (${t.type} = 'customer')`),
+    // One retail sign-in per customer (no phone of its own); B2B buyers (D-173) also point at
+    // their company's customer record and carry their own phone.
     uniqueIndex("users_customer_uq")
       .on(t.customerId)
-      .where(sql`${t.customerId} is not null`),
+      .where(sql`${t.customerId} is not null and ${t.phone} is null`),
     index("users_updated_by_idx").on(t.updatedBy),
     check("users_username_ck", sql`${t.username} ~ '^[a-z0-9][a-z0-9._-]{2,31}$'`),
     check("users_email_lower_ck", sql`${t.email} = lower(${t.email})`),

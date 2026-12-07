@@ -175,7 +175,7 @@ export async function findCustomerUser(database: DbOrTx, customerId: string) {
   const [row] = await database
     .select()
     .from(users)
-    .where(and(eq(users.type, "customer"), eq(users.customerId, customerId)));
+    .where(and(eq(users.type, "customer"), eq(users.customerId, customerId), isNull(users.phone)));
   return row;
 }
 

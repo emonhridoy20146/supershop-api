@@ -30,6 +30,7 @@ import {
   type PricingResult,
   type SaleDto,
   type saleListQuerySchema,
+  type SaleChannel,
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type Tx } from "../../db/client";
@@ -712,7 +713,7 @@ export interface SaleWrite {
   readonly terminalId: string;
   /** The cashier's open shift; null for an online order packed as a sale (no cash, D-122). */
   readonly shift: Awaited<ReturnType<typeof lockOpenShiftOf>> | null;
-  readonly channel: "pos" | "online";
+  readonly channel: SaleChannel;
   readonly body: {
     readonly id: string;
     readonly customerId: string | null;
@@ -734,6 +735,8 @@ export interface SaleWrite {
   readonly offline: boolean;
   readonly offlineNotes: Record<string, unknown>;
   readonly approvals: readonly string[];
+  /** B2B-08 (D-173): the invoice falls due after the company's payment terms (else the account's). */
+  readonly creditDueDate?: string;
 }
 
 /**
@@ -1040,6 +1043,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       sale: { id: body.id, soldAt },
       reference: invoiceNo,
       businessDate,
+      ...(input.creditDueDate ? { dueDate: input.creditDueDate } : {}),
       amountPaisa: totals.creditPaisa,
       ledgerType: "sale",
       refType: "sale",

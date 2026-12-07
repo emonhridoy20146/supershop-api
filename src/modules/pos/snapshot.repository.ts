@@ -4,6 +4,7 @@ import type { DbOrTx } from "../../db/client";
 import {
   barcodes,
   branches,
+  businessCustomers,
   bundleComponents,
   categories,
   coupons,
@@ -14,6 +15,8 @@ import {
   customerTiers,
   governmentPrices,
   locations,
+  priceListItems,
+  priceLists,
   priceTiers,
   products,
   promotionBranches,
@@ -326,6 +329,8 @@ export async function customerFacts(database: DbOrTx, customerId: string) {
       tierValidUntil: customerTiers.validUntil,
       tierActive: tiers.isActive,
       tierEarnMultiplierBp: tiers.earnMultiplierBp,
+      businessStatus: businessCustomers.status,
+      priceListId: businessCustomers.priceListId,
     })
     .from(customers)
     .leftJoin(customerGroups, eq(customerGroups.id, customers.groupId))
@@ -333,8 +338,56 @@ export async function customerFacts(database: DbOrTx, customerId: string) {
     .leftJoin(creditAccounts, eq(creditAccounts.customerId, customers.id))
     .leftJoin(customerTiers, eq(customerTiers.customerId, customers.id))
     .leftJoin(tiers, eq(tiers.id, customerTiers.tierId))
+    .leftJoin(businessCustomers, eq(businessCustomers.customerId, customers.id))
     .where(eq(customers.id, customerId));
   return row;
+}
+
+/** The price list in force today (active, in its dates), or none. */
+export async function livePriceList(
+  database: DbOrTx,
+  priceListId: string,
+  today: string,
+): Promise<string | null> {
+  const [row] = await database
+    .select({ id: priceLists.id })
+    .from(priceLists)
+    .where(
+      and(
+        eq(priceLists.id, priceListId),
+        eq(priceLists.isActive, true),
+        or(isNull(priceLists.validFrom), lte(priceLists.validFrom, today)),
+        or(isNull(priceLists.validTo), sql`${priceLists.validTo} >= ${today}`),
+      ),
+    );
+  return row?.id ?? null;
+}
+
+/** B2B-02: contract prices of the SKUs from every price list in force today. */
+export function contractPrices(
+  database: DbOrTx,
+  variantIds: readonly string[] | "all",
+  today: string,
+) {
+  if (variantIds !== "all" && variantIds.length === 0) return Promise.resolve([]);
+  return database
+    .select({
+      variantId: priceListItems.variantId,
+      priceListId: priceListItems.priceListId,
+      minQtyMilli: priceListItems.minQtyMilli,
+      pricePaisa: priceListItems.pricePaisa,
+    })
+    .from(priceListItems)
+    .innerJoin(priceLists, eq(priceLists.id, priceListItems.priceListId))
+    .where(
+      and(
+        variantIds === "all" ? undefined : inArray(priceListItems.variantId, [...variantIds]),
+        eq(priceLists.isActive, true),
+        or(isNull(priceLists.validFrom), lte(priceLists.validFrom, today)),
+        or(isNull(priceLists.validTo), sql`${priceLists.validTo} >= ${today}`),
+      ),
+    )
+    .orderBy(asc(priceListItems.variantId), asc(priceListItems.minQtyMilli));
 }
 
 /** What the customer bought of each SKU from `fromDate` (completed sales, returns taken off). */

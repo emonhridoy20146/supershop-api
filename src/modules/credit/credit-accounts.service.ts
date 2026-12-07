@@ -18,6 +18,7 @@ import {
   type CreditLimitChangeDto,
   type CustomerLedgerEntryDto,
   type CustomerLedgerPageDto,
+  type SaleChannel,
 } from "@supershop/shared";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
@@ -83,7 +84,7 @@ async function toDtos(
 interface CreditScope {
   readonly accountType: "institutional" | "staff" | "partner" | "household";
   readonly allowedBranchIds: readonly string[];
-  readonly allowedChannels: readonly ("pos" | "online")[];
+  readonly allowedChannels: readonly (SaleChannel)[];
   readonly maxPerSalePaisa: number | null;
 }
 
@@ -440,7 +441,7 @@ export async function check(
   context: AuthedContext,
   customerId: string,
   amountPaisa: number,
-  channel: "pos" | "online" = "pos",
+  channel: SaleChannel = "pos",
 ): Promise<CreditCheckDto> {
   const account = await ledgerRepository.findAccount(db, customerId);
   if (!account) {

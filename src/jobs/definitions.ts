@@ -2,6 +2,7 @@
  * Every background job (OPS-01, ADM-06): its schedule (cron, Asia/Dhaka), retries, and the work.
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
+import { expireQuotes } from "../modules/b2b/b2b-documents.service";
 import { businessDateOf, type JobName } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { db } from "../db/client";
@@ -355,6 +356,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "40 2 * * *",
     retryLimit: 1,
     run: async () => ({ ...(await rebuildAffinities()) }),
+  },
+  {
+    name: "quote-expiry",
+    label: "Expired quotes",
+    description:
+      "Each night, marks business quotes past their last day as expired (B2B-04); their prices no longer hold.",
+    schedule: "5 0 * * *",
+    retryLimit: 1,
+    run: async () => ({ expired: await expireQuotes() }),
   },
   {
     name: "rider-location-purge",
