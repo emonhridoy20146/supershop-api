@@ -182,6 +182,7 @@ describe("pharmacy (7.X1)", () => {
       validUntil: addBusinessDays(today, 29),
       items: [{ prescribedMilli: 2000, dispensedMilli: 0, remainingMilli: 2000 }],
     });
+    expect(script.body.data.items[0].variant.unitCode).toEqual(expect.any(String));
     const scriptId = script.body.data.id as string;
 
     const tooMuch = await sell(
@@ -353,6 +354,10 @@ describe("pharmacy (7.X1)", () => {
     const variantId = created.body.data.variants[0].id as string;
     const variant = await request(app).get(`/api/v1/variants/${variantId}`).set(owner.headers);
     expect(variant.body.data.productNameBn).toBe("নাপা ৫০০");
+    const listed = await request(app)
+      .get(`/api/v1/products?q=${encodeURIComponent(created.body.data.name as string)}`)
+      .set(owner.headers);
+    expect(listed.body.data[0].drug).toMatchObject({ drugClass: expect.any(String) });
     const off = await request(app)
       .patch(`/api/v1/products/${created.body.data.id}`)
       .set(owner.headers)

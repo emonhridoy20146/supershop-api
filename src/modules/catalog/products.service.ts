@@ -240,6 +240,7 @@ export async function list(
           }
         : null,
       image: cover ? { url: imageDto(cover).url } : null,
+      drug: drugOf(row),
       updatedAt: row.updatedAt.toISOString(),
     };
   });

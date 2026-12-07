@@ -158,7 +158,12 @@ async function prescriptionDtos(
         );
         const dispensedMilli = Number(done?.qtyMilli ?? 0);
         return {
-          variant: { id: variant.variantId, sku: variant.sku, name: variant.name },
+          variant: {
+            id: variant.variantId,
+            sku: variant.sku,
+            name: variant.name,
+            unitCode: variant.unitCode,
+          },
           drug: drugOf(variant),
           prescribedMilli: item.qtyMilli,
           dispensedMilli,
@@ -666,7 +671,12 @@ export async function register(
         id: entry.id,
         kind: entry.kind,
         branch,
-        variant: { id: variant.variantId, sku: variant.sku, name: variant.name },
+        variant: {
+          id: variant.variantId,
+          sku: variant.sku,
+          name: variant.name,
+          unitCode: variant.unitCode,
+        },
         drugClass: entry.drugClass,
         qtyMilli: entry.qtyMilli,
         prescription: script

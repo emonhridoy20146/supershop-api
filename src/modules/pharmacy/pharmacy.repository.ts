@@ -9,6 +9,7 @@ import {
   products,
   saleInvoices,
   suppliers,
+  units,
   variants,
 } from "../../db/schema";
 
@@ -48,9 +49,11 @@ export function drugVariants(database: DbOrTx, variantIds: readonly string[]) {
       drugStrength: products.drugStrength,
       dosageForm: products.dosageForm,
       dgdaRegNo: products.dgdaRegNo,
+      unitCode: units.code,
     })
     .from(variants)
     .innerJoin(products, eq(products.id, variants.productId))
+    .innerJoin(units, eq(units.id, products.baseUnitId))
     .where(and(inArray(variants.id, [...new Set(variantIds)])));
 }
 
