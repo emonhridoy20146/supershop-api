@@ -1,4 +1,4 @@
-import type { Permission } from "@supershop/shared";
+import { businessDateOf, type Permission } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -212,7 +212,7 @@ describe("approval rules and multi-level approval (WFL-01, WFL-03, WFL-04)", () 
       (await post(deputy.headers, `/purchase-orders/${big}/approve`)).body.error.details.rule,
     ).toBe("APPROVAL_NOT_ELIGIBLE");
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessDateOf(new Date());
     // Delegating someone else's approvals needs approval_rule.manage; the owner may.
     const notMine = await post(m2.headers, "/approvals/delegations", {
       id: newId(),

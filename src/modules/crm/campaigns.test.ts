@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, describe, expect, it } from "vitest";
@@ -296,7 +297,7 @@ describe("automations (MKT-04) and feedback (MKT-10)", () => {
   it("greets customers on their birthday and needs campaign.send to switch on", async () => {
     const { branch, owner, cashier } = await crmScene();
     const today = new Date();
-    const md = today.toISOString().slice(5, 10);
+    const md = businessDateOf(today).slice(5, 10);
     const born = await newCustomer(cashier.headers, {
       name: "Birthday Person",
       phone: nextPhone(),

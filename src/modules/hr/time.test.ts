@@ -105,10 +105,12 @@ describe("rosters and attendance (HRM-03, HRM-04, HRM-13, INT-07)", () => {
     );
     expect(seen.body.data.filter((row: { isDayOff: boolean }) => row.isDayOff)).toHaveLength(1);
 
-    // Jamal's shift began two hours ago: clocking in now is late.
+    // Jamal's shift began two hours ago (on yesterday's date just after midnight): clocking in
+    // now is late.
+    const shiftDay = businessDateOf(new Date(Date.now() - 120 * 60_000));
     await put(owner.headers, "/rosters", {
       branchId: branch.id,
-      entries: [shift(jamal.id, today, dhakaTime(-120), dhakaTime(360))],
+      entries: [shift(jamal.id, shiftDay, dhakaTime(-120), dhakaTime(360))],
     }).expect(200);
     const clockedIn = await post(jamal.headers, "/attendance/clock", {
       action: "in",
@@ -122,7 +124,7 @@ describe("rosters and attendance (HRM-03, HRM-04, HRM-13, INT-07)", () => {
     const out = await post(jamal.headers, "/attendance/clock", { action: "out", source: "pos" });
     expect(out.body.data.clockOut).not.toBeNull();
     // Self-service: one's own attendance, without attendance.view.
-    const own = await get(jamal.headers, `/attendance/me?from=${today}&to=${today}`);
+    const own = await get(jamal.headers, `/attendance/me?from=${shiftDay}&to=${today}`);
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     expect(own.body.data).toEqual([
       expect.objectContaining({ id: clockedIn.body.data.id, status: "late" }),

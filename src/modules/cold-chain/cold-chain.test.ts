@@ -82,12 +82,14 @@ describe("cold chain (CLD-01, CLD-02)", () => {
     expect((await log({ temperatureDeci: 4.5 })).status).toBe(400);
 
     // Too warm by 1.2 °C: a minor deviation, managers told.
-    const warm = await log({ temperatureDeci: 62, readAt: minutesAgo(30) });
+    const warmAt = minutesAgo(30);
+    const warm = await log({ temperatureDeci: 62, readAt: warmAt });
     const deviationId = warm.body.data.deviationId as string;
     expect(warm.body.data.breach).toBe("too_warm");
     expect(deviationId).toBeTruthy();
     // Warmer still and past the critical margin (3 °C): same deviation, now critical.
-    const warmer = await log({ temperatureDeci: 85, readAt: minutesAgo(20) });
+    const warmerAt = minutesAgo(20);
+    const warmer = await log({ temperatureDeci: 85, readAt: warmerAt });
     expect(warmer.body.data.deviationId).toBe(deviationId);
     let deviation = (await get(owner.headers, `/cold-chain/deviations/${deviationId}`)).body.data;
     expect(deviation).toMatchObject({
@@ -168,13 +170,18 @@ describe("cold chain (CLD-01, CLD-02)", () => {
     });
     expect(deviation.backInRangeAt).toBeTruthy();
 
-    // The day's log sheet and the lists.
+    // The log sheet of the day of the first warm reading (just after midnight the two warm
+    // readings can fall on different days), and the lists.
+    const sheetDay = businessDateOf(new Date(warmAt));
+    const warmOnDay = [warmAt, warmerAt].filter(
+      (at) => businessDateOf(new Date(at)) === sheetDay,
+    ).length;
     const sheet = await get(
       owner.headers,
-      `/cold-chain/units/${chiller.id}/log-sheet?date=${businessDateOf(new Date())}`,
+      `/cold-chain/units/${chiller.id}/log-sheet?date=${sheetDay}`,
     );
     expect(sheet.status, JSON.stringify(sheet.body)).toBe(200);
-    expect(sheet.body.data.outOfRangeCount).toBeGreaterThanOrEqual(2);
+    expect(sheet.body.data.outOfRangeCount).toBeGreaterThanOrEqual(warmOnDay);
     expect(sheet.body.data.deviations.map((row: { id: string }) => row.id)).toContain(deviationId);
     const outs = await get(
       owner.headers,

@@ -36,7 +36,7 @@ import {
   type updateLeaveTypeBodySchema,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db, type DbOrTx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
@@ -319,6 +319,28 @@ async function attendanceDto(id: string): Promise<AttendanceDto> {
   return dto;
 }
 
+/**
+ * The work day a clock action belongs to: yesterday's overnight shift while it is still running
+ * (clocking in before its end, or clocking out of its open record), otherwise today.
+ */
+async function clockDay(tx: Tx, employeeId: string, action: "in" | "out", now: Date) {
+  const today = businessDateOf(now);
+  const yesterday = addBusinessDays(today, -1);
+  const overnight = await repository.rosterOf(tx, employeeId, yesterday);
+  if (overnight && !overnight.isDayOff && overnight.endsNextDay && overnight.shiftEnd !== null) {
+    const previous = await repository.lockAttendance(tx, employeeId, yesterday);
+    const running = now < instantOf(today, overnight.shiftEnd);
+    const open = previous?.clockIn !== null && previous?.clockIn !== undefined && !previous.clockOut;
+    const belongs = action === "in" ? running && !previous?.clockOut : open;
+    if (belongs) return { workDate: yesterday, shift: overnight, current: previous };
+  }
+  return {
+    workDate: today,
+    shift: await repository.rosterOf(tx, employeeId, today),
+    current: await repository.lockAttendance(tx, employeeId, today),
+  };
+}
+
 /** HRM-04: the signed-in staff member clocks in or out, from the POS or a phone. */
 export async function clock(
   context: AuthedContext,
@@ -326,7 +348,6 @@ export async function clock(
 ): Promise<AttendanceDto> {
   const employee = await ownEmployee(context);
   const now = new Date();
-  const workDate = businessDateOf(now);
   let pending = false;
   if (body.source === "phone") {
     const area = await getSetting("hr.clockInGeofence", employee.branchId);
@@ -346,8 +367,7 @@ export async function clock(
     }
   }
   const id = await db.transaction(async (tx) => {
-    const shift = await repository.rosterOf(tx, employee.id, workDate);
-    const current = await repository.lockAttendance(tx, employee.id, workDate);
+    const { workDate, shift, current } = await clockDay(tx, employee.id, body.action, now);
     const position =
       body.lat !== undefined && body.lng !== undefined
         ? { lat: body.lat.toFixed(6), lng: body.lng.toFixed(6) }
