@@ -36,6 +36,7 @@ export default defineConfig({
       PAPERFLY_MODE: "fake",
       COURIER_WEBHOOK_SECRET: "test-courier-webhook-secret-0001",
       MAPS_MODE: "fake",
+      WEBHOOK_ALLOW_PRIVATE_HOSTS: "true",
     },
   },
 });

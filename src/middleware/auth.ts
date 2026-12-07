@@ -3,6 +3,7 @@ import type { Request, RequestHandler, Response } from "express";
 import { AppError, forbidden, ruleError } from "../lib/errors";
 import type { Actor } from "../lib/request-context";
 import { authenticate } from "../modules/auth/session.service";
+import { authenticateKey, looksLikeApiKey } from "../modules/platform/api-keys.service";
 import { SESSION_COOKIE } from "../modules/auth/session-tokens";
 import { checkBranchAccess } from "../modules/users/access.service";
 import { applyLimiter, sessionLimiter } from "./rate-limit";
@@ -37,12 +38,48 @@ export function clearSessionCookie(res: Response): void {
  * Authenticates the request: a live session of an active user (docs/06-security.md §2).
  * Accounts that must change their password can only reach routes that opt in.
  */
+/**
+ * Routes an API key never reaches (D-183): its own session and sign-in, the shop and portals of
+ * customers and suppliers, till sync, notifications, and the platform screens that issue keys.
+ */
+const API_KEY_CLOSED_PREFIXES = [
+  "/api/v1/auth",
+  "/api/v1/me",
+  "/api/v1/store",
+  "/api/v1/sync",
+  "/api/v1/notifications",
+  "/api/v1/push-devices",
+  "/api/v1/api-keys",
+  "/api/v1/webhook-endpoints",
+  "/api/v1/feature-flags",
+  "/api/v1/impersonation",
+] as const;
+
+function closedToApiKeys(url: string): boolean {
+  return API_KEY_CLOSED_PREFIXES.some(
+    (prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`),
+  );
+}
+
+async function authenticateApiKey(req: Request, token: string): Promise<void> {
+  const actor = await authenticateKey(token, req.ip ?? null);
+  if (!actor) throw new AppError("UNAUTHENTICATED", "This API key is not valid");
+  if (closedToApiKeys(req.originalUrl)) throw forbidden("API keys cannot use this endpoint");
+  req.auth = { actor, sessionId: actor.sessionId, terminalId: null, viaCookie: false };
+}
+
 export function requireAuth(
   options: { allowPendingPasswordChange?: boolean } = {},
 ): RequestHandler {
   return async (req, res, next) => {
     const credential = readCredential(req);
     if (!credential) throw new AppError("UNAUTHENTICATED", "Sign in to continue");
+    if (!credential.viaCookie && looksLikeApiKey(credential.token)) {
+      await authenticateApiKey(req, credential.token);
+      await applyLimiter(sessionLimiter, req, res);
+      next();
+      return;
+    }
 
     const found = await authenticate(credential.token);
     if (!found) {

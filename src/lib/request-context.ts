@@ -13,6 +13,11 @@ export interface Actor {
   /** Branches the actor may act in; owners act in every branch. */
   readonly branchIds: ReadonlySet<string> | "all";
   readonly sessionId: string;
+  /**
+   * Set when a third-party system calls with an API key (INT-05, D-183): `sessionId` is then the
+   * key's id, and the permissions are the key's scopes held by its issuer.
+   */
+  readonly apiKeyId?: string;
 }
 
 /**

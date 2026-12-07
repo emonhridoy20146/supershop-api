@@ -12,6 +12,7 @@ import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import { auditHash, auditSnapshot, GENESIS_HASH, type AuditHashFields } from "./audit-hash";
 import * as auditRepository from "./audit.repository";
+import { enqueue as enqueueWebhooks } from "../platform/webhook-outbox";
 
 export interface AuditEntry {
   readonly action: AuditAction;
@@ -66,6 +67,14 @@ export async function record(tx: Tx, context: RequestContext, entry: AuditEntry)
   const hash = auditHash(head.lastHash, fields);
   await auditRepository.insertEntry(tx, { ...fields, at, prevHash: head.lastHash, hash });
   await auditRepository.advanceChainHead(tx, fields.seq, hash, at);
+  await enqueueWebhooks(tx, {
+    action: fields.action,
+    entityType: fields.entityType,
+    entityId: fields.entityId,
+    branchId: fields.branchId,
+    at,
+    data: fields.after,
+  });
 }
 
 type ListRow = Awaited<ReturnType<typeof auditRepository.listEntries>>["rows"][number];

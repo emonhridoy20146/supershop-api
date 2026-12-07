@@ -1,3 +1,4 @@
+import { apiKeysRouter, webhookEndpointsRouter } from "./modules/platform/platform.routes";
 import { analyticsRouter } from "./modules/analytics/analytics.routes";
 import { forecastingRouter } from "./modules/forecasting/forecasting.routes";
 import { b2bRouter, businessPortalRouter } from "./modules/b2b/b2b.routes";
@@ -374,6 +375,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/tickets", ticketsRouter);
   app.use("/api/v1/warranty-services", warrantyServicesRouter);
   app.use("/api/v1/recalls", recallsRouter);
+  app.use("/api/v1/api-keys", apiKeysRouter);
+  app.use("/api/v1/webhook-endpoints", webhookEndpointsRouter);
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);

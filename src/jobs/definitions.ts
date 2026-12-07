@@ -3,6 +3,7 @@
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
 import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
+import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
@@ -419,6 +420,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/15 * * * *",
     retryLimit: 1,
     run: async () => ({ breached: await alertTicketBreaches() }),
+  },
+  {
+    name: "webhook-deliver",
+    label: "Webhook deliveries",
+    description:
+      "Every minute, sends the queued webhook events to the endpoints that subscribe to them, signed, retrying failures from 1 minute up to 24 hours (INT-05).",
+    schedule: "* * * * *",
+    retryLimit: 0,
+    run: async () => deliverWebhooks(),
   },
   {
     name: "analytics-emails",

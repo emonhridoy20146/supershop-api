@@ -71,6 +71,14 @@ const schema = z.object({
    */
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
   /**
+   * INT-05 (D-183): outbound webhooks go only to https addresses on the public internet. `true`
+   * also allows http and private or loopback addresses — development and tests only.
+   */
+  WEBHOOK_ALLOW_PRIVATE_HOSTS: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  /**
    * INT-01 gateways. `none` = not offered; `fake` = development and tests only (pays when told
    * to, never moves money); `sandbox` = the gateway's test system; `live` = real money.
    */
