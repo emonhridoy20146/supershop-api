@@ -70,6 +70,8 @@ export const customers = pgTable(
     notes: text(),
     /** The branch where the customer was registered (reports; customers are company-wide). */
     homeBranchId: uuid().references(() => branches.id, restrict),
+    /** MKT-04 birthday automation. */
+    birthDate: date({ mode: "string" }),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),

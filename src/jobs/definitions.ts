@@ -28,6 +28,7 @@ import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
+import { refreshAll as refreshSegments } from "../modules/crm/segments.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
@@ -253,6 +254,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "20 0 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await evaluateTiers()) }),
+  },
+  {
+    name: "segment-refresh",
+    label: "Customer segments",
+    description:
+      "Each night, rebuilds the members of every active dynamic customer segment from its rules (MKT-02).",
+    schedule: "40 0 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await refreshSegments()) }),
   },
   {
     name: "points-expiry",

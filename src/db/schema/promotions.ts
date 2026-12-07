@@ -155,6 +155,8 @@ export const coupons = pgTable(
     validTo: timestamptz(),
     /** A coupon issued to one customer (MKT-08). */
     customerId: uuid().references(() => customers.id, restrict),
+    /** MKT-08: the personal-coupon batch (segment, campaign) that issued it. */
+    batchId: uuid(),
     usedCount: integer().notNull().default(0),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
@@ -166,6 +168,9 @@ export const coupons = pgTable(
   (t) => [
     index("coupons_promotion_id_idx").on(t.promotionId),
     index("coupons_customer_id_idx").on(t.customerId),
+    uniqueIndex("coupons_batch_customer_uq")
+      .on(t.batchId, t.customerId)
+      .where(sql`${t.batchId} is not null`),
     index("coupons_created_by_idx").on(t.createdBy),
     index("coupons_updated_by_idx").on(t.updatedBy),
     check("coupons_code_ck", sql`${t.code} ~ '^[A-Z0-9][A-Z0-9-]{2,29}$'`),

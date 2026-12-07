@@ -1,4 +1,4 @@
-import { TIER_CHANGE_REASONS } from "@supershop/shared";
+import { TIER_CHANGE_REASONS, type SegmentRules } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -6,8 +6,10 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   uniqueIndex,
   uuid,
@@ -91,5 +93,48 @@ export const tierHistory = pgTable(
     index("tier_history_to_tier_id_idx").on(t.toTierId),
     index("tier_history_created_by_idx").on(t.createdBy),
     index("tier_history_created_idx").on(t.createdAt),
+  ],
+);
+
+/** MKT-02 (task 7.6, D-168): customer segments from rules; members materialised. */
+export const segments = pgTable(
+  "segments",
+  {
+    id: id(),
+    name: text().notNull(),
+    description: text(),
+    isDynamic: boolean().notNull().default(true),
+    rules: jsonb().$type<SegmentRules>().notNull(),
+    isActive: boolean().notNull().default(true),
+    memberCount: integer().notNull().default(0),
+    refreshedAt: timestamptz(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("segments_name_lower_uq").on(sql`lower(${t.name})`),
+    index("segments_created_by_idx").on(t.createdBy),
+    index("segments_updated_by_idx").on(t.updatedBy),
+    check("segments_member_count_ck", sql`${t.memberCount} >= 0`),
+  ],
+);
+
+/** The customers of a segment as last built (dynamic) or chosen (static). */
+export const segmentMembers = pgTable(
+  "segment_members",
+  {
+    segmentId: uuid()
+      .notNull()
+      .references(() => segments.id, restrict),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    addedAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.segmentId, t.customerId] }),
+    index("segment_members_customer_idx").on(t.customerId),
   ],
 );

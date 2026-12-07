@@ -236,6 +236,7 @@ function maskCustomer(dto: CustomerDto): CustomerDto {
     phone: dto.phone === null ? null : maskPhone(dto.phone),
     email: null,
     notes: null,
+    birthDate: null,
     addresses: [],
     masked: true,
   };
@@ -276,6 +277,7 @@ async function customerDtos(
           : null,
       marketingConsent: row.marketingConsent,
       notes: row.notes,
+      birthDate: row.birthDate,
       homeBranch:
         row.homeBranchId === null || !fact?.branchCode
           ? null
@@ -419,6 +421,7 @@ export async function create(
     readonly groupId: string | null;
     readonly marketingConsent: boolean;
     readonly notes: string | null;
+    readonly birthDate?: string | null;
     readonly addresses: readonly (CustomerAddressBody & { readonly isDefault: boolean })[];
   },
 ): Promise<{ customer: CustomerDto; created: boolean }> {
@@ -447,6 +450,7 @@ export async function create(
         groupId: body.groupId,
         marketingConsent: body.marketingConsent,
         notes: body.notes,
+        birthDate: body.birthDate ?? null,
         homeBranchId: context.branchId,
         createdAt: now,
         updatedAt: now,
@@ -504,6 +508,7 @@ export async function update(
     readonly groupId?: string | null | undefined;
     readonly marketingConsent?: boolean | undefined;
     readonly notes?: string | null | undefined;
+    readonly birthDate?: string | null | undefined;
     readonly ifUnmodifiedSince?: string | undefined;
   },
 ): Promise<CustomerDto> {
@@ -514,7 +519,15 @@ export async function update(
   try {
     await db.transaction(async (tx) => {
       const current = await lockForChange(tx, id, body.ifUnmodifiedSince);
-      const fields = ["name", "phone", "email", "groupId", "marketingConsent", "notes"] as const;
+      const fields = [
+        "name",
+        "phone",
+        "email",
+        "groupId",
+        "marketingConsent",
+        "notes",
+        "birthDate",
+      ] as const;
       const changed = fields.filter((key) => body[key] !== undefined && body[key] !== current[key]);
       if (changed.length === 0) return;
       if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
