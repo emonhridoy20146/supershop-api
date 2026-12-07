@@ -1,4 +1,6 @@
 import {
+  campaignEffectivenessQuerySchema,
+  promotionEffectivenessQuerySchema,
   staffPerformanceQuerySchema,
   supplierScorecardQuerySchema,
   warehouseScorecardQuerySchema,
@@ -26,6 +28,7 @@ import { input, validate } from "../../middleware/validate";
 import { CONTENT_TYPES } from "../imports/tabular";
 import * as schedules from "./analytics-schedules.service";
 import * as analytics from "./analytics.service";
+import * as effectiveness from "./effectiveness.service";
 import * as insights from "./insights.service";
 import * as kpis from "./kpi.service";
 import * as scorecards from "./scorecards.service";
@@ -310,5 +313,29 @@ analyticsRouter.get(
     const { query } = input(req, staffCardSchemas);
     const { rows, total } = await scorecards.staffPerformance(authedCtx(req), query);
     res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+// Promotion and campaign effectiveness (MKT-09; D-179) ------------------------------------------
+
+const promotionEffectSchemas = { query: promotionEffectivenessQuerySchema };
+analyticsRouter.get(
+  "/effectiveness/promotions",
+  requirePermission("analytics.view"),
+  validate(promotionEffectSchemas),
+  async (req, res) => {
+    const { query } = input(req, promotionEffectSchemas);
+    res.json({ data: await effectiveness.promotionEffectiveness(authedCtx(req), query) });
+  },
+);
+
+const campaignEffectSchemas = { query: campaignEffectivenessQuerySchema };
+analyticsRouter.get(
+  "/effectiveness/campaigns",
+  requirePermission("analytics.view"),
+  validate(campaignEffectSchemas),
+  async (req, res) => {
+    const { query } = input(req, campaignEffectSchemas);
+    res.json({ data: await effectiveness.campaignEffectiveness(authedCtx(req), query) });
   },
 );
