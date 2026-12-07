@@ -6,6 +6,7 @@ import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-sc
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
 import { expireQuotes } from "../modules/b2b/b2b-documents.service";
 import { classify as classifyAssortment } from "../modules/forecasting/assortment.service";
+import { alertBehind as alertKpisBehind } from "../modules/analytics/kpi.service";
 import { runNightly as runDemandForecast } from "../modules/forecasting/forecasting.service";
 import { businessDateOf, type JobName } from "@supershop/shared";
 import { sql } from "drizzle-orm";
@@ -399,6 +400,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "40 3 * * *",
     retryLimit: 1,
     run: async () => ({ ...(await classifyAssortment()) }),
+  },
+  {
+    name: "kpi-alerts",
+    label: "KPI target alerts",
+    description:
+      "Each evening, checks every active KPI target and notifies the branch managers (or the owner, for business-wide targets) once a day about any that has fallen below its alert line (BIZ-10).",
+    schedule: "45 20 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await alertKpisBehind()) }),
   },
   {
     name: "analytics-emails",

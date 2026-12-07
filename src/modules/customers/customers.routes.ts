@@ -21,6 +21,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { customerSearchLimiter } from "../../middleware/rate-limit";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import { customerInsights } from "../analytics/insights.service";
 import * as customersService from "./customers.service";
 
 const idSchemas = { params: idParamSchema };
@@ -237,6 +238,19 @@ customersRouter.get(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await customersService.pointsSummary(authedCtx(req), params.id) });
+  },
+);
+
+const insightSchemas = { params: idParamSchema };
+/** MKT-11: buying pattern for the customer 360 view (D-176). */
+customersRouter.get(
+  "/:id/insights",
+  requireAuth(),
+  requirePermission("customer.view_details"),
+  validate(insightSchemas),
+  async (req, res) => {
+    const { params } = input(req, insightSchemas);
+    res.json({ data: await customerInsights(authedCtx(req), params.id) });
   },
 );
 

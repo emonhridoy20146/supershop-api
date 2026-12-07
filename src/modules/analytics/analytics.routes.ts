@@ -1,4 +1,13 @@
 import {
+  categoryContributionQuerySchema,
+  churnListQuerySchema,
+  cohortQuerySchema,
+  kpiProgressQuerySchema,
+  kpiTargetBodySchema,
+  likeForLikeQuerySchema,
+  lossPreventionQuerySchema,
+  priceElasticityQuerySchema,
+  updateKpiTargetBodySchema,
   analyticsQueryBodySchema,
   analyticsRefreshBodySchema,
   analyticsScheduleBodySchema,
@@ -14,6 +23,8 @@ import { input, validate } from "../../middleware/validate";
 import { CONTENT_TYPES } from "../imports/tabular";
 import * as schedules from "./analytics-schedules.service";
 import * as analytics from "./analytics.service";
+import * as insights from "./insights.service";
+import * as kpis from "./kpi.service";
 
 const HTTP_CREATED = 201;
 const HTTP_NO_CONTENT = 204;
@@ -142,5 +153,121 @@ analyticsRouter.post(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await schedules.sendNow(authedCtx(req), params.id) });
+  },
+);
+
+// Insights (BIZ-06, 07, 09; D-176) ---------------------------------------------------------------
+
+const lossSchemas = { query: lossPreventionQuerySchema };
+analyticsRouter.get(
+  "/loss-prevention",
+  requirePermission("loss_prevention.view"),
+  validate(lossSchemas),
+  async (req, res) => {
+    const { query } = input(req, lossSchemas);
+    res.json({ data: await insights.lossPrevention(authedCtx(req), query) });
+  },
+);
+
+const lflSchemas = { query: likeForLikeQuerySchema };
+analyticsRouter.get(
+  "/like-for-like",
+  requirePermission("analytics.view"),
+  validate(lflSchemas),
+  async (req, res) => {
+    const { query } = input(req, lflSchemas);
+    res.json({ data: await insights.likeForLike(authedCtx(req), query) });
+  },
+);
+
+const contributionSchemas = { query: categoryContributionQuerySchema };
+analyticsRouter.get(
+  "/category-contribution",
+  requirePermission("analytics.view"),
+  validate(contributionSchemas),
+  async (req, res) => {
+    const { query } = input(req, contributionSchemas);
+    res.json({ data: await insights.categoryContribution(authedCtx(req), query) });
+  },
+);
+
+const elasticitySchemas = { query: priceElasticityQuerySchema };
+analyticsRouter.get(
+  "/price-elasticity",
+  requirePermission("analytics.view"),
+  validate(elasticitySchemas),
+  async (req, res) => {
+    const { query } = input(req, elasticitySchemas);
+    res.json({ data: await insights.priceElasticity(authedCtx(req), query) });
+  },
+);
+
+const cohortSchemas = { query: cohortQuerySchema };
+analyticsRouter.get(
+  "/cohorts",
+  requirePermission("analytics.view"),
+  validate(cohortSchemas),
+  async (req, res) => {
+    const { query } = input(req, cohortSchemas);
+    res.json({ data: await insights.cohorts(authedCtx(req), query) });
+  },
+);
+
+/** Names and phones of customers: needs the customer list too. */
+const churnSchemas = { query: churnListQuerySchema };
+analyticsRouter.get(
+  "/churn",
+  requirePermission("analytics.view", "customer.view"),
+  validate(churnSchemas),
+  async (req, res) => {
+    const { query } = input(req, churnSchemas);
+    const { rows, total } = await insights.churn(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+// KPI targets (BIZ-10) ---------------------------------------------------------------------------
+
+const kpiListSchemas = { query: kpiProgressQuerySchema };
+analyticsRouter.get(
+  "/kpis",
+  requirePermission("kpi.view"),
+  validate(kpiListSchemas),
+  async (req, res) => {
+    const { query } = input(req, kpiListSchemas);
+    const { rows, total } = await kpis.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+analyticsRouter.get(
+  "/kpis/:id",
+  requirePermission("kpi.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await kpis.get(authedCtx(req), params.id) });
+  },
+);
+
+const kpiCreateSchemas = { body: kpiTargetBodySchema };
+analyticsRouter.post(
+  "/kpis",
+  requirePermission("kpi.manage"),
+  validate(kpiCreateSchemas),
+  async (req, res) => {
+    const { body } = input(req, kpiCreateSchemas);
+    res.status(HTTP_CREATED).json({ data: await kpis.create(authedCtx(req), body) });
+  },
+);
+
+const kpiUpdateSchemas = { params: idParamSchema, body: updateKpiTargetBodySchema };
+analyticsRouter.patch(
+  "/kpis/:id",
+  requirePermission("kpi.manage"),
+  validate(kpiUpdateSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, kpiUpdateSchemas);
+    res.json({ data: await kpis.update(authedCtx(req), params.id, body) });
   },
 );
