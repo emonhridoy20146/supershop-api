@@ -40,6 +40,10 @@ import {
   type SmsTemplateKey,
   type SortSpec,
   type OrderFulfilment,
+  type DeliveryProofMode,
+  type DeliveryProofType,
+  type GeoPoint,
+  DELIVERY_PROOF_MODE_LABELS,
   distanceMetres,
   geoPointSchema,
 } from "@supershop/shared";
@@ -60,8 +64,16 @@ import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
 import * as onlinePayments from "../online-payments/intents.service";
 import * as courierBookings from "../couriers/bookings.service";
+import { attachToOwner, fileRef, requireFreeFileFor } from "../files/files.service";
+import {
+  deliveryCodeMatches,
+  hashDeliveryCode,
+  MAX_CODE_ATTEMPTS,
+  newDeliveryCode,
+} from "./delivery-code";
 import * as onlinePaymentsRepository from "../online-payments/online-payments.repository";
 import * as onlinePaymentsLinks from "../online-payments/pay-links";
+import * as riderService from "./rider.service";
 import { getSetting } from "../org/settings.service";
 import { deliveryCharge, deliveryVatOf } from "../store/catalog.service";
 import { evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
@@ -189,6 +201,19 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     codDuePaisa: await codDue(db, order),
     codCollectedPaisa: order.codCollectedPaisa,
     codSettledAt: order.codSettledAt?.toISOString() ?? null,
+    // ONL-15/16 (D-172): how the door was proven, where the rider is, the customer's link.
+    deliveryProof:
+      order.deliveryProof && order.deliveredAt
+        ? {
+            type: order.deliveryProof,
+            photo: await fileRef(order.deliveryProofFileId),
+            location: order.deliveredLocation ?? null,
+            at: order.deliveredAt.toISOString(),
+          }
+        : null,
+    riderLocation: await riderService.lastKnownLocation(order),
+    trackingUrl: onlinePaymentsLinks.trackUrl(order.id),
+    scheduleId: order.scheduleId,
     items: items.map((item) => {
       const variant = variantOf(item.variantId);
       const substitute = item.substituteVariantId ? variantOf(item.substituteVariantId) : null;
@@ -753,7 +778,7 @@ export async function assign(
 }
 
 export async function dispatch(context: AuthedContext, id: string): Promise<OrderDto> {
-  const { order, rider } = await db.transaction(async (tx) => {
+  const { order, code, rider } = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertMove(current, "out_for_delivery");
     if (current.fulfilment !== "delivery") {
@@ -788,14 +813,138 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
     }
     // CLD-03: chilled and frozen goods leave only after a passed cool-box check.
     await assertDispatchReady(tx, current);
-    await moved(tx, context, current, "out_for_delivery", {}, null, "order.dispatched");
-    return { order: current, rider: await authRepository.findUser(tx, current.assignedTo) };
+    // ONL-15 (D-172): a fresh code for the door when the branch asks for one.
+    const code = usesDeliveryCode(await getSetting("online.deliveryProof", current.branchId, tx))
+      ? newDeliveryCode()
+      : null;
+    await moved(
+      tx,
+      context,
+      current,
+      "out_for_delivery",
+      code ? { deliveryOtpHash: hashDeliveryCode(current.id, code), deliveryOtpAttempts: 0 } : {},
+      null,
+      "order.dispatched",
+    );
+    return { order: current, code, rider: await authRepository.findUser(tx, current.assignedTo) };
   });
-  await tellCustomer(order, "order_out_for_delivery", {
-    total: smsMoney(await codDue(db, order)),
-    rider: rider?.name ?? "our rider",
-  });
+  await tellOutForDelivery(order, rider?.name ?? "our rider", code);
   return get(context, id);
+}
+
+const usesDeliveryCode = (mode: DeliveryProofMode) => mode === "otp" || mode === "otp_or_photo";
+
+/** ONL-10, ONL-15: "on its way", with the tracking link and (when asked for) the door code. */
+async function tellOutForDelivery(order: OrderRow, rider: string, code: string | null) {
+  const values = {
+    total: smsMoney(await codDue(db, order)),
+    rider,
+    link: onlinePaymentsLinks.trackUrl(order.id),
+  };
+  if (code) await tellCustomer(order, "order_delivery_code", { ...values, code });
+  else await tellCustomer(order, "order_out_for_delivery", values);
+}
+
+/**
+ * ONL-15 (D-172): sends the customer a new door code (lost SMS, or five wrong tries). The old
+ * code stops working.
+ */
+export async function resendDeliveryCode(context: AuthedContext, id: string): Promise<OrderDto> {
+  const { order, code, rider } = await db.transaction(async (tx) => {
+    const current = await lockVisible(tx, context, id);
+    if (current.status !== "out_for_delivery" || current.fulfilment !== "delivery") {
+      throw conflictError(CONFLICT_REASONS.INVALID_STATE, "The order is not out for delivery", {
+        status: current.status,
+      });
+    }
+    if (!usesDeliveryCode(await getSetting("online.deliveryProof", current.branchId, tx))) {
+      throw ruleError(BUSINESS_RULES.DELIVERY_CODE_INVALID, "This branch does not use door codes");
+    }
+    const fresh = newDeliveryCode();
+    await ordersRepository.updateOrder(tx, id, {
+      deliveryOtpHash: hashDeliveryCode(id, fresh),
+      deliveryOtpAttempts: 0,
+    });
+    await audit.record(tx, context, {
+      action: "order.delivery_code_sent",
+      entityType: "order",
+      entityId: id,
+      branchId: current.branchId,
+      after: { number: current.number },
+    });
+    const assigned = current.assignedTo
+      ? await authRepository.findUser(tx, current.assignedTo)
+      : undefined;
+    return { order: current, code: fresh, rider: assigned };
+  });
+  await tellOutForDelivery(order, rider?.name ?? "our rider", code);
+  return get(context, id);
+}
+
+interface DeliveryProofValues {
+  readonly deliveryProof: DeliveryProofType | null;
+  readonly deliveryProofFileId: string | null;
+  readonly deliveredLocation: GeoPoint | null;
+}
+
+/**
+ * ONL-15 (D-172): what proves our rider's handover, checked before the delivery is written. A
+ * wrong code counts in its own transaction, so the count survives the refusal.
+ */
+async function deliveryProofOf(
+  context: AuthedContext,
+  id: string,
+  body: {
+    otp?: string | undefined;
+    proofFileId?: string | undefined;
+    location?: GeoPoint | undefined;
+  },
+): Promise<DeliveryProofValues> {
+  const order = await visible(context, id);
+  const location = body.location ?? null;
+  const none = { deliveryProof: null, deliveryProofFileId: null, deliveredLocation: location };
+  if (order.fulfilment !== "delivery") return none;
+  const mode = await getSetting("online.deliveryProof", order.branchId);
+  if (mode === "none") return none;
+  if (body.otp !== undefined && usesDeliveryCode(mode)) {
+    if (!order.deliveryOtpHash || order.deliveryOtpAttempts >= MAX_CODE_ATTEMPTS) {
+      throw ruleError(
+        BUSINESS_RULES.DELIVERY_CODE_INVALID,
+        order.deliveryOtpHash
+          ? "Too many wrong codes: send the customer a new one"
+          : "No code was sent for this order: send one",
+        { attemptsLeft: 0 },
+      );
+    }
+    if (!deliveryCodeMatches(order.id, body.otp, order.deliveryOtpHash)) {
+      const attempts = await db.transaction(async (tx) => {
+        const current = await lockVisible(tx, context, id);
+        const next = current.deliveryOtpAttempts + 1;
+        await ordersRepository.updateOrder(tx, id, { deliveryOtpAttempts: next });
+        return next;
+      });
+      throw ruleError(BUSINESS_RULES.DELIVERY_CODE_INVALID, "That is not the customer's code", {
+        attemptsLeft: Math.max(0, MAX_CODE_ATTEMPTS - attempts),
+      });
+    }
+    return { deliveryProof: "otp", deliveryProofFileId: null, deliveredLocation: location };
+  }
+  if (body.proofFileId !== undefined && (mode === "photo" || mode === "otp_or_photo")) {
+    await requireFreeFileFor(body.proofFileId, "delivery_proof", "proofFileId", {
+      type: "order",
+      id,
+    });
+    return {
+      deliveryProof: "photo",
+      deliveryProofFileId: body.proofFileId,
+      deliveredLocation: location,
+    };
+  }
+  throw ruleError(
+    BUSINESS_RULES.DELIVERY_PROOF_REQUIRED,
+    `Proof of delivery is needed: ${DELIVERY_PROOF_MODE_LABELS[mode].toLowerCase()}`,
+    { mode },
+  );
 }
 
 /** ONL-08: delivered (or collected at the shop), with the cash taken. */
@@ -806,8 +955,12 @@ export async function deliver(
     codCollectedPaisa: number;
     note?: string | undefined;
     rejected?: readonly { variantId: string; qtyMilli: number; reason: OrderReturnReason }[];
+    otp?: string | undefined;
+    proofFileId?: string | undefined;
+    location?: GeoPoint | undefined;
   },
 ): Promise<OrderDto> {
+  const proof = await deliveryProofOf(context, id, body);
   const order = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertMove(current, "delivered");
@@ -840,11 +993,14 @@ export async function deliver(
       context,
       current,
       "delivered",
-      { deliveredAt: new Date(), codCollectedPaisa: body.codCollectedPaisa },
+      { deliveredAt: new Date(), codCollectedPaisa: body.codCollectedPaisa, ...proof },
       body.note ?? null,
       "order.delivered",
-      { codCollectedPaisa: body.codCollectedPaisa },
+      { codCollectedPaisa: body.codCollectedPaisa, proof: proof.deliveryProof },
     );
+    if (proof.deliveryProofFileId) {
+      await attachToOwner(tx, proof.deliveryProofFileId, "order", current.id);
+    }
     return current;
   });
   await tellCustomer(order, "order_delivered", { total: smsMoney(order.totalPaisa) });

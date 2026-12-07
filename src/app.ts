@@ -88,6 +88,10 @@ import { customerGroupsRouter, customersRouter } from "./modules/customers/custo
 import { smsRouter } from "./modules/sms/sms.routes";
 import { storeRouter } from "./modules/store/store.routes";
 import {
+  orderSchedulesRouter,
+  storeSchedulesRouter,
+} from "./modules/order-schedules/order-schedules.routes";
+import {
   courierWebhookRouter,
   couriersRouter,
   mapsRouter,
@@ -222,7 +226,7 @@ import {
   deliveryZonesRouter,
   featuredProductsRouter,
 } from "./modules/store/storefront.routes";
-import { ordersRouter } from "./modules/orders/orders.routes";
+import { ordersRouter, publicOrderTrackingRouter } from "./modules/orders/orders.routes";
 import {
   creditAccountsRouter,
   creditProvisionsRouter,
@@ -352,7 +356,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/credit-reports", creditReportsRouter);
   app.use("/api/v1/credit-provisions", creditProvisionsRouter);
   app.use("/api/v1/sms", smsRouter);
+  app.use("/api/v1/store/schedules", storeSchedulesRouter);
   app.use("/api/v1/store", storeRouter);
+  app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);
   app.use("/api/v1/delivery-slots", deliverySlotsRouter);
@@ -432,6 +438,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/couriers", couriersRouter);
   app.use("/api/v1/maps", mapsRouter);
   app.use("/api/v1/public/order-payments", publicOrderPaymentsRouter);
+  app.use("/api/v1/public/order-tracking", publicOrderTrackingRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);

@@ -103,7 +103,9 @@ export function nagadGateway(config: NagadConfig): GatewayProvider {
         Buffer.from(text(value), "base64"),
       ).toString("utf8");
       const parsed: unknown = JSON.parse(plain);
-      return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      return typeof parsed === "object" && parsed !== null
+        ? (parsed as Record<string, unknown>)
+        : {};
     } catch {
       throw new GatewayUnavailableError("Nagad", "answered with data we cannot read");
     }

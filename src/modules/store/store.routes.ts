@@ -10,6 +10,7 @@ import {
   storeSlotQuerySchema,
   storeOrderListQuerySchema,
   storeZoneMatchQuerySchema,
+  storeRecommendationQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -21,6 +22,7 @@ import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
+import * as recommendations from "./recommendations.service";
 
 /**
  * /api/v1/store — the storefront (ONL-01…04, 11). Catalog, branches, zones and slots are public
@@ -51,6 +53,30 @@ storeRouter.get("/slots", validate(slotSchemas), async (req, res) => {
   const { query } = input(req, slotSchemas);
   res.json({ data: await catalog.slots(query.branchId, query.from) });
 });
+
+/** ONL-16 (D-172): "frequently bought together" for a product. */
+const recommendationSchemas = { query: storeRecommendationQuerySchema };
+storeRouter.get("/recommendations", validate(recommendationSchemas), async (req, res) => {
+  const { query } = input(req, recommendationSchemas);
+  res.json({ data: await recommendations.boughtTogether(query.branchId, query.productId) });
+});
+
+/** ONL-16: the home page sections — public, and personalised for a signed-in customer. */
+storeRouter.get("/home", validate(branchSchemas), async (req, res) => {
+  const { query } = input(req, branchSchemas);
+  res.json({ data: await recommendations.home(query.branchId) });
+});
+
+storeRouter.get(
+  "/home/for-me",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(branchSchemas),
+  async (req, res) => {
+    const { query } = input(req, branchSchemas);
+    res.json({ data: await recommendations.homeFor(authedCtx(req), query.branchId) });
+  },
+);
 
 storeRouter.get("/info", async (_req, res) => {
   res.json({ data: await storefront.storeInfo() });

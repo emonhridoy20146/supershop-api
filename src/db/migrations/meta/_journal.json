@@ -792,6 +792,13 @@
       "when": 1796645639020,
       "tag": "0112_couriers_maps",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1796647351440,
+      "tag": "0113_rider_schedules_recommendations",
+      "breakpoints": true
     }
   ]
 }

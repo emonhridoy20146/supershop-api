@@ -9,9 +9,15 @@ import {
   ORDER_PAYMENT_METHODS,
   ORDER_SOURCES,
   ORDER_STATUSES,
+  DELIVERY_PROOF_TYPES,
+  ORDER_SCHEDULE_FREQUENCIES,
+  ORDER_SCHEDULE_RUN_OUTCOMES,
+  ORDER_SCHEDULE_STATUSES,
+  type GeoPoint,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   date,
@@ -21,6 +27,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   smallint,
   text,
   time,
@@ -57,6 +64,18 @@ export const orderReturnReason = pgEnum("order_return_reason", ORDER_RETURN_REAS
 export const deliverySpeed = pgEnum("delivery_speed", DELIVERY_SPEEDS);
 /** ONL-19 */
 export const substitutionPreference = pgEnum("substitution_preference", SUBSTITUTION_PREFERENCES);
+/** ONL-15 (D-172) */
+export const deliveryProofType = pgEnum("delivery_proof_type", DELIVERY_PROOF_TYPES);
+/** ONL-17 (D-172) */
+export const orderScheduleFrequency = pgEnum(
+  "order_schedule_frequency",
+  ORDER_SCHEDULE_FREQUENCIES,
+);
+export const orderScheduleStatus = pgEnum("order_schedule_status", ORDER_SCHEDULE_STATUSES);
+export const orderScheduleRunOutcome = pgEnum(
+  "order_schedule_run_outcome",
+  ORDER_SCHEDULE_RUN_OUTCOMES,
+);
 
 /** ONL-03: the areas a branch delivers to, with the fee and the minimum order. */
 export const deliveryZones = pgTable(
@@ -254,11 +273,28 @@ export const orders = pgTable(
     onlinePayBy: timestamptz(),
     /** Staff who keyed a phone, WhatsApp or Facebook order (ONL-12). */
     enteredBy: uuid().references(() => users.id, restrict),
+    /** ONL-15 (D-172): HMAC of the customer's delivery code, and wrong tries so far. */
+    deliveryOtpHash: text(),
+    deliveryOtpAttempts: smallint().notNull().default(0),
+    /** ONL-15: how the handover was proven, the photo, and where the rider was. */
+    deliveryProof: deliveryProofType(),
+    deliveryProofFileId: uuid().references(() => files.id, restrict),
+    deliveredLocation: jsonb().$type<GeoPoint>(),
+    /** ONL-15: the rider's own order of stops (1 = first). */
+    routePosition: smallint(),
+    /** ONL-17: the scheduled order that placed it. */
+    scheduleId: uuid().references((): AnyPgColumn => orderSchedules.id, restrict),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     index("orders_branch_status_idx").on(t.branchId, t.status, t.placedAt),
+    index("orders_delivery_proof_file_id_idx").on(t.deliveryProofFileId),
+    index("orders_schedule_id_idx").on(t.scheduleId),
+    check(
+      "orders_delivery_proof_ck",
+      sql`(${t.deliveryProof} = 'photo') = (${t.deliveryProofFileId} is not null)`,
+    ),
     index("orders_customer_idx").on(t.customerId, t.placedAt),
     index("orders_zone_id_idx").on(t.zoneId),
     index("orders_slot_idx").on(t.slotId, t.slotDate),
@@ -435,5 +471,154 @@ export const codDeposits = pgTable(
       "cod_deposits_amounts_ck",
       sql`${t.orderCount} > 0 and ${t.expectedPaisa} >= 0 and ${t.countedPaisa} >= 0 and ${t.variancePaisa} = ${t.countedPaisa} - ${t.expectedPaisa}`,
     ),
+  ],
+);
+
+/**
+ * ONL-15 (D-172): riders' positions while they have orders out, for the customer's tracking page.
+ * Micro-degrees (integers). Deleted after `online.riderLocationRetentionDays`.
+ */
+export const riderLocations = pgTable(
+  "rider_locations",
+  {
+    id: id(),
+    riderId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    latE6: integer().notNull(),
+    lngE6: integer().notNull(),
+    accuracyM: integer(),
+    recordedAt: timestamptz().notNull(),
+  },
+  (t) => [
+    index("rider_locations_rider_idx").on(t.riderId, t.recordedAt),
+    index("rider_locations_branch_idx").on(t.branchId, t.recordedAt),
+    index("rider_locations_recorded_idx").on(t.recordedAt),
+    check("rider_locations_accuracy_ck", sql`${t.accuracyM} is null or ${t.accuracyM} >= 0`),
+  ],
+);
+
+/** ONL-17 (D-172): a customer's scheduled or recurring basket. */
+export const orderSchedules = pgTable(
+  "order_schedules",
+  {
+    id: id(),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    name: text().notNull(),
+    fulfilment: orderFulfilment().notNull(),
+    address: jsonb().$type<Record<string, unknown>>(),
+    slotId: uuid().references(() => deliverySlots.id, restrict),
+    paymentMethod: orderPaymentMethod().notNull(),
+    substitutionPreference: substitutionPreference().notNull().default("call_me"),
+    note: text(),
+    frequency: orderScheduleFrequency().notNull(),
+    status: orderScheduleStatus().notNull().default("active"),
+    /** The next day an order is placed; null once ended or cancelled. */
+    nextRunOn: date({ mode: "string" }),
+    endsOn: date({ mode: "string" }),
+    skipNext: boolean().notNull().default(false),
+    /** The customer's user account (runs price as that customer). */
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("order_schedules_customer_idx").on(t.customerId, t.status),
+    index("order_schedules_branch_idx").on(t.branchId, t.status),
+    index("order_schedules_due_idx").on(t.status, t.nextRunOn),
+    index("order_schedules_slot_id_idx").on(t.slotId),
+    index("order_schedules_created_by_idx").on(t.createdBy),
+    check(
+      "order_schedules_address_ck",
+      sql`${t.fulfilment} = 'pickup' or ${t.address} is not null`,
+    ),
+    check(
+      "order_schedules_next_ck",
+      sql`(${t.status} in ('active', 'paused')) = (${t.nextRunOn} is not null)`,
+    ),
+  ],
+);
+
+export const orderScheduleLines = pgTable(
+  "order_schedule_lines",
+  {
+    id: id(),
+    scheduleId: uuid()
+      .notNull()
+      .references(() => orderSchedules.id, restrict),
+    lineNo: smallint().notNull(),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    substitution: substitutionPreference(),
+  },
+  (t) => [
+    uniqueIndex("order_schedule_lines_no_uq").on(t.scheduleId, t.lineNo),
+    uniqueIndex("order_schedule_lines_variant_uq").on(t.scheduleId, t.variantId),
+    index("order_schedule_lines_variant_id_idx").on(t.variantId),
+    check("order_schedule_lines_qty_ck", sql`${t.qtyMilli} > 0`),
+  ],
+);
+
+/** ONL-17: each run of a schedule — one per run day. */
+export const orderScheduleRuns = pgTable(
+  "order_schedule_runs",
+  {
+    id: id(),
+    scheduleId: uuid()
+      .notNull()
+      .references(() => orderSchedules.id, restrict),
+    runOn: date({ mode: "string" }).notNull(),
+    outcome: orderScheduleRunOutcome().notNull(),
+    orderId: uuid().references(() => orders.id, restrict),
+    message: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("order_schedule_runs_day_uq").on(t.scheduleId, t.runOn),
+    index("order_schedule_runs_order_id_idx").on(t.orderId),
+    check(
+      "order_schedule_runs_order_ck",
+      sql`(${t.outcome} in ('placed', 'partial')) = (${t.orderId} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * ONL-16 (D-172): products bought together, learnt each night from recent sales. A derived table:
+ * rebuilt in full by the `product-affinity` job. Ratios are basis points (integers).
+ */
+export const productAffinities = pgTable(
+  "product_affinities",
+  {
+    productId: uuid()
+      .notNull()
+      .references(() => products.id, restrict),
+    relatedProductId: uuid()
+      .notNull()
+      .references(() => products.id, restrict),
+    /** Sales with both products. */
+    pairCount: integer().notNull(),
+    /** Of the sales with `productId`, the share that also had the related one. */
+    confidenceBp: integer().notNull(),
+    /** Confidence over the related product's own share of sales (10 000 = independent). */
+    liftBp: integer().notNull(),
+    computedAt: timestamptz().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.productId, t.relatedProductId] }),
+    index("product_affinities_related_idx").on(t.relatedProductId),
+    check("product_affinities_pair_ck", sql`${t.productId} <> ${t.relatedProductId}`),
   ],
 );

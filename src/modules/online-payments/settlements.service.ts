@@ -61,13 +61,17 @@ interface MatchedLine {
 function paymentMatch(line: { amountPaisa: number }, intent: IntentRow | undefined) {
   if (!intent || intent.paidAt === null) return "unmatched" as const;
   if (intent.settlementId !== null) return "duplicate" as const;
-  return intent.amountPaisa === line.amountPaisa ? ("payment" as const) : ("amount_mismatch" as const);
+  return intent.amountPaisa === line.amountPaisa
+    ? ("payment" as const)
+    : ("amount_mismatch" as const);
 }
 
 function refundMatch(line: { amountPaisa: number }, refund: RefundRow | undefined) {
   if (!refund) return "unmatched" as const;
   if (refund.settlementId !== null) return "duplicate" as const;
-  return refund.amountPaisa === -line.amountPaisa ? ("refund" as const) : ("amount_mismatch" as const);
+  return refund.amountPaisa === -line.amountPaisa
+    ? ("refund" as const)
+    : ("amount_mismatch" as const);
 }
 
 async function matchLines(
@@ -139,7 +143,9 @@ export async function get(id: string): Promise<GatewaySettlementDto> {
     note: settlement.note,
     journalEntryId: settlement.journalEntryId,
     createdBy: { id: settlement.createdBy, name: row.createdByName },
-    postedBy: settlement.postedBy ? { id: settlement.postedBy, name: row.postedByName ?? "" } : null,
+    postedBy: settlement.postedBy
+      ? { id: settlement.postedBy, name: row.postedByName ?? "" }
+      : null,
     createdAt: settlement.createdAt.toISOString(),
     postedAt: settlement.postedAt?.toISOString() ?? null,
     lines: lines.map(({ line, branchCode, branchName }) => ({
@@ -269,10 +275,7 @@ export async function create(
 }
 
 /** Lines of a posting for one settlement line (exceptions only when accepted). */
-function linePostings(
-  line: MatchedLine,
-  clearing: SystemAccountKey,
-): PostingLine[] {
+function linePostings(line: MatchedLine, clearing: SystemAccountKey): PostingLine[] {
   const memo = `Settlement line ${line.transactionId}`;
   const fee: PostingLine[] =
     line.feePaisa > 0
@@ -326,7 +329,8 @@ export async function post(
     const journalEntryId = await posting.post(tx, context, {
       sourceType: "payment_settlement",
       sourceId: id,
-      businessDate: businessDateOf(now) < settlement.settledOn ? businessDateOf(now) : settlement.settledOn,
+      businessDate:
+        businessDateOf(now) < settlement.settledOn ? businessDateOf(now) : settlement.settledOn,
       branchId: account.branchId,
       memo: `${settlement.provider} settlement ${settlement.reference}`,
       lines: [

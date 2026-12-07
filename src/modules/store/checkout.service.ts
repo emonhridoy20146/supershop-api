@@ -27,6 +27,7 @@ import {
   type StoreAddress,
   type StoreCartDto,
   type StoreOrderDto,
+  type OrderSource,
   type StoreQuoteDto,
   type StoreSlotDto,
   type StoreZoneDto,
@@ -60,6 +61,8 @@ import {
 import * as storeRepository from "./store.repository";
 import * as onlinePayments from "../online-payments/intents.service";
 import * as couriers from "../couriers/bookings.service";
+import { trackUrl } from "../online-payments/pay-links";
+import { riderForCustomer } from "../orders/rider.service";
 
 const MS_PER_MINUTE = 60_000;
 
@@ -478,6 +481,7 @@ function orderDto(
   slot: { startTime: string; endTime: string } | null,
   deliveryVat: { deliveryVatRateBp: number; deliveryVatPaisa: number },
   onlinePayment: OrderOnlinePaymentDto | null,
+  rider: NonNullable<StoreOrderDto["rider"]> | null,
 ): StoreOrderDto {
   const { order, items } = found;
   return {
@@ -510,6 +514,9 @@ function orderDto(
     totalPaisa: order.totalPaisa,
     note: order.note,
     placedAt: order.placedAt.toISOString(),
+    rider,
+    trackingUrl: trackUrl(order.id),
+    scheduleId: order.scheduleId,
   };
 }
 
@@ -538,6 +545,7 @@ export async function orderOf(customerId: string, orderId: string): Promise<Stor
       : null,
     await deliveryVatOf(found.order),
     (await onlinePayments.onlinePaymentsOf(db, [found.order])).get(found.order.id) ?? null,
+    await riderForCustomer(found.order),
   );
 }
 
@@ -628,7 +636,9 @@ export async function placeOrder(
     slot: StoreSlotDto | null;
     now: Date;
     enteredBy: string | null;
-    source?: "web" | "app" | "phone" | "whatsapp" | "facebook";
+    source?: OrderSource;
+    /** ONL-17 (D-172): the schedule that placed it. */
+    scheduleId?: string;
     /** ONL-19: the products' own choices, by variant (from the cart or the staff lines). */
     substitutions?: ReadonlyMap<string, SubstitutionPreference>;
   },
@@ -686,6 +696,7 @@ export async function placeOrder(
             )
           : null,
       enteredBy: input.enteredBy,
+      scheduleId: input.scheduleId ?? null,
     },
     priced.lines.map((line, index) => ({
       id: newId(),

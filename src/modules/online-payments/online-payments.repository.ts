@@ -137,7 +137,10 @@ export async function listIntents(
       .orderBy(...orderBy, desc(paymentIntents.id))
       .limit(window.limit)
       .offset(window.offset),
-    database.select({ total: sql<number>`count(*)::int` }).from(paymentIntents).where(where),
+    database
+      .select({ total: sql<number>`count(*)::int` })
+      .from(paymentIntents)
+      .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
 }
@@ -380,7 +383,10 @@ export async function listSettlements(
       .orderBy(...orderBy, desc(paymentSettlements.id))
       .limit(window.limit)
       .offset(window.offset),
-    database.select({ total: sql<number>`count(*)::int` }).from(paymentSettlements).where(where),
+    database
+      .select({ total: sql<number>`count(*)::int` })
+      .from(paymentSettlements)
+      .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
 }
@@ -434,4 +440,3 @@ export async function reconciliation(database: DbOrTx, from: Date, to: Date, ove
     .groupBy(paymentSettlements.provider);
   return { paid, refunded, settled };
 }
-

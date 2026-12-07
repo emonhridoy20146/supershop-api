@@ -86,7 +86,13 @@ async function world() {
   };
   const move = (headers: Headers, id: string, action: string, body: object = {}) =>
     request(app).post(`/api/v1/orders/${id}/${action}`).set(headers).send(body);
-  return { shop, customer, picker, rider, cashier, place, move };
+  /** ONL-16 (D-172): the door code the customer got by SMS for the order. */
+  const code = (number: string) =>
+    [...devOutbox()]
+      .reverse()
+      .find((sent) => sent.template === "order_delivery_code" && sent.text.includes(` ${number} `))
+      ?.text.match(/code (\d{4,6})/)?.[1] ?? "";
+  return { shop, customer, picker, rider, cashier, place, move, code };
 }
 
 describe("online order workflow (ONL-05…10)", () => {
@@ -188,13 +194,20 @@ describe("online order workflow (ONL-05…10)", () => {
     const notRider = await w.move(owner.headers, order.id, "assign", { userId: w.cashier.id });
     expect(notRider.body.error.details.rule).toBe("RIDER_INVALID");
     await w.move(owner.headers, order.id, "assign", { userId: w.rider.id }).expect(200);
-    const sent = smsTo("order_out_for_delivery");
+    const sent = smsTo("order_delivery_code");
     await w.move(w.rider.headers, order.id, "dispatch").expect(200);
-    expect(smsTo("order_out_for_delivery")).toBe(sent + 1);
-    const short = await w.move(w.rider.headers, order.id, "deliver", { codCollectedPaisa: 50_000 });
+    // D-172: the customer gets the door code with the "on its way" message.
+    expect(smsTo("order_delivery_code")).toBe(sent + 1);
+    const otp = w.code(order.number);
+    expect(otp).toMatch(/^\d{4}$/);
+    const short = await w.move(w.rider.headers, order.id, "deliver", {
+      codCollectedPaisa: 50_000,
+      otp,
+    });
     expect(short.body.error.details).toMatchObject({ rule: "COD_MISMATCH", codDuePaisa: 51_000 });
     const delivered = await w.move(w.rider.headers, order.id, "deliver", {
       codCollectedPaisa: 51_000,
+      otp,
     });
     expect(delivered.status, JSON.stringify(delivered.body)).toBe(200);
     expect(delivered.body.data).toMatchObject({ status: "delivered", codCollectedPaisa: 51_000 });
@@ -601,23 +614,27 @@ describe("at the door (ONL-31)", () => {
     const stale = await w.move(w.rider.headers, order.id, "deliver", {
       codCollectedPaisa: 74_000,
       rejected: [refused],
+      otp: w.code(order.number),
     });
     expect(stale.status).toBe(422);
     expect(stale.body.error.details).toMatchObject({ rule: "COD_MISMATCH", codDuePaisa: 51_000 });
     const tooMany = await w.move(w.rider.headers, order.id, "deliver", {
       codCollectedPaisa: 0,
       rejected: [{ ...refused, qtyMilli: 4_000 }],
+      otp: w.code(order.number),
     });
     expect(tooMany.status).toBe(400);
     const all = await w.move(w.rider.headers, order.id, "deliver", {
       codCollectedPaisa: 0,
       rejected: [{ ...refused, qtyMilli: 3_000 }],
+      otp: w.code(order.number),
     });
     expect(all.body.error.details.rule).toBe("ORDER_NOT_BILLABLE");
 
     const delivered = await w.move(w.rider.headers, order.id, "deliver", {
       codCollectedPaisa: 51_000,
       rejected: [refused],
+      otp: w.code(order.number),
     });
     expect(delivered.status, JSON.stringify(delivered.body)).toBe(200);
     expect(delivered.body.data).toMatchObject({
@@ -675,7 +692,12 @@ describe("rider cash (ONL-32)", () => {
     await w.move(owner.headers, first.id, "assign", { userId: w.rider.id }).expect(200);
     await w.move(w.rider.headers, first.id, "dispatch").expect(200);
     // ৳230 + ৳50 delivery.
-    await w.move(w.rider.headers, first.id, "deliver", { codCollectedPaisa: 28_000 }).expect(200);
+    await w
+      .move(w.rider.headers, first.id, "deliver", {
+        codCollectedPaisa: 28_000,
+        otp: w.code(first.number),
+      })
+      .expect(200);
 
     await request(app)
       .put("/api/v1/settings/online.riderCashLimitPaisa")

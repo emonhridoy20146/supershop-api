@@ -494,6 +494,7 @@ describe("payment methods and receipt layout (ORG-06, ORG-07)", () => {
       enabledMethods: ["cash", "card"],
       accounts: [{ method: "card", label: "City Bank POS", number: "TID 4471" }],
       qrImages: [],
+      dynamicBanglaQr: false,
     });
     expect(catalog.receipt).toMatchObject({ paperWidthMm: 58, showCashier: false });
 

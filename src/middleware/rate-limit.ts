@@ -228,3 +228,19 @@ export const directoryLimiter = limiter({
   keyGenerator: (req) => `directory:${req.auth?.actor.id ?? clientIp(req)}`,
   message: "Too many searches. Wait a minute and try again.",
 });
+
+/** ONL-15 (D-172): the rider app reports its position — 12 a minute per rider is plenty. */
+export const riderLocationLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 12,
+  keyGenerator: (req) => `rider-location:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many position updates. Slow down.",
+});
+
+/** ONL-16 (D-172): a fresh door code costs an SMS — 5 resends per 15 minutes per user. */
+export const deliveryCodeLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 5,
+  keyGenerator: (req) => `delivery-code:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many codes sent. Wait a few minutes and try again.",
+});

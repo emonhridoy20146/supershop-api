@@ -160,6 +160,7 @@ export async function paymentSettings(
     enabledMethods: await getSetting("payments.enabledMethods", branchId, database),
     accounts: await getSetting("payments.accounts", branchId, database),
     qrImages,
+    dynamicBanglaQr: (await getSetting("payments.banglaQrMerchant", branchId, database)) !== null,
   };
 }
 

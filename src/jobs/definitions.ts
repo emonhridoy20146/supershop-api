@@ -37,6 +37,9 @@ import { expireDue as expirePaymentIntents } from "../modules/online-payments/in
 import { processDue as processPaymentRefunds } from "../modules/online-payments/refunds.service";
 import { cancelUnpaidOnline } from "../modules/orders/orders.service";
 import { trackDue as trackCourierParcels } from "../modules/couriers/bookings.service";
+import { runDue as runScheduledOrders } from "../modules/order-schedules/order-schedules.service";
+import { purgeOldLocations } from "../modules/orders/rider.service";
+import { rebuildAffinities } from "../modules/store/recommendations.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
@@ -334,6 +337,33 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/10 * * * *",
     retryLimit: 1,
     run: async () => ({ ...(await trackCourierParcels()) }),
+  },
+  {
+    name: "scheduled-orders",
+    label: "Scheduled orders",
+    description:
+      "Each morning, places the day's scheduled and recurring orders at the day's prices and stock, leaving out what cannot be sold, and tells each customer (ONL-17).",
+    schedule: "15 6 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await runScheduledOrders()) }),
+  },
+  {
+    name: "product-affinity",
+    label: "Frequently bought together",
+    description:
+      "Each night, works out which products are bought together from recent sales, for the storefront's recommendations (ONL-16).",
+    schedule: "40 2 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await rebuildAffinities()) }),
+  },
+  {
+    name: "rider-location-purge",
+    label: "Old rider positions",
+    description:
+      "Each night, deletes rider positions older than the retention period (ONL-15, personal data).",
+    schedule: "50 2 * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await purgeOldLocations()) }),
   },
   {
     name: "points-expiry",

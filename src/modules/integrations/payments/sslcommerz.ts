@@ -53,7 +53,10 @@ export function sslcommerzGateway(config: SslcommerzConfig): GatewayProvider {
     const status = text(answer.status).toLowerCase();
     const ref = text(answer.refund_ref_id) || known;
     if (text(answer.APIConnect) !== "DONE") {
-      return { status: "failed", error: text(answer.errorReason) || "SSLCOMMERZ refused the refund" };
+      return {
+        status: "failed",
+        error: text(answer.errorReason) || "SSLCOMMERZ refused the refund",
+      };
     }
     if (status === "refunded") return { status: "succeeded", providerRef: ref };
     if (status === "success" || status === "processing") {
@@ -88,7 +91,10 @@ export function sslcommerzGateway(config: SslcommerzConfig): GatewayProvider {
       });
       const answer = await readJson("SSLCOMMERZ", `${base}/gwprocess/v4/api.php`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "application/json",
+        },
         body: form.toString(),
       });
       const url = text(answer.GatewayPageURL);

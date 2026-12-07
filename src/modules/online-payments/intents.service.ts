@@ -136,7 +136,10 @@ async function refundsOfIntents(database: DbOrTx, intentIds: readonly string[]) 
     { limit: REFUNDS_PER_PAGE, offset: 0 },
   );
   return rows.reduce((byIntent, row) => {
-    byIntent.set(row.refund.intentId, [...(byIntent.get(row.refund.intentId) ?? []), refundDto(row)]);
+    byIntent.set(row.refund.intentId, [
+      ...(byIntent.get(row.refund.intentId) ?? []),
+      refundDto(row),
+    ]);
     return byIntent;
   }, new Map<string, PaymentRefundDto[]>());
 }
@@ -218,7 +221,9 @@ export async function list(
       : undefined,
     query.unsettled === "false" ? isNotNull(paymentIntents.settlementId) : undefined,
     query.q ? eq(paymentIntents.reference, query.q.trim().toUpperCase()) : undefined,
-    query.from ? gte(paymentIntents.createdAt, new Date(`${query.from}T00:00:00+06:00`)) : undefined,
+    query.from
+      ? gte(paymentIntents.createdAt, new Date(`${query.from}T00:00:00+06:00`))
+      : undefined,
     query.to ? lt(paymentIntents.createdAt, new Date(`${query.to}T24:00:00+06:00`)) : undefined,
   );
   const by = query.sort.direction === "asc" ? asc : desc;
@@ -387,9 +392,7 @@ export async function applyToSale(
   context: RequestContext,
   input: { readonly orderId: string; readonly saleId: string; readonly amountPaisa: number },
 ): Promise<void> {
-  const intents = (await repository.lockIntentsOfOrder(tx, input.orderId))
-    .filter(isPaid)
-    .reverse();
+  const intents = (await repository.lockIntentsOfOrder(tx, input.orderId)).filter(isPaid).reverse();
   let left = input.amountPaisa;
   for (const intent of intents) {
     const take = Math.min(left, unappliedOf(intent));
@@ -431,7 +434,12 @@ export async function refundOrder(
     }
     const rest = unappliedOf(intent);
     if (rest > 0) {
-      await requestRefund(tx, context, { intent, amountPaisa: rest, reason: "order_cancelled", note });
+      await requestRefund(tx, context, {
+        intent,
+        amountPaisa: rest,
+        reason: "order_cancelled",
+        note,
+      });
     }
   }
 }
@@ -448,9 +456,7 @@ export async function refundForReturn(
   const intents = await tx
     .select()
     .from(paymentIntents)
-    .where(
-      and(eq(paymentIntents.saleId, input.saleId), eq(paymentIntents.purpose, "online_order")),
-    )
+    .where(and(eq(paymentIntents.saleId, input.saleId), eq(paymentIntents.purpose, "online_order")))
     .orderBy(desc(paymentIntents.paidAt))
     .for("update");
   let left = input.amountPaisa;
@@ -567,7 +573,12 @@ export async function startPayment(
       branchId: order.branchId,
       after: { provider: gateway, orderId: order.id, amountPaisa: order.totalPaisa },
     });
-    return { ...row, contactName: order.contactName, contactPhone: order.contactPhone, number: order.number };
+    return {
+      ...row,
+      contactName: order.contactName,
+      contactPhone: order.contactPhone,
+      number: order.number,
+    };
   });
   const id = intent.id ?? "";
   try {
@@ -897,7 +908,11 @@ export async function confirmQr(
       });
     }
     const merchant = await getSetting("payments.banglaQrMerchant", intent.branchId, tx);
-    if (merchant?.callback && !context.actor.isOwner && !context.actor.permissions.has("mfs.verify")) {
+    if (
+      merchant?.callback &&
+      !context.actor.isOwner &&
+      !context.actor.permissions.has("mfs.verify")
+    ) {
       throw new AppError(
         "FORBIDDEN",
         "The acquirer confirms these payments itself; a supervisor confirms one by hand",
@@ -924,7 +939,12 @@ export async function confirmQr(
       entityType: "payment_intent",
       entityId: intent.id,
       branchId: intent.branchId,
-      after: { provider: "bangla_qr", amountPaisa: intent.amountPaisa, transactionId, via: "manual" },
+      after: {
+        provider: "bangla_qr",
+        amountPaisa: intent.amountPaisa,
+        transactionId,
+        via: "manual",
+      },
     });
   });
   return get(context, id);

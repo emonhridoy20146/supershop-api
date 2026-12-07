@@ -43,6 +43,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     ],
     image: { maxWidth: 2400, maxHeight: 2400 },
   },
+  // ONL-15 (D-172): the rider's photo of the handover, private; re-encoding drops GPS metadata.
+  delivery_proof: {
+    maxBytes: FILE_PURPOSE_LIMITS.delivery_proof.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.delivery_proof.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["order.deliver"],
+    image: { maxWidth: 1600, maxHeight: 1600 },
+  },
   // Product photos and category pictures (CAT-07).
   catalog_image: {
     maxBytes: FILE_PURPOSE_LIMITS.catalog_image.maxBytes,
@@ -107,4 +115,6 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   supplier_document: "supplier.view",
   employee_document: "employee.view",
   prescription: "pharmacy.view",
+  // ONL-15 (D-172): proof-of-delivery photos, for staff who see orders.
+  order: "order.view",
 };

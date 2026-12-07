@@ -17,7 +17,13 @@ import {
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildBranch, buildProduct, buildTerminal, systemRole, TEST_PIN } from "../../test/builders";
+import {
+  buildBranch,
+  buildProduct,
+  buildTerminal,
+  systemRole,
+  TEST_PIN,
+} from "../../test/builders";
 import { actor, openStock } from "../inventory/doc-test-helpers";
 import { failNextFakeRefunds, fakeRefunds, fakeTransactionId } from "../integrations/payments/fake";
 import { cancelUnpaidOnline } from "../orders/orders.service";
@@ -244,7 +250,10 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
       .select()
       .from(paymentRefunds)
       .where(
-        and(eq(paymentRefunds.intentId, second.intent.id), eq(paymentRefunds.reason, "order_adjusted")),
+        and(
+          eq(paymentRefunds.intentId, second.intent.id),
+          eq(paymentRefunds.reason, "order_adjusted"),
+        ),
       );
     expect(adjusted.map((row) => row.amountPaisa)).toEqual([23_000]);
 
@@ -284,7 +293,12 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
     const forReturn = await db
       .select()
       .from(paymentRefunds)
-      .where(and(eq(paymentRefunds.intentId, second.intent.id), eq(paymentRefunds.reason, "sale_return")));
+      .where(
+        and(
+          eq(paymentRefunds.intentId, second.intent.id),
+          eq(paymentRefunds.reason, "sale_return"),
+        ),
+      );
     expect(forReturn).toEqual([
       expect.objectContaining({ amountPaisa: 23_000, saleReturnId: returned.body.data.id }),
     ]);
@@ -304,7 +318,10 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
     await runRefunds(Date.now() + DAY);
     const cancelled = await s.move(owner.headers, order.id, "cancel", { reason: "Out of stock" });
     expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
-    const [refund] = await db.select().from(paymentRefunds).where(eq(paymentRefunds.intentId, intentId));
+    const [refund] = await db
+      .select()
+      .from(paymentRefunds)
+      .where(eq(paymentRefunds.intentId, intentId));
     expect(refund).toMatchObject({ reason: "order_cancelled", amountPaisa: 23_000 });
     const id = refund?.id ?? "";
 
@@ -321,7 +338,10 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
     expect(
       await db.$count(
         notifications,
-        and(eq(notifications.type, "payment_refund.failed"), eq(notifications.branchId, s.shop.branch.id)),
+        and(
+          eq(notifications.type, "payment_refund.failed"),
+          eq(notifications.branchId, s.shop.branch.id),
+        ),
       ),
     ).toBe(1);
     expect(await journalOf("payment_refund", id)).toEqual({});
@@ -336,7 +356,14 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
     await runRefunds();
     const done = await request(app).get(`/api/v1/online-payments/refunds/${id}`).set(owner.headers);
     expect(done.body.data).toMatchObject({ status: "succeeded", attempts: 1 });
-    expect((await request(app).post(`/api/v1/online-payments/refunds/${id}/retry`).set(owner.headers).send({})).status).toBe(409);
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/online-payments/refunds/${id}/retry`)
+          .set(owner.headers)
+          .send({})
+      ).status,
+    ).toBe(409);
 
     // A manual refund cannot take more than is left.
     const tooMuch = await request(app)
@@ -360,7 +387,10 @@ describe("online orders paid through a gateway (ONL-14, INT-01, D-170)", () => {
     const shown = await request(app).get(`/api/v1/orders/${order.id}`).set(owner.headers);
     expect(shown.body.data).toMatchObject({ status: "cancelled" });
     expect(shown.body.data.onlinePayment.status).toBe("cancelled");
-    const [open] = await db.select().from(paymentIntents).where(eq(paymentIntents.id, attempt.intent.id));
+    const [open] = await db
+      .select()
+      .from(paymentIntents)
+      .where(eq(paymentIntents.id, attempt.intent.id));
     expect(open?.status).toBe("cancelled");
     // Too late to pay from the page.
     const again = await request(app)
@@ -405,7 +435,10 @@ async function counter() {
   const branch = await buildBranch(db);
   const till = await buildTerminal(db, { branchId: branch.id });
   const owner = await actor({ roles: ["owner"] }, branch.id);
-  const manager = await actor({ roles: ["manager"], branchIds: [branch.id], pin: TEST_PIN }, branch.id);
+  const manager = await actor(
+    { roles: ["manager"], branchIds: [branch.id], pin: TEST_PIN },
+    branch.id,
+  );
   const cashier = await actor({ roles: ["cashier"], branchIds: [branch.id] }, branch.id);
   await request(app)
     .post("/api/v1/shifts")
@@ -487,7 +520,9 @@ describe("dynamic Bangla QR at the counter (POS-25, INT-02, D-170)", () => {
     // With a merchant account the bill must carry the QR it was paid by.
     const bare = await c.sell([{ method: "bangla_qr", amountPaisa: 10_000, reference: "X1" }]);
     expect(bare.body.error.details.rule).toBe("PAYMENT_INTENT_INVALID");
-    const unpaid = await c.sell([{ method: "bangla_qr", amountPaisa: 10_000, intentId: intent.id }]);
+    const unpaid = await c.sell([
+      { method: "bangla_qr", amountPaisa: 10_000, intentId: intent.id },
+    ]);
     expect(unpaid.body.error.details.rule).toBe("PAYMENT_INTENT_INVALID");
 
     const confirmed = await request(app)
@@ -609,7 +644,10 @@ describe("gateway settlements (PAY-07, D-170)", () => {
       .from(paymentRefunds)
       .where(eq(paymentRefunds.intentId, back.intentId));
     expect(refund?.status).toBe("succeeded");
-    const [paid] = await db.select().from(paymentIntents).where(eq(paymentIntents.id, kept.intentId));
+    const [paid] = await db
+      .select()
+      .from(paymentIntents)
+      .where(eq(paymentIntents.id, kept.intentId));
     const [paidBack] = await db
       .select()
       .from(paymentIntents)
@@ -675,7 +713,11 @@ describe("gateway settlements (PAY-07, D-170)", () => {
       .set(owner.headers)
       .send({ acceptExceptions: true, note: "Unknown ৳5 credit from bKash" });
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
-    expect(posted.body.data).toMatchObject({ status: "posted", matchedLines: 3, exceptionLines: 1 });
+    expect(posted.body.data).toMatchObject({
+      status: "posted",
+      matchedLines: 3,
+      exceptionLines: 1,
+    });
     const journal = await journalOf("payment_settlement", body.id);
     expect(journal).toMatchObject({
       gateway_clearing: -23_000,
@@ -683,7 +725,10 @@ describe("gateway settlements (PAY-07, D-170)", () => {
       other_income: -500,
     });
     expect(Object.values(journal).reduce((sum, value) => sum + value, 0)).toBe(0);
-    const [settled] = await db.select().from(paymentIntents).where(eq(paymentIntents.id, kept.intentId));
+    const [settled] = await db
+      .select()
+      .from(paymentIntents)
+      .where(eq(paymentIntents.id, kept.intentId));
     expect(settled?.settlementId).toBe(body.id);
 
     // Settled once: the same payment in another payout is a duplicate.

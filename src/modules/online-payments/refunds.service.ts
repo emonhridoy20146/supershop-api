@@ -78,7 +78,9 @@ export async function list(
     query.status ? eq(paymentRefunds.status, query.status) : undefined,
     query.reason ? eq(paymentRefunds.reason, query.reason) : undefined,
     query.intentId ? eq(paymentRefunds.intentId, query.intentId) : undefined,
-    query.from ? gte(paymentRefunds.createdAt, new Date(`${query.from}T00:00:00+06:00`)) : undefined,
+    query.from
+      ? gte(paymentRefunds.createdAt, new Date(`${query.from}T00:00:00+06:00`))
+      : undefined,
     query.to ? lt(paymentRefunds.createdAt, new Date(`${query.to}T24:00:00+06:00`)) : undefined,
   );
   const by = query.sort.direction === "asc" ? asc : desc;

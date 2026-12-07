@@ -63,7 +63,8 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
       { username: config.username, password: config.password },
     );
     const value = text(answer.id_token);
-    if (value === "") throw new GatewayUnavailableError("bKash", "refused the merchant credentials");
+    if (value === "")
+      throw new GatewayUnavailableError("bKash", "refused the merchant credentials");
     const seconds = Number(answer.expires_in) || DEFAULT_TOKEN_SECONDS;
     token = { value, until: Date.now() + seconds * MS_PER_SECOND - TOKEN_MARGIN_MS };
     return value;
@@ -90,7 +91,8 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
     if (NOT_DONE.has(status)) return { status: "pending", raw };
     return {
       status: "failed",
-      reason: text(answer.statusMessage) || text(answer.errorMessage) || "bKash did not complete it",
+      reason:
+        text(answer.statusMessage) || text(answer.errorMessage) || "bKash did not complete it",
       raw,
     };
   }
@@ -151,7 +153,8 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
       }
       return {
         status: "failed",
-        error: text(answer.statusMessage) || text(answer.errorMessage) || "bKash refused the refund",
+        error:
+          text(answer.statusMessage) || text(answer.errorMessage) || "bKash refused the refund",
       };
     },
     async refundStatus(input): Promise<RefundResult> {

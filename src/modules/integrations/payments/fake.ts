@@ -77,7 +77,11 @@ export function fakeGateway(name: PaymentGateway, publicApiUrl: string): Gateway
         state.refundFailures -= 1;
         return Promise.resolve({ status: "failed", error: "The gateway refused the refund" });
       }
-      state.refunds.push({ gateway: name, refundId: input.refundId, amountPaisa: input.amountPaisa });
+      state.refunds.push({
+        gateway: name,
+        refundId: input.refundId,
+        amountPaisa: input.amountPaisa,
+      });
       const providerRef = `FKR${input.refundId.slice(-REF_TAIL).toUpperCase()}`;
       return Promise.resolve(
         state.refundProcessing

@@ -13,13 +13,24 @@ import {
   orderNoteBodySchema,
   pickOrderBodySchema,
   returnOrderBodySchema,
+  riderLocationBodySchema,
+  riderRouteBodySchema,
+  riderRouteQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
+import { z } from "zod";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
+import {
+  deliveryCodeLimiter,
+  riderLocationLimiter,
+  shareLinkLimiter,
+} from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as ordersService from "./orders.service";
+import * as riderService from "./rider.service";
+import * as tracking from "./tracking.service";
 
 /**
  * /api/v1/orders — the staff side of online orders (ONL-05…10): the board, each move of the
@@ -62,6 +73,46 @@ ordersRouter.get(
   async (req, res) => {
     const { query } = input(req, ridersSchemas);
     res.json({ data: await ordersService.riders(authedCtx(req), query.branchId) });
+  },
+);
+
+/** ONL-15 (D-172): the rider's open stops in route order, with directions. */
+const myRouteSchemas = { query: riderRouteQuerySchema };
+ordersRouter.get(
+  "/my-route",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  validate(myRouteSchemas),
+  async (req, res) => {
+    const { query } = input(req, myRouteSchemas);
+    res.json({ data: await riderService.myRoute(authedCtx(req), query.branchId) });
+  },
+);
+
+const setRouteSchemas = { body: riderRouteBodySchema };
+ordersRouter.put(
+  "/my-route",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  validate(setRouteSchemas),
+  async (req, res) => {
+    const { body } = input(req, setRouteSchemas);
+    res.json({ data: await riderService.setRoute(authedCtx(req), body.orderIds) });
+  },
+);
+
+/** ONL-15: the rider's position, kept only while they have orders out. */
+const locationSchemas = { body: riderLocationBodySchema };
+ordersRouter.post(
+  "/rider-locations",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  riderLocationLimiter,
+  validate(locationSchemas),
+  async (req, res) => {
+    const { body } = input(req, locationSchemas);
+    const result = await riderService.recordLocation(authedCtx(req), body);
+    res.status(result.stored ? 201 : 200).json({ data: result });
   },
 );
 
@@ -183,6 +234,19 @@ ordersRouter.post(
   },
 );
 
+/** ONL-16 (D-172): sends the customer a fresh door code (the old one stops working). */
+ordersRouter.post(
+  "/:id/delivery-code",
+  requireAuth(),
+  requirePermission("order.deliver"),
+  deliveryCodeLimiter,
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await ordersService.resendDeliveryCode(authedCtx(req), params.id) });
+  },
+);
+
 const deliverSchemas = { params: idParamSchema, body: deliverOrderBodySchema };
 ordersRouter.post(
   "/:id/deliver",
@@ -230,3 +294,17 @@ ordersRouter.post(
     res.json({ data: await ordersService.takeBack(authedCtx(req), params.id, body) });
   },
 );
+
+/**
+ * PUBLIC /api/v1/public/order-tracking/:token (ONL-15, D-172): the signed tracking link from the
+ * "out for delivery" SMS. Rate-limited per address; never cached.
+ */
+const TRACK_TOKEN_LENGTH = 56;
+const trackParams = z.strictObject({ token: z.string().length(TRACK_TOKEN_LENGTH) });
+export const publicOrderTrackingRouter: Router = Router();
+publicOrderTrackingRouter.use(shareLinkLimiter);
+publicOrderTrackingRouter.get("/:token", async (req, res) => {
+  const parsed = trackParams.safeParse(req.params);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await tracking.trackingPage(parsed.success ? parsed.data.token : "") });
+});

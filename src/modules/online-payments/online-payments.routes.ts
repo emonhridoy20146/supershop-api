@@ -238,12 +238,17 @@ publicOrderPaymentsRouter.get("/:token", tokenOnly, async (req, res) => {
   res.json({ data: await intents.payPage(token) });
 });
 const startSchemas = { body: startOrderPaymentBodySchema };
-publicOrderPaymentsRouter.post("/:token/start", tokenOnly, validate(startSchemas), async (req, res) => {
-  const { token } = tokenParam.parse(req.params);
-  const { body } = input(req, startSchemas);
-  res.setHeader("Cache-Control", "private, no-store");
-  res.json({ data: await intents.startPayment(token, body.gateway) });
-});
+publicOrderPaymentsRouter.post(
+  "/:token/start",
+  tokenOnly,
+  validate(startSchemas),
+  async (req, res) => {
+    const { token } = tokenParam.parse(req.params);
+    const { body } = input(req, startSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await intents.startPayment(token, body.gateway) });
+  },
+);
 
 /**
  * PUBLIC: where gateways send the customer back, and post their notifications. Mounted before
@@ -255,7 +260,9 @@ const gatewayParam = z.strictObject({ gateway: z.enum(PAYMENT_GATEWAYS) });
 function fields(req: Request): Record<string, string> {
   const merged: Record<string, unknown> = {
     ...(req.query as Record<string, unknown>),
-    ...(typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}),
+    ...(typeof req.body === "object" && req.body !== null
+      ? (req.body as Record<string, unknown>)
+      : {}),
   };
   return Object.fromEntries(
     Object.entries(merged).flatMap(([key, value]) =>
