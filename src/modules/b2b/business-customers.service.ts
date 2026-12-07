@@ -567,10 +567,7 @@ export async function priceListDto(database: DbOrTx, id: string): Promise<B2bPri
   const names = await lineVariants(database, variantIds);
   // The company-wide shelf price beside each contract price.
   const shelf = new Map(
-    (await repo.existingVariants(database, variantIds)).map((variant) => [
-      variant.id,
-      variant.pricePaisa,
-    ]),
+    (await repo.existingVariants(database, variantIds)).map((variant) => [variant.id, variant]),
   );
   return {
     id: row.id,
@@ -588,7 +585,9 @@ export async function priceListDto(database: DbOrTx, id: string): Promise<B2bPri
         name: variant ? `${variant.productName} ${variant.name}`.trim() : "",
         minQtyMilli: item.minQtyMilli,
         pricePaisa: item.pricePaisa,
-        shelfPricePaisa: shelf.get(item.variantId) ?? 0,
+        shelfPricePaisa: shelf.get(item.variantId)?.pricePaisa ?? 0,
+        unitCode: variant?.unitCode ?? "",
+        saleType: shelf.get(item.variantId)?.saleType ?? "piece",
       };
     }),
     createdAt: row.createdAt.toISOString(),

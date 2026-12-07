@@ -24,6 +24,7 @@ import {
   salesOrderItems,
   salesOrders,
   users,
+  products,
   variants,
 } from "../../db/schema";
 
@@ -393,8 +394,9 @@ export async function listPriceLists(
 export function existingVariants(database: DbOrTx, ids: readonly string[]) {
   if (ids.length === 0) return Promise.resolve([]);
   return database
-    .select({ id: variants.id, pricePaisa: variants.pricePaisa })
+    .select({ id: variants.id, pricePaisa: variants.pricePaisa, saleType: products.saleType })
     .from(variants)
+    .innerJoin(products, eq(products.id, variants.productId))
     .where(inArray(variants.id, [...new Set(ids)]));
 }
 

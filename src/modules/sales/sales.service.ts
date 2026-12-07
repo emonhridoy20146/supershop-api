@@ -207,6 +207,15 @@ export async function get(context: AuthedContext, id: string): Promise<SaleDto> 
   return toDto(context, id, anchor.soldAt);
 }
 
+/** BIZ-08: what a bill sold of one SKU (the `variantId` list filter). */
+function matchedOf(sale: SaleDto, variantId: string): { qtyMilli: number; netPaisa: number } {
+  const lines = sale.lines.filter((line) => line.variant.id === variantId);
+  return {
+    qtyMilli: lines.reduce((total, line) => total + line.qtyMilli, 0),
+    netPaisa: addPaisa(...lines.map((line) => paisa(line.netPaisa))),
+  };
+}
+
 export async function list(
   context: AuthedContext,
   query: ListQuery,
@@ -223,7 +232,10 @@ export async function list(
     query,
   );
   const rows: SaleDto[] = [];
-  for (const row of result.rows) rows.push(await toDto(context, row.id, row.soldAt));
+  for (const row of result.rows) {
+    const sale = await toDto(context, row.id, row.soldAt);
+    rows.push(query.variantId ? { ...sale, matched: matchedOf(sale, query.variantId) } : sale);
+  }
   return { rows, total: result.total };
 }
 

@@ -15,6 +15,8 @@ import {
   paisa,
   subtractPaisa,
   type CustomerTierDto,
+  type StoreAccountDto,
+  type StoreTierDto,
   type TierDto,
   type createTierBodySchema,
   type setCustomerTierBodySchema,
@@ -353,4 +355,54 @@ export function activeTierOf(
   now = new Date(),
 ): Promise<{ tierId: string; earnMultiplierBp: number } | null> {
   return repository.activeTierOf(database, customerId, businessDateOf(now));
+}
+
+// The shop (MKT-01, web 7.19) ------------------------------------------------------------------
+
+/** Active tiers by rank, for the shop's membership page. */
+export async function storeTiers(): Promise<StoreTierDto[]> {
+  const ladder = await repository.allTiers(db);
+  return ladder
+    .filter((row) => row.isActive)
+    .sort((left, right) => left.rank - right.rank)
+    .map((row) => ({
+      name: row.name,
+      rank: row.rank,
+      minSpendPaisa: row.minSpendPaisa,
+      earnMultiplierBp: row.earnMultiplierBp,
+      benefits: row.benefits,
+    }));
+}
+
+/** The customer's membership as the shop shows it (`StoreAccountDto.membership`). */
+export async function storeMembership(
+  customerId: string,
+): Promise<NonNullable<StoreAccountDto["membership"]>> {
+  const [ladder, evaluated, windowMonths] = await Promise.all([
+    repository.allTiers(db),
+    customerTier(customerId),
+    getSetting("loyalty.tierWindowMonths", undefined, db),
+  ]);
+  const byId = new Map(ladder.map((row) => [row.id, row]));
+  const held = evaluated.tier ? byId.get(evaluated.tier.id) : undefined;
+  const next = evaluated.next ? byId.get(evaluated.next.id) : undefined;
+  return {
+    enabled: ladder.some((row) => row.isActive),
+    tier: held
+      ? { name: held.name, earnMultiplierBp: held.earnMultiplierBp, benefits: held.benefits }
+      : null,
+    since: evaluated.since,
+    validUntil: evaluated.validUntil,
+    qualifyingSpendPaisa: evaluated.qualifyingSpendPaisa,
+    windowMonths,
+    next:
+      next && evaluated.next
+        ? {
+            name: next.name,
+            spendNeededPaisa: evaluated.next.spendNeededPaisa,
+            earnMultiplierBp: next.earnMultiplierBp,
+            benefits: next.benefits,
+          }
+        : null,
+  };
 }

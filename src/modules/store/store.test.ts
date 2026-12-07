@@ -23,7 +23,14 @@ describe("storefront catalog (ONL-01, ONL-03, ONL-04)", () => {
     expect(branches.status).toBe(200);
     expect(branches.body.data).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: shop.branch.id, pickup: true, zones: 1 }),
+        expect.objectContaining({
+          id: shop.branch.id,
+          pickup: true,
+          zones: 1,
+          courier: false,
+          courierFeeInsidePaisa: expect.any(Number),
+          courierFeeOutsidePaisa: expect.any(Number),
+        }),
       ]),
     );
     const zones = await request(app).get("/api/v1/store/zones").query({ branchId: shop.branch.id });

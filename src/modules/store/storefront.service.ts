@@ -3,6 +3,7 @@
  * banners and featured products, the public shop details and the customer's account summary.
  * Every change is audited in the transaction that makes it.
  */
+import { storeMembership } from "../crm/tiers.service";
 import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
@@ -864,14 +865,16 @@ export async function storeAccount(context: AuthedContext): Promise<StoreAccount
   const customerId = await storeRepository.customerIdOfUser(db, context.actor.id);
   const customer = customerId ? await customersRepository.findCustomer(db, customerId) : undefined;
   if (!customerId || !customer) throw notFound("Customer");
-  const [enabled, redeemValuePaisa, minRedeemPoints, balance, soon, credit] = await Promise.all([
-    getSetting("loyalty.enabled"),
-    getSetting("loyalty.redeemValuePaisa"),
-    getSetting("loyalty.minRedeemPoints"),
-    pointsRepository.balanceOf(db, customerId),
-    pointsService.expiringSoon(customerId),
-    repository.creditAccountOf(db, customerId),
-  ]);
+  const [enabled, redeemValuePaisa, minRedeemPoints, balance, soon, credit, membership] =
+    await Promise.all([
+      getSetting("loyalty.enabled"),
+      getSetting("loyalty.redeemValuePaisa"),
+      getSetting("loyalty.minRedeemPoints"),
+      pointsRepository.balanceOf(db, customerId),
+      pointsService.expiringSoon(customerId),
+      repository.creditAccountOf(db, customerId),
+      storeMembership(customerId),
+    ]);
   const onlineCredit = credit?.allowedChannels.includes("online") ? credit : undefined;
   return {
     customer: {
@@ -899,5 +902,6 @@ export async function storeAccount(context: AuthedContext): Promise<StoreAccount
           ),
         }
       : null,
+    membership,
   };
 }

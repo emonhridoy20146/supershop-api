@@ -38,6 +38,7 @@ import { getSetting } from "../org/settings.service";
 import * as snapshot from "../pos/snapshot.service";
 import * as storeRepository from "./store.repository";
 import { sellerIdentity } from "../org/seller-identity";
+import { couriersOf } from "../couriers/bookings.service";
 
 /**
  * VAT-22 (D-126): the home-delivery fee is its own VATable line on the invoice, at the business's
@@ -75,6 +76,22 @@ export async function assertOnlineBranch(branchId: string, database: DbOrTx = db
   }
 }
 
+/** ONL-18: whether a courier ships for the branch, and its fees (for "from ৳70"). */
+async function courierOffer(branchId: string) {
+  const [shipping, inside, outside, home] = await Promise.all([
+    couriersOf(branchId, db),
+    getSetting("online.courierFeeInsidePaisa", branchId, db),
+    getSetting("online.courierFeeOutsidePaisa", branchId, db),
+    getSetting("online.courierHomeDistrict", branchId, db),
+  ]);
+  return {
+    courier: shipping.length > 0,
+    courierFeeInsidePaisa: inside,
+    courierFeeOutsidePaisa: outside,
+    courierHomeDistrict: home,
+  };
+}
+
 export async function branches(): Promise<StoreBranchDto[]> {
   const rows = await storeRepository.activeBranches(db);
   const result: StoreBranchDto[] = [];
@@ -88,6 +105,7 @@ export async function branches(): Promise<StoreBranchDto[]> {
       phone: row.phone,
       pickup: await getSetting("online.pickupEnabled", row.id, db),
       zones: row.zones,
+      ...(await courierOffer(row.id)),
     });
   }
   return result;

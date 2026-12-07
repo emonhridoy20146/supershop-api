@@ -395,7 +395,15 @@ describe("shop details and the customer's account", () => {
       customer: { name: "Shopper" },
       points: { balance: 0, expiringSoon: 0, redeemValuePaisa: expect.any(Number) },
       credit: null,
+      membership: {
+        enabled: expect.any(Boolean),
+        qualifyingSpendPaisa: 0,
+        windowMonths: expect.any(Number),
+      },
     });
+    const tiers = await request(app).get("/api/v1/store/tiers");
+    expect(tiers.status).toBe(200);
+    expect(Array.isArray(tiers.body.data)).toBe(true);
   });
 });
 

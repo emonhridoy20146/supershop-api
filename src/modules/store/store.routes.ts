@@ -20,6 +20,7 @@ import { storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
+import { storeTiers } from "../crm/tiers.service";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
 import * as recommendations from "./recommendations.service";
@@ -34,6 +35,11 @@ storeRouter.use(storefrontLimiter);
 
 storeRouter.get("/branches", async (_req, res) => {
   res.json({ data: await catalog.branches() });
+});
+
+/** MKT-01: the membership levels, for the shop's membership page. */
+storeRouter.get("/tiers", async (_req, res) => {
+  res.json({ data: await storeTiers() });
 });
 
 const branchSchemas = { query: storeBranchQuerySchema };

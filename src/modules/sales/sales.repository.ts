@@ -152,6 +152,7 @@ export async function listSales(
     readonly cashierId?: string | undefined;
     readonly customerId?: string | undefined;
     readonly shiftId?: string | undefined;
+    readonly variantId?: string | undefined;
     readonly needsReview?: boolean | undefined;
     readonly q?: string | undefined;
     readonly branchIds: readonly string[] | "all";
@@ -171,6 +172,10 @@ export async function listSales(
     filters.cashierId ? eq(sales.cashierId, filters.cashierId) : undefined,
     filters.customerId ? eq(sales.customerId, filters.customerId) : undefined,
     filters.shiftId ? eq(sales.shiftId, filters.shiftId) : undefined,
+    filters.variantId
+      ? sql`exists (select 1 from sale_items si where si.sale_id = ${sales.id}
+          and si.sold_at = ${sales.soldAt} and si.variant_id = ${filters.variantId}::uuid)`
+      : undefined,
     filters.needsReview === undefined ? undefined : eq(sales.needsReview, filters.needsReview),
     filters.q
       ? sql`${sales.invoiceNo} ilike ${`%${filters.q.replace(/[\\%_]/g, "")}%`}`
