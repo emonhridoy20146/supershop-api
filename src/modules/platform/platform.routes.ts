@@ -158,6 +158,13 @@ impersonationRouter.post("/stop", async (req, res) => {
   res.json({ data: await impersonation.stop(authedCtx(req)) });
 });
 
+const mineSchemas = { query: impersonationListQuerySchema };
+impersonationRouter.get("/mine", validate(mineSchemas), async (req, res) => {
+  const { query } = input(req, mineSchemas);
+  const { rows, total } = await impersonation.mine(authedCtx(req), query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
 const startSchemas = { body: startImpersonationBodySchema };
 impersonationRouter.post(
   "/start",

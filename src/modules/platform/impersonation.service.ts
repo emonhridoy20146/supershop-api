@@ -72,6 +72,14 @@ export async function list(
   return { rows: rows.map(dto), total };
 }
 
+/** The caller's own history as the viewed user: who looked, when and why (any signed-in user). */
+export async function mine(
+  context: AuthedContext,
+  query: z.output<typeof impersonationListQuerySchema>,
+): Promise<{ rows: ImpersonationDto[]; total: number }> {
+  return list({ ...query, impersonatorId: undefined, targetUserId: context.actor.id });
+}
+
 export async function start(
   context: AuthedContext,
   body: z.output<typeof startImpersonationBodySchema>,
@@ -125,7 +133,7 @@ export async function start(
       type: "impersonation.started",
       title: `${actor.name} is viewing the system as you (support)`,
       body: body.reason,
-      link: "/settings/security",
+      link: "/account#security",
       data: { impersonationId: id },
     });
   });

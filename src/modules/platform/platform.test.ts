@@ -373,6 +373,11 @@ describe("view as user (OPS-08)", () => {
       `/impersonation?targetUserId=${world.cashier.user.id}`,
     );
     expect(history.body.data).toHaveLength(2);
+    // The viewed user sees who looked and why, without the support right.
+    const own = await get(world.cashier.headers, "/impersonation/mine");
+    expect(own.status).toBe(200);
+    expect(own.body.data).toHaveLength(2);
+    expect(own.body.data[0]).toMatchObject({ impersonator: { id: world.owner.user.id } });
   });
 
   it("refuses yourself, people without the right, and users with more rights", async () => {
