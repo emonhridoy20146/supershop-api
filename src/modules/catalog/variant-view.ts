@@ -75,17 +75,19 @@ export async function variantDtos(
 ): Promise<VariantDto[]> {
   const ids = rows.map((row) => row.id);
   const branchId = context.branchId;
-  const [barcodeRows, packRows, branchRows, costRows, groupPrices, banglaNames] = await Promise.all([
-    variantsRepository.barcodesOf(database, ids),
-    variantsRepository.packsOf(database, ids),
-    branchId ? variantsRepository.variantBranchRows(database, ids, branchId) : [],
-    branchId ? variantsRepository.costRows(database, ids, branchId) : [],
-    branchId ? branchGroupPrices(database, branchId, ids) : null,
-    variantsRepository.productBanglaNames(
-      database,
-      rows.map((row) => row.productId),
-    ),
-  ]);
+  const [barcodeRows, packRows, branchRows, costRows, groupPrices, banglaNames] = await Promise.all(
+    [
+      variantsRepository.barcodesOf(database, ids),
+      variantsRepository.packsOf(database, ids),
+      branchId ? variantsRepository.variantBranchRows(database, ids, branchId) : [],
+      branchId ? variantsRepository.costRows(database, ids, branchId) : [],
+      branchId ? branchGroupPrices(database, branchId, ids) : null,
+      variantsRepository.productBanglaNames(
+        database,
+        rows.map((row) => row.productId),
+      ),
+    ],
+  );
   const barcodesByVariant = groupBy(barcodeRows, (row) => row.variantId);
   const packsByVariant = groupBy(packRows, (row) => row.variantId);
   const branchByVariant = new Map(branchRows.map((row) => [row.variantId, row]));

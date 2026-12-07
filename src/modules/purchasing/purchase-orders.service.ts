@@ -23,6 +23,8 @@ import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { purchaseOrderMarginBp } from "../workflow/facts";
+import * as workflow from "../workflow/workflow.service";
 import {
   assertBranchInScope,
   branchRef,
@@ -386,7 +388,28 @@ export async function createIn(
     branchId: body.branchId,
     after: snapshot(order, items.length),
   });
+  // The approval request opens with the draft, so the inbox shows it at once.
+  await workflow.sync(tx, context, await orderGateInput(tx, context, order));
   return order;
+}
+
+/** WFL-01 (D-164): what the approval rules see of an order. */
+async function orderGateInput(
+  tx: Tx,
+  context: AuthedContext,
+  order: PurchaseOrderRow,
+): Promise<workflow.GateInput> {
+  const supplier = await findSupplier(tx, order.supplierId);
+  return {
+    docType: "purchase_order",
+    refId: order.id,
+    branchId: order.branchId,
+    amountPaisa: order.totalPaisa,
+    marginBp: await purchaseOrderMarginBp(tx, await ordersRepository.orderItems(tx, order.id)),
+    summary: `Purchase order to ${supplier?.name ?? "supplier"}`,
+    requestedBy: order.createdBy ?? context.actor.id,
+    excludedUserIds: order.createdBy ? [order.createdBy] : [],
+  };
 }
 
 /** Changes a draft; `lines` replaces every line. */
@@ -436,6 +459,8 @@ export async function update(
       before: snapshot(current, before.length),
       after: snapshot(updated, lineCount),
     });
+    // A changed order restarts its approval (D-164).
+    await workflow.sync(tx, context, await orderGateInput(tx, context, updated));
     return updated;
   });
   return toDto(context, row);
@@ -453,6 +478,7 @@ export async function remove(context: AuthedContext, id: string): Promise<void> 
     }
     const items = await ordersRepository.orderItems(tx, id);
     await ordersRepository.deleteOrder(tx, id);
+    await workflow.withdraw(tx, context, "purchase_order", id, "The draft was deleted");
     await audit.record(tx, context, {
       action: "purchase_order.deleted",
       entityType: "purchase_order",
@@ -470,7 +496,9 @@ export async function remove(context: AuthedContext, id: string): Promise<void> 
 export async function approve(
   context: AuthedContext,
   id: string,
-  options: { readonly acknowledgeWarnings: boolean } = { acknowledgeWarnings: false },
+  options: { readonly acknowledgeWarnings: boolean; readonly comment?: string | null } = {
+    acknowledgeWarnings: false,
+  },
 ): Promise<PurchaseOrderDto> {
   const row = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
@@ -498,6 +526,14 @@ export async function approve(
         { warnings },
       );
     }
+    // WFL-01 (D-164): an approval rule may ask for more levels before the order is approved.
+    const gated = await workflow.gate(
+      tx,
+      context,
+      await orderGateInput(tx, context, current),
+      options.comment ?? null,
+    );
+    if (!gated.complete) return current;
     const now = new Date();
     const orderDate = businessDateOf(now);
     const number = await issueNumber(tx, {
@@ -562,6 +598,7 @@ export async function cancel(
       shareExpiresAt: null,
       updatedAt: now,
     });
+    await workflow.withdraw(tx, context, "purchase_order", id, "The purchase order was cancelled");
     await audit.record(tx, context, {
       action: "purchase_order.cancelled",
       entityType: "purchase_order",

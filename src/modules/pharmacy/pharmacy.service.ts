@@ -250,7 +250,8 @@ export async function listPrescriptions(
     statusWhere,
   );
   const by = query.sort.direction === "asc" ? asc : desc;
-  const column = query.sort.field === "issuedOn" ? prescriptions.issuedOn : prescriptions.recordedAt;
+  const column =
+    query.sort.field === "issuedOn" ? prescriptions.issuedOn : prescriptions.recordedAt;
   const { rows, total } = await repository.listPrescriptions(
     db,
     where,
@@ -444,11 +445,7 @@ export async function dispenseForSale(
       validUntil: prescription.validUntil,
     });
   }
-  if (
-    prescription.customerId &&
-    sale.customerId &&
-    prescription.customerId !== sale.customerId
-  ) {
+  if (prescription.customerId && sale.customerId && prescription.customerId !== sale.customerId) {
     throw refuse("This prescription belongs to another customer");
   }
   const [items, dispensed] = await Promise.all([
@@ -458,9 +455,7 @@ export async function dispenseForSale(
   for (const [variantId, { qtyMilli }] of quantities) {
     const item = items.find((candidate) => candidate.variantId === variantId);
     if (!item) throw refuse("The prescription does not name this medicine", { variantId });
-    const done = Number(
-      dispensed.find((entry) => entry.variantId === variantId)?.qtyMilli ?? 0,
-    );
+    const done = Number(dispensed.find((entry) => entry.variantId === variantId)?.qtyMilli ?? 0);
     const remainingMilli = item.qtyMilli - done;
     if (qtyMilli > remainingMilli) {
       throw refuse("More than the prescription leaves to dispense", {
@@ -692,4 +687,3 @@ export async function register(
     total,
   };
 }
-

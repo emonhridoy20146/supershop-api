@@ -22,6 +22,8 @@ import { AppError, conflictError, forbidden, notFound, ruleError } from "../../l
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { requisitionValuePaisa } from "../workflow/facts";
+import * as workflow from "../workflow/workflow.service";
 import { idTaken, invalidState } from "../inventory/doc-support";
 import {
   assertBranchInScope,
@@ -203,6 +205,23 @@ export async function create(
   return { requisition: await reload(context, body.id), created: true };
 }
 
+/** WFL-01: what the approval rules see of a requisition (its value at average cost). */
+async function requisitionGateInput(
+  tx: Tx,
+  row: { id: string; branchId: string; number: string | null; requestedBy: string },
+): Promise<workflow.GateInput> {
+  const items = await repository.requisitionItemsOf(tx, [row.id]);
+  return {
+    docType: "requisition",
+    refId: row.id,
+    branchId: row.branchId,
+    amountPaisa: await requisitionValuePaisa(tx, row.branchId, items),
+    summary: `Requisition ${row.number ?? ""}`.trim(),
+    requestedBy: row.requestedBy,
+    excludedUserIds: [row.requestedBy],
+  };
+}
+
 export async function update(
   context: AuthedContext,
   id: string,
@@ -240,6 +259,7 @@ export async function submit(context: AuthedContext, id: string): Promise<Requis
     if (row.status === "submitted") return;
     if (row.status !== "draft") throw invalidState("Only a draft can be sent", row.status);
     await repository.updateRequisition(tx, id, { status: "submitted", submittedAt: new Date() });
+    await workflow.sync(tx, context, await requisitionGateInput(tx, row));
     await audit.record(tx, context, {
       action: "requisition.submitted",
       entityType: "requisition",
@@ -280,6 +300,9 @@ export async function approve(
     if (items.every((item) => (given.get(item.id) ?? 0) === 0)) {
       throw invalid("lines", "Nothing is approved; reject it instead");
     }
+    // WFL-01 (D-164): more levels may be needed; the quantities apply at the last one.
+    const gated = await workflow.gate(tx, context, await requisitionGateInput(tx, row), body.note);
+    if (!gated.complete) return;
     for (const item of items) {
       await repository.updateRequisitionItem(tx, item.id, {
         approvedMilli: given.get(item.id) ?? 0,
@@ -323,6 +346,7 @@ export async function reject(
       decidedBy: context.actor.id,
       decisionNote: reason,
     });
+    await workflow.recordRejection(tx, context, "requisition", id, reason);
     await audit.record(tx, context, {
       action: "requisition.rejected",
       entityType: "requisition",
@@ -354,6 +378,7 @@ export async function cancel(
       );
     }
     await repository.updateRequisition(tx, id, { status: "cancelled" });
+    await workflow.withdraw(tx, context, "requisition", id, "The requisition was cancelled");
     await audit.record(tx, context, {
       action: "requisition.cancelled",
       entityType: "requisition",

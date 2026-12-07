@@ -34,6 +34,7 @@ import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import * as workflow from "../workflow/workflow.service";
 import { detectFormat, readTable } from "../imports/tabular";
 import { branchRefs, isBranchVisible } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
@@ -225,6 +226,15 @@ export async function create(
       },
       lines,
     );
+    await workflow.sync(tx, context, {
+      docType: "payment_batch",
+      refId: body.id,
+      branchId,
+      amountPaisa: total,
+      summary: `Supplier payment batch ${number}`,
+      requestedBy: context.actor.id,
+      excludedUserIds: [context.actor.id],
+    });
     await audit.record(tx, context, {
       action: "payment_batch.created",
       entityType: "payment_batch",
@@ -246,7 +256,11 @@ export async function create(
   return { batch: await get(context, body.id), created: true };
 }
 
-export async function approve(context: AuthedContext, id: string): Promise<PaymentBatchDto> {
+export async function approve(
+  context: AuthedContext,
+  id: string,
+  comment: string | null = null,
+): Promise<PaymentBatchDto> {
   await db.transaction(async (tx) => {
     const row = await repository.lockBatch(tx, id);
     if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Payment batch");
@@ -254,6 +268,22 @@ export async function approve(context: AuthedContext, id: string): Promise<Payme
     if (row.createdBy === context.actor.id) {
       throw ruleError(BUSINESS_RULES.SELF_APPROVAL, "Someone else approves the batch you prepared");
     }
+    // WFL-01 (D-164): an approval rule may ask for more levels.
+    const gated = await workflow.gate(
+      tx,
+      context,
+      {
+        docType: "payment_batch",
+        refId: id,
+        branchId: row.branchId,
+        amountPaisa: row.totalPaisa,
+        summary: `Supplier payment batch ${row.number}`,
+        requestedBy: row.createdBy,
+        excludedUserIds: [row.createdBy],
+      },
+      comment,
+    );
+    if (!gated.complete) return;
     await repository.updateBatch(tx, id, {
       status: "approved",
       approvedAt: new Date(),
@@ -277,6 +307,7 @@ export async function cancel(context: AuthedContext, id: string): Promise<Paymen
     if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Payment batch");
     if (row.status !== "draft" && row.status !== "approved") throw state(row, "draft or approved");
     await repository.updateBatch(tx, id, { status: "cancelled" });
+    await workflow.withdraw(tx, context, "payment_batch", id, "The batch was cancelled");
     await audit.record(tx, context, {
       action: "payment_batch.cancelled",
       entityType: "payment_batch",

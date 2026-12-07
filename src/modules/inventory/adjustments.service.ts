@@ -33,6 +33,8 @@ import {
 } from "../files/files.service";
 import { issueNumber } from "../org/number-series.service";
 import { getSetting } from "../org/settings.service";
+import { adjustmentVarianceBp } from "../workflow/facts";
+import * as workflow from "../workflow/workflow.service";
 import * as adjustmentsRepository from "./adjustments.repository";
 import type { AdjustmentItemRow, AdjustmentRow, NewAdjustmentItem } from "./adjustments.repository";
 import {
@@ -195,6 +197,27 @@ async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<
   const row = await adjustmentsRepository.lockAdjustment(tx, id);
   if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Adjustment");
   return row;
+}
+
+/** WFL-01: what the approval rules see of an adjustment. */
+function adjustmentGateInput(
+  row: AdjustmentRow,
+  number: string,
+  valuePaisa: number,
+  varianceBp: number,
+  excluded: readonly (string | null)[],
+  actorId: string,
+): workflow.GateInput {
+  return {
+    docType: "stock_adjustment",
+    refId: row.id,
+    branchId: row.branchId,
+    amountPaisa: valuePaisa,
+    varianceBp,
+    summary: `Stock adjustment ${number}`.trim(),
+    requestedBy: row.createdBy ?? row.submittedBy ?? actorId,
+    excludedUserIds: excluded.filter((id): id is string => id !== null),
+  };
 }
 
 function assertStatus(row: AdjustmentRow, expected: AdjustmentStatus, action: string): void {
@@ -594,12 +617,26 @@ export async function submit(context: AuthedContext, id: string): Promise<Adjust
       current.branchId,
       tx,
     );
-    const requiresApproval = valuePaisa > threshold || ALWAYS_APPROVED.has(current.reason);
     const number = await issueNumber(tx, {
       branchId: current.branchId,
       docType: "adjustment",
       businessDate,
     });
+    // WFL-01 (D-164): a matching approval rule always sends the adjustment for approval.
+    const request = await workflow.sync(
+      tx,
+      context,
+      adjustmentGateInput(
+        current,
+        number,
+        valuePaisa,
+        await adjustmentVarianceBp(tx, current.branchId, items),
+        [current.createdBy, context.actor.id],
+        context.actor.id,
+      ),
+    );
+    const requiresApproval =
+      valuePaisa > threshold || ALWAYS_APPROVED.has(current.reason) || request !== null;
     const now = new Date();
     const values = {
       number,
@@ -644,6 +681,20 @@ export async function approve(
       );
     }
     const items = await adjustmentsRepository.itemsOf(tx, [id]);
+    const gated = await workflow.gate(
+      tx,
+      context,
+      adjustmentGateInput(
+        current,
+        current.number ?? "",
+        current.valuePaisa,
+        await adjustmentVarianceBp(tx, current.branchId, items),
+        [current.createdBy, current.submittedBy],
+        context.actor.id,
+      ),
+      note,
+    );
+    if (!gated.complete) return;
     const businessDate = today();
     await postStock(tx, context, current, items, businessDate);
     const now = new Date();
@@ -686,6 +737,7 @@ export async function reject(
       rejectReason: reason,
     };
     await adjustmentsRepository.updateAdjustment(tx, id, values);
+    await workflow.recordRejection(tx, context, "stock_adjustment", id, reason);
     await audit.record(tx, context, {
       action: "adjustment.rejected",
       entityType: "adjustment",

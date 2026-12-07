@@ -1,9 +1,4 @@
-import {
-  addBusinessDays,
-  businessDateOf,
-  priceCart,
-  type PosCatalogDto,
-} from "@supershop/shared";
+import { addBusinessDays, businessDateOf, priceCart, type PosCatalogDto } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -125,9 +120,9 @@ describe("pharmacy (7.X1)", () => {
     );
     expect(item).toMatchObject({ drugClass: "prescription" });
     expect(item.saleBlockedReason).toContain("pharmacy counter is off");
-    expect((await sell(cashier.headers, [{ variantId: otc.variant.id, qtyMilli: 1000 }])).status).toBe(
-      422,
-    );
+    expect(
+      (await sell(cashier.headers, [{ variantId: otc.variant.id, qtyMilli: 1000 }])).status,
+    ).toBe(422);
     const record = (body: object = {}) =>
       request(app)
         .post("/api/v1/pharmacy/prescriptions")
@@ -169,9 +164,9 @@ describe("pharmacy (7.X1)", () => {
     ).toMatchObject({ canSell: true, reason: null, licence: { number: "DL-0042" } });
 
     // OTC sells at any counter; prescription-only needs a pharmacist and a prescription.
-    expect((await sell(cashier.headers, [{ variantId: otc.variant.id, qtyMilli: 1000 }])).status).toBe(
-      201,
-    );
+    expect(
+      (await sell(cashier.headers, [{ variantId: otc.variant.id, qtyMilli: 1000 }])).status,
+    ).toBe(201);
     const byCashier = await sell(cashier.headers, [{ variantId: rx.variant.id, qtyMilli: 1000 }]);
     expect(byCashier.body.error.details.rule).toBe("PHARMACIST_REQUIRED");
     const without = await sell(pharmacist.headers, [{ variantId: rx.variant.id, qtyMilli: 1000 }]);
@@ -247,7 +242,10 @@ describe("pharmacy (7.X1)", () => {
       .set(manager.headers);
     expect(registerRes.status).toBe(200);
     expect(
-      registerRes.body.data.map((row: { kind: string; qtyMilli: number }) => [row.kind, row.qtyMilli]),
+      registerRes.body.data.map((row: { kind: string; qtyMilli: number }) => [
+        row.kind,
+        row.qtyMilli,
+      ]),
     ).toEqual([
       ["sale", 2000],
       ["return", -1000],
@@ -260,19 +258,18 @@ describe("pharmacy (7.X1)", () => {
     const reopened = await request(app)
       .get(`/api/v1/pharmacy/prescriptions/${scriptId}`)
       .set(pharmacist.headers);
-    expect(reopened.body.data.items[0]).toMatchObject({ dispensedMilli: 1000, remainingMilli: 1000 });
+    expect(reopened.body.data.items[0]).toMatchObject({
+      dispensedMilli: 1000,
+      remainingMilli: 1000,
+    });
 
     // The register is append-only.
     await expect(db.delete(dispenseEntries)).rejects.toThrow();
 
     // A cashier without the module's permissions cannot record prescriptions.
     expect(
-      (
-        await request(app)
-          .post("/api/v1/pharmacy/prescriptions")
-          .set(cashier.headers)
-          .send({})
-      ).status,
+      (await request(app).post("/api/v1/pharmacy/prescriptions").set(cashier.headers).send({}))
+        .status,
     ).toBe(403);
   });
 
