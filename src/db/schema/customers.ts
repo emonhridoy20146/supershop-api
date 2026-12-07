@@ -72,6 +72,8 @@ export const customers = pgTable(
     homeBranchId: uuid().references(() => branches.id, restrict),
     /** MKT-04 birthday automation. */
     birthDate: date({ mode: "string" }),
+    /** MKT-07: the customer's referral code, made the first time it is asked for. */
+    referralCode: text(),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),

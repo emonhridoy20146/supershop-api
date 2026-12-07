@@ -119,6 +119,14 @@ import {
   tasksRouter,
 } from "./modules/workflow/tasks.routes";
 import { workflowRouter } from "./modules/workflow/workflow.routes";
+import {
+  automationsRouter,
+  campaignsRouter,
+  feedbackRouter,
+  publicFeedbackRouter,
+  publicUnsubscribeRouter,
+  referralsRouter,
+} from "./modules/crm/marketing.routes";
 import { segmentsRouter } from "./modules/crm/segments.routes";
 import { tiersRouter } from "./modules/crm/tiers.routes";
 import {
@@ -394,6 +402,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/push-devices", pushDevicesRouter);
   app.use("/api/v1/tiers", tiersRouter);
   app.use("/api/v1/segments", segmentsRouter);
+  app.use("/api/v1/campaigns", campaignsRouter);
+  app.use("/api/v1/automations", automationsRouter);
+  app.use("/api/v1/feedback", feedbackRouter);
+  app.use("/api/v1/referrals", referralsRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);
@@ -416,6 +428,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/sale-returns", saleReturnsRouter);
   app.use("/api/v1/public/receipts", publicReceiptsRouter);
   app.use("/api/v1/public/statements", publicStatementsRouter);
+  app.use("/api/v1/public/feedback", publicFeedbackRouter);
+  app.use("/api/v1/public/unsubscribe", publicUnsubscribeRouter);
   app.use("/api/v1/held-carts", heldCartsRouter);
   app.use("/api/v1/government-prices", governmentPricesRouter);
   app.use("/api/v1/purchase-limits", purchaseLimitsRouter);

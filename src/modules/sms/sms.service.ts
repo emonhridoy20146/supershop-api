@@ -82,7 +82,7 @@ async function templateBody(key: SmsTemplateKey): Promise<string> {
 }
 
 /** The trading name: what customers know the shop by. */
-async function shopName(): Promise<string> {
+export async function shopName(): Promise<string> {
   return (await smsRepository.businessName(db)) ?? "SuperShop";
 }
 

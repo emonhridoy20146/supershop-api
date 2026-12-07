@@ -29,6 +29,9 @@ import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
 import { refreshAll as refreshSegments } from "../modules/crm/segments.service";
+import { runAll as runAutomations } from "../modules/crm/automations.service";
+import { dispatch as dispatchCampaigns } from "../modules/crm/campaigns.service";
+import { qualifyAll as qualifyReferrals } from "../modules/crm/referrals.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
@@ -263,6 +266,33 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "40 0 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await refreshSegments()) }),
+  },
+  {
+    name: "campaign-dispatch",
+    label: "Campaign sending",
+    description:
+      "Every minute, launches scheduled campaigns and sends queued campaign and automation messages within the per-minute limit (MKT-03, MKT-04).",
+    schedule: "* * * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await dispatchCampaigns()) }),
+  },
+  {
+    name: "automation-run",
+    label: "Marketing automations",
+    description:
+      "Every hour, queues messages for birthdays, first and recent purchases, lapsed customers, tier changes, expiring points and unpaid online carts (MKT-04).",
+    schedule: "5 * * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await runAutomations()) }),
+  },
+  {
+    name: "referral-qualify",
+    label: "Referral rewards",
+    description:
+      "Every hour, rewards referrals whose new customer has spent enough, and lapses those past the window (MKT-07).",
+    schedule: "15 * * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await qualifyReferrals()) }),
   },
   {
     name: "points-expiry",
