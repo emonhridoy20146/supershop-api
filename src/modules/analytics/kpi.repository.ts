@@ -65,7 +65,7 @@ export async function targetsOn(
     .orderBy(asc(kpiTargets.startsOn), asc(kpiTargets.id));
 }
 
-/** Names of the subjects of targets: branches, categories and users. */
+/** Names of the subjects of targets: branches, categories, users and suppliers. */
 export async function subjectNames(
   database: DbOrTx,
   ids: readonly string[],
@@ -80,7 +80,8 @@ export async function subjectNames(
     sql`
     select id::text, name from branches where id in (${list})
     union all select id::text, name from categories where id in (${list})
-    union all select id::text, name from users where id in (${list})`,
+    union all select id::text, name from users where id in (${list})
+    union all select id::text, name from suppliers where id in (${list})`,
   );
   return new Map(rows.map((row) => [String(row.id), String(row.name)]));
 }

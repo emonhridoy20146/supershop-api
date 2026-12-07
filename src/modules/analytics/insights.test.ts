@@ -309,17 +309,14 @@ describe("KPI targets (BIZ-10)", () => {
       { roles: ["manager"], branchIds: [world.branch.id] },
       world.branch.id,
     );
-    const businessWide = await request(app)
-      .post(`${API}/kpis`)
-      .set(manager.headers)
-      .send({
-        id: newId(),
-        subject: "business",
-        kpi: "bills",
-        period: "month",
-        periodOf: today(),
-        target: 5,
-      });
+    const businessWide = await request(app).post(`${API}/kpis`).set(manager.headers).send({
+      id: newId(),
+      subject: "business",
+      kpi: "bills",
+      period: "month",
+      periodOf: today(),
+      target: 5,
+    });
     expect(businessWide.status).toBe(403);
     const wrongKpi = await request(app)
       .post(`${API}/kpis`)

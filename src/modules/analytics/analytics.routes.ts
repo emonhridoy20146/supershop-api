@@ -1,4 +1,7 @@
 import {
+  staffPerformanceQuerySchema,
+  supplierScorecardQuerySchema,
+  warehouseScorecardQuerySchema,
   categoryContributionQuerySchema,
   churnListQuerySchema,
   cohortQuerySchema,
@@ -25,6 +28,7 @@ import * as schedules from "./analytics-schedules.service";
 import * as analytics from "./analytics.service";
 import * as insights from "./insights.service";
 import * as kpis from "./kpi.service";
+import * as scorecards from "./scorecards.service";
 
 const HTTP_CREATED = 201;
 const HTTP_NO_CONTENT = 204;
@@ -269,5 +273,42 @@ analyticsRouter.patch(
   async (req, res) => {
     const { params, body } = input(req, kpiUpdateSchemas);
     res.json({ data: await kpis.update(authedCtx(req), params.id, body) });
+  },
+);
+
+// Scorecards (SRM-06, WMS-12, HRM-12; D-177) -----------------------------------------------------
+
+const supplierCardSchemas = { query: supplierScorecardQuerySchema };
+analyticsRouter.get(
+  "/scorecards/suppliers",
+  requirePermission("kpi.view"),
+  validate(supplierCardSchemas),
+  async (req, res) => {
+    const { query } = input(req, supplierCardSchemas);
+    const { rows, total } = await scorecards.supplierScorecards(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const warehouseCardSchemas = { query: warehouseScorecardQuerySchema };
+analyticsRouter.get(
+  "/scorecards/warehouses",
+  requirePermission("kpi.view"),
+  validate(warehouseCardSchemas),
+  async (req, res) => {
+    const { query } = input(req, warehouseCardSchemas);
+    res.json({ data: await scorecards.warehouseScorecards(authedCtx(req), query) });
+  },
+);
+
+const staffCardSchemas = { query: staffPerformanceQuerySchema };
+analyticsRouter.get(
+  "/scorecards/staff",
+  requirePermission("kpi.view"),
+  validate(staffCardSchemas),
+  async (req, res) => {
+    const { query } = input(req, staffCardSchemas);
+    const { rows, total } = await scorecards.staffPerformance(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
   },
 );

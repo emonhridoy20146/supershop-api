@@ -30,6 +30,7 @@ import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import { notify } from "../notifications/notify";
 import { num, type SqlRow } from "../reports/report-kit";
 import * as repo from "./kpi.repository";
+import * as scorecards from "./scorecards.service";
 
 const BP = 10_000;
 const BP_BIG = 10_000n;
@@ -58,14 +59,65 @@ const ratio = (part: number, whole: number): number | null =>
 const average = (total: number, count: number): number =>
   count === 0 ? 0 : Number(divRoundHalfUp(BigInt(total), BigInt(count)));
 
-/** A KPI's value from the raw sums. */
-const KPI_VALUE: Readonly<Record<KpiKey, (sums: SqlRow) => number>> = {
-  net_sales: (sums) => num(sums.net),
-  gross_margin: (sums) => num(sums.net) - num(sums.cost),
-  margin_bp: (sums) => ratio(num(sums.net) - num(sums.cost), num(sums.net)) ?? 0,
-  bills: (sums) => num(sums.bills),
-  avg_basket: (sums) => average(num(sums.value), num(sums.bills)),
-  items_per_bill: (sums) => average(num(sums.qty), num(sums.bills)),
+interface KpiScope {
+  readonly target: repo.KpiTargetRow;
+  readonly from: string;
+  readonly to: string;
+  readonly branchIds: readonly string[] | "all";
+}
+
+/** A sales KPI from the raw sums of the subject's sales. */
+function fromSales(pick: (sums: SqlRow) => number): (scope: KpiScope) => Promise<number> {
+  return async (scope) =>
+    pick(
+      await repo.kpiSums(db, {
+        from: scope.from,
+        to: scope.to,
+        branchIds: scope.branchIds,
+        cashierId: scope.target.subject === "staff" ? scope.target.subjectId : null,
+        categoryId: scope.target.subject === "category" ? scope.target.subjectId : null,
+      }),
+    );
+}
+
+/** A scorecard KPI (7.14, D-177): the supplier's deliveries or the warehouse's picking. */
+async function supplierOrWarehouse(
+  scope: KpiScope,
+  pick: "onTimeBp" | "fillRateBp" | "pickAccuracyBp",
+): Promise<number> {
+  if (scope.target.subject === "supplier") {
+    const [row] = await scorecards.supplierRows({
+      from: scope.from,
+      to: scope.to,
+      branchIds: scope.branchIds,
+      supplierId: scope.target.subjectId ?? undefined,
+    });
+    return pick === "pickAccuracyBp" ? 0 : (row?.[pick] ?? 0);
+  }
+  const [row] = await scorecards.warehouseRows(scope);
+  return pick === "onTimeBp" ? 0 : (row?.[pick] ?? 0);
+}
+
+/** How each KPI's actual is worked out. */
+const KPI_ACTUAL: Readonly<Record<KpiKey, (scope: KpiScope) => Promise<number>>> = {
+  net_sales: fromSales((sums) => num(sums.net)),
+  gross_margin: fromSales((sums) => num(sums.net) - num(sums.cost)),
+  margin_bp: fromSales((sums) => ratio(num(sums.net) - num(sums.cost), num(sums.net)) ?? 0),
+  bills: fromSales((sums) => num(sums.bills)),
+  avg_basket: fromSales((sums) => average(num(sums.value), num(sums.bills))),
+  items_per_bill: fromSales((sums) => average(num(sums.qty), num(sums.bills))),
+  sales_per_hour: async (scope) => {
+    const [row] = await scorecards.staffRows({
+      from: scope.from,
+      to: scope.to,
+      branchIds: scope.branchIds,
+      userId: scope.target.subjectId ?? undefined,
+    });
+    return row?.salesPerHourPaisa ?? 0;
+  },
+  on_time_bp: (scope) => supplierOrWarehouse(scope, "onTimeBp"),
+  fill_rate_bp: (scope) => supplierOrWarehouse(scope, "fillRateBp"),
+  pick_accuracy_bp: (scope) => supplierOrWarehouse(scope, "pickAccuracyBp"),
 };
 
 function statusOf(input: {
@@ -91,15 +143,13 @@ async function progressOf(
   names: ReadonlyMap<string, string>,
 ): Promise<KpiProgressDto> {
   const through = date < target.endsOn ? date : target.endsOn;
-  const sums = await repo.kpiSums(db, {
+  const kpi = target.kpi;
+  const actual = await KPI_ACTUAL[kpi]({
+    target,
     from: target.startsOn,
     to: through,
-    branchIds: target.subject === "branch" || target.branchId ? [target.branchId ?? ""] : "all",
-    cashierId: target.subject === "staff" ? target.subjectId : null,
-    categoryId: target.subject === "category" ? target.subjectId : null,
+    branchIds: target.branchId ? [target.branchId] : "all",
   });
-  const kpi = target.kpi;
-  const actual = KPI_VALUE[kpi](sums);
   const cumulative = KPI_CUMULATIVE.includes(kpi);
   const totalDays = businessDaysBetween(target.startsOn, target.endsOn) + 1;
   const elapsed = businessDaysBetween(target.startsOn, through) + 1;
@@ -165,7 +215,8 @@ async function subjectBranch(
     if (!names.has(subjectId))
       throw notFound(body.subject === "staff" ? "Staff member" : "Subject");
   }
-  const branchId = body.subject === "branch" ? subjectId : body.branchId;
+  const branchId =
+    body.subject === "branch" || body.subject === "warehouse" ? subjectId : body.branchId;
   if (branchId) assertBranchInScope(context, branchId);
   else if (context.actor.branchIds !== "all") {
     throw forbidden("Targets across every branch need access to every branch");
