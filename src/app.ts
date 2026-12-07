@@ -112,6 +112,13 @@ import { vatCoefficientsRouter } from "./modules/vat/vat-coefficients.routes";
 import { complianceRouter } from "./modules/compliance/compliance.routes";
 import { coldChainRouter } from "./modules/cold-chain/cold-chain.routes";
 import { pharmacyRouter } from "./modules/pharmacy/pharmacy.routes";
+import {
+  commentsRouter,
+  documentsRouter,
+  taskTemplatesRouter,
+  tasksRouter,
+} from "./modules/workflow/tasks.routes";
+import { workflowRouter } from "./modules/workflow/workflow.routes";
 import { productionRouter, recipesRouter } from "./modules/production/production.routes";
 import {
   dockAppointmentsRouter,
@@ -367,6 +374,11 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/compliance", complianceRouter);
   app.use("/api/v1/cold-chain", coldChainRouter);
   app.use("/api/v1/pharmacy", pharmacyRouter);
+  app.use("/api/v1/approvals", workflowRouter);
+  app.use("/api/v1/tasks", tasksRouter);
+  app.use("/api/v1/task-templates", taskTemplatesRouter);
+  app.use("/api/v1/comments", commentsRouter);
+  app.use("/api/v1/documents", documentsRouter);
   app.use("/api/v1/recipes", recipesRouter);
   app.use("/api/v1/production", productionRouter);
   app.use("/api/v1/hr-committee", hrCommitteeRouter);

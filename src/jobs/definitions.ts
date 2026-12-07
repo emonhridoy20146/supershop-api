@@ -28,6 +28,8 @@ import { accrueDue } from "../modules/procurement/trade.service";
 import { runDue } from "../modules/warehouse/count-plans.service";
 import { generateAll } from "../modules/warehouse/replenishment.service";
 import { applyDue } from "../modules/pricing/price-changes.service";
+import { generateFor } from "../modules/workflow/tasks.service";
+import { escalateDue } from "../modules/workflow/workflow.service";
 
 export interface JobData {
   readonly branchId?: string;
@@ -223,6 +225,24 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     run: async () => ({
       ...(await watchColdChain(systemContext(`job:cold-chain-watch:${newId()}`))),
     }),
+  },
+  {
+    name: "approval-escalation",
+    label: "Approval escalation",
+    description:
+      "Every 15 minutes, opens approval levels that waited past their hours to their escalation roles and tells them (WFL-02).",
+    schedule: "*/15 * * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await escalateDue()) }),
+  },
+  {
+    name: "task-generation",
+    label: "Daily tasks",
+    description:
+      "Each morning, creates the day's recurring checklists, shelf-label tasks for yesterday's price changes and expiry-pull tasks, per branch (WFL-05).",
+    schedule: "5 0 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await generateFor(businessDateOf(new Date()))) }),
   },
   {
     name: "points-expiry",
