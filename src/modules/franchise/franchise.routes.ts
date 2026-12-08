@@ -1,4 +1,9 @@
 import {
+  approveInvestorSettlementBodySchema,
+  cancelInvestorSettlementBodySchema,
+  createInvestorSettlementBodySchema,
+  investorSettlementListQuerySchema,
+  payInvestorSettlementBodySchema,
   createInvestorBodySchema,
   createInvestorChargeBodySchema,
   createInvestorStoreBodySchema,
@@ -15,10 +20,12 @@ import {
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
+import { sendPdf } from "../../lib/pdf";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as investors from "./investors.service";
+import * as settlements from "./settlements.service";
 
 const HTTP_OK = 200;
 const HTTP_CREATED = 201;
@@ -202,5 +209,90 @@ investorChargesRouter.post(
   async (req, res) => {
     const { params, body } = input(req, voidChargeSchemas);
     res.json({ data: await investors.voidCharge(authedCtx(req), params.id, body) });
+  },
+);
+
+/** /api/v1/investor-settlements — profit-share settlements and their payment (FRN-03, D-221). */
+export const investorSettlementsRouter: Router = Router();
+investorSettlementsRouter.use(requireAuth());
+
+const settlementListSchemas = { query: investorSettlementListQuerySchema };
+investorSettlementsRouter.get(
+  "/",
+  requirePermission("investor.view"),
+  validate(settlementListSchemas),
+  async (req, res) => {
+    const { query } = input(req, settlementListSchemas);
+    const { rows, total } = await settlements.listSettlements(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const createSettlementSchemas = { body: createInvestorSettlementBodySchema };
+investorSettlementsRouter.post(
+  "/",
+  requirePermission("investor.settle"),
+  validate(createSettlementSchemas),
+  async (req, res) => {
+    const { body } = input(req, createSettlementSchemas);
+    const result = await settlements.createSettlement(authedCtx(req), body);
+    res.status(created(result.created)).json({ data: result.settlement });
+  },
+);
+
+investorSettlementsRouter.get(
+  "/:id",
+  requirePermission("investor.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await settlements.getSettlement(authedCtx(req), params.id) });
+  },
+);
+
+investorSettlementsRouter.get(
+  "/:id/statement.pdf",
+  requirePermission("investor.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const pdf = await settlements.settlementPdf(authedCtx(req), params.id);
+    sendPdf(res, pdf.bytes, pdf.fileName);
+  },
+);
+
+const approveSettlementSchemas = {
+  params: idParamSchema,
+  body: approveInvestorSettlementBodySchema,
+};
+investorSettlementsRouter.post(
+  "/:id/approve",
+  requirePermission("investor.settle"),
+  validate(approveSettlementSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, approveSettlementSchemas);
+    res.json({ data: await settlements.approveSettlement(authedCtx(req), params.id, body) });
+  },
+);
+
+const cancelSettlementSchemas = { params: idParamSchema, body: cancelInvestorSettlementBodySchema };
+investorSettlementsRouter.post(
+  "/:id/cancel",
+  requirePermission("investor.settle"),
+  validate(cancelSettlementSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, cancelSettlementSchemas);
+    res.json({ data: await settlements.cancelSettlement(authedCtx(req), params.id, body) });
+  },
+);
+
+const paySettlementSchemas = { params: idParamSchema, body: payInvestorSettlementBodySchema };
+investorSettlementsRouter.post(
+  "/:id/payment",
+  requirePermission("investor.settle"),
+  validate(paySettlementSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, paySettlementSchemas);
+    res.json({ data: await settlements.paySettlement(authedCtx(req), params.id, body) });
   },
 );

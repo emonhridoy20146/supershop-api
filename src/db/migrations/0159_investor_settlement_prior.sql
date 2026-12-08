@@ -1,0 +1,2 @@
+ALTER TABLE "investor_settlements" ADD COLUMN "prior_adjustment_paisa" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "investor_settlements" ADD CONSTRAINT "investor_settlements_profit_ck" CHECK ("investor_settlements"."profit_for_share_paisa" = "investor_settlements"."gross_profit_paisa" + "investor_settlements"."prior_adjustment_paisa" + "investor_settlements"."loss_brought_forward_paisa");

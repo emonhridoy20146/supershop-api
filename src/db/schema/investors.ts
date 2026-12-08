@@ -6,6 +6,8 @@
  * their journal entries.
  */
 import {
+  INVESTOR_PAYMENT_METHODS,
+  INVESTOR_SETTLEMENT_STATUSES,
   INVESTOR_CHARGE_KINDS,
   INVESTOR_CHARGE_SOURCES,
   INVESTOR_LEDGER_KINDS,
@@ -23,8 +25,9 @@ import {
   text,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
-import { expenses, journalEntries } from "./accounting";
+import { cashAccounts, expenses, journalEntries } from "./accounting";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { branches } from "./org";
 import { users } from "./users";
@@ -32,6 +35,11 @@ import { users } from "./users";
 export const investorChargeKind = pgEnum("investor_charge_kind", INVESTOR_CHARGE_KINDS);
 export const investorChargeSource = pgEnum("investor_charge_source", INVESTOR_CHARGE_SOURCES);
 export const investorLedgerKind = pgEnum("investor_ledger_kind", INVESTOR_LEDGER_KINDS);
+export const investorSettlementStatus = pgEnum(
+  "investor_settlement_status",
+  INVESTOR_SETTLEMENT_STATUSES,
+);
+export const investorPaymentMethod = pgEnum("investor_payment_method", INVESTOR_PAYMENT_METHODS);
 
 export const investors = pgTable(
   "investors",
@@ -123,8 +131,8 @@ export const investorCharges = pgTable(
     journalEntryId: uuid()
       .notNull()
       .references(() => journalEntries.id, restrict),
-    /** Part 2: the settlement that took the charge into account. */
-    settlementId: uuid(),
+    /** FRN-03: the settlement that took the charge into account. */
+    settlementId: uuid().references((): AnyPgColumn => investorSettlements.id, restrict),
     voidedAt: timestamptz(),
     voidedBy: uuid().references(() => users.id, restrict),
     voidReason: text(),
@@ -183,5 +191,109 @@ export const investorLedger = pgTable(
     index("investor_ledger_branch_idx").on(t.branchId),
     index("investor_ledger_created_by_idx").on(t.createdBy),
     check("investor_ledger_amount_ck", sql`${t.amountPaisa} <> 0`),
+  ],
+);
+
+/** FRN-03 (D-221): a period's profit-share settlement of one agreement. */
+export const investorSettlements = pgTable(
+  "investor_settlements",
+  {
+    id: id(),
+    number: text().notNull().unique("investor_settlements_number_uq"),
+    investorStoreId: uuid()
+      .notNull()
+      .references(() => investorStores.id, restrict),
+    investorId: uuid()
+      .notNull()
+      .references(() => investors.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    periodFrom: date({ mode: "string" }).notNull(),
+    periodTo: date({ mode: "string" }).notNull(),
+    status: investorSettlementStatus().notNull().default("draft"),
+    salesPaisa: paisaColumn().notNull(),
+    returnsPaisa: paisaColumn().notNull(),
+    netSalesPaisa: paisaColumn().notNull(),
+    costOfSalesPaisa: paisaColumn().notNull(),
+    rebatesPaisa: paisaColumn().notNull(),
+    grossProfitPaisa: paisaColumn().notNull(),
+    priorAdjustmentPaisa: paisaColumn().notNull().default(0),
+    lossBroughtForwardPaisa: paisaColumn().notNull().default(0),
+    profitForSharePaisa: paisaColumn().notNull(),
+    profitShareBp: integer().notNull(),
+    sharePaisa: paisaColumn().notNull(),
+    lossCarriedPaisa: paisaColumn().notNull().default(0),
+    chargesPaisa: paisaColumn().notNull(),
+    netPaisa: paisaColumn().notNull(),
+    note: text(),
+    shareJournalEntryId: uuid().references(() => journalEntries.id, restrict),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    createdAt: createdAt(),
+    approvedBy: uuid().references(() => users.id, restrict),
+    approvedAt: timestamptz(),
+    cancelledBy: uuid().references(() => users.id, restrict),
+    cancelledAt: timestamptz(),
+    cancelReason: text(),
+    paymentId: uuid(),
+    paymentDirection: text(),
+    paidOn: date({ mode: "string" }),
+    paymentMethod: investorPaymentMethod(),
+    cashAccountId: uuid().references(() => cashAccounts.id, restrict),
+    paidAmountPaisa: paisaColumn(),
+    paymentReference: text(),
+    paymentNote: text(),
+    paidBy: uuid().references(() => users.id, restrict),
+    paymentJournalEntryId: uuid().references(() => journalEntries.id, restrict),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("investor_settlements_store_idx").on(t.investorStoreId, t.periodTo),
+    index("investor_settlements_investor_idx").on(t.investorId),
+    index("investor_settlements_branch_idx").on(t.branchId),
+    index("investor_settlements_created_by_idx").on(t.createdBy),
+    index("investor_settlements_approved_by_idx").on(t.approvedBy),
+    index("investor_settlements_cancelled_by_idx").on(t.cancelledBy),
+    index("investor_settlements_paid_by_idx").on(t.paidBy),
+    index("investor_settlements_cash_account_idx").on(t.cashAccountId),
+    index("investor_settlements_share_journal_idx").on(t.shareJournalEntryId),
+    index("investor_settlements_payment_journal_idx").on(t.paymentJournalEntryId),
+    uniqueIndex("investor_settlements_payment_uq").on(t.paymentId),
+    /** One live settlement per agreement and start day (contiguous periods). */
+    uniqueIndex("investor_settlements_period_uq")
+      .on(t.investorStoreId, t.periodFrom)
+      .where(sql`${t.status} <> 'cancelled'`),
+    /** One draft per agreement at a time. */
+    uniqueIndex("investor_settlements_draft_uq")
+      .on(t.investorStoreId)
+      .where(sql`${t.status} = 'draft'`),
+    check("investor_settlements_period_ck", sql`${t.periodTo} >= ${t.periodFrom}`),
+    check(
+      "investor_settlements_losses_ck",
+      sql`${t.lossBroughtForwardPaisa} <= 0 and ${t.lossCarriedPaisa} <= 0 and ${t.sharePaisa} >= 0 and ${t.chargesPaisa} >= 0`,
+    ),
+    check("investor_settlements_net_ck", sql`${t.netPaisa} = ${t.sharePaisa} - ${t.chargesPaisa}`),
+    check(
+      "investor_settlements_profit_ck",
+      sql`${t.profitForSharePaisa} = ${t.grossProfitPaisa} + ${t.priorAdjustmentPaisa} + ${t.lossBroughtForwardPaisa}`,
+    ),
+    check(
+      "investor_settlements_approved_ck",
+      sql`(${t.status} in ('approved', 'paid')) = (${t.approvedAt} is not null and ${t.approvedBy} is not null) or ${t.status} = 'cancelled'`,
+    ),
+    check(
+      "investor_settlements_cancelled_ck",
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null and ${t.cancelReason} is not null)`,
+    ),
+    check(
+      "investor_settlements_paid_ck",
+      sql`(${t.paymentId} is not null) = (${t.paidOn} is not null and ${t.paidAmountPaisa} is not null and ${t.paymentJournalEntryId} is not null and ${t.cashAccountId} is not null and ${t.paymentDirection} in ('to_investor', 'from_investor'))`,
+    ),
+    check(
+      "investor_settlements_maker_checker_ck",
+      sql`${t.approvedBy} is null or ${t.approvedBy} <> ${t.createdBy}`,
+    ),
   ],
 );

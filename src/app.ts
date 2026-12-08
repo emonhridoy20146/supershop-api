@@ -30,6 +30,7 @@ import { cashFlowRouter } from "./modules/accounting/cash-flow.routes";
 import { loyaltyLiabilityRouter } from "./modules/accounting/loyalty-liability.routes";
 import {
   investorChargesRouter,
+  investorSettlementsRouter,
   investorStoresRouter,
   investorsRouter,
 } from "./modules/franchise/franchise.routes";
@@ -435,6 +436,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/investors", investorsRouter);
   app.use("/api/v1/investor-stores", investorStoresRouter);
   app.use("/api/v1/investor-charges", investorChargesRouter);
+  app.use("/api/v1/investor-settlements", investorSettlementsRouter);
   app.use("/api/v1/api-keys", apiKeysRouter);
   app.use("/api/v1/webhook-endpoints", webhookEndpointsRouter);
   app.use("/api/v1/whatsapp-inbox", whatsappInboxRouter);

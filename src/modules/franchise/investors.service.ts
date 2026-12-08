@@ -41,7 +41,7 @@ import {
   type voidInvestorChargeBodySchema,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db, type Tx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { likePattern, pageWindow } from "../../lib/pagination";
@@ -59,10 +59,10 @@ const MONTH_LENGTH = 7;
 const SAFE_DAY = 28;
 const DAYS_TO_NEXT_MONTH = 4;
 
-const text = (value: unknown): string | null =>
+export const text = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value);
-const iso = (value: unknown): string => new Date(String(value)).toISOString();
-const today = () => businessDateOf(new Date());
+export const iso = (value: unknown): string => new Date(String(value)).toISOString();
+export const today = () => businessDateOf(new Date());
 const monthOf = (date: string) => date.slice(0, MONTH_LENGTH);
 const monthStart = (month: string) => `${month}-01`;
 const nextMonthStart = (month: string) =>
@@ -280,7 +280,11 @@ export async function createStore(
   return { store: await getStore(context, body.id), created: true };
 }
 
-async function lockVisibleStore(tx: Tx, context: AuthedContext, id: string) {
+export async function lockVisibleStore(
+  tx: Tx,
+  context: AuthedContext,
+  id: string,
+): Promise<repository.InvestorStoreRow> {
   const row = await repository.lockStore(tx, id);
   if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Investor store");
   return row;
@@ -353,9 +357,13 @@ export async function endStore(
 
 // Store P&L to gross margin (FRN-02) ----------------------------------------------------------
 
-type Totals = Record<string, { debit: number; credit: number }>;
+export type Totals = Record<string, { debit: number; credit: number }>;
 
-function figures(totals: Totals, chargesPaisa: number, shareBpRate: number): StorePnlFiguresDto {
+export function figures(
+  totals: Totals,
+  chargesPaisa: number,
+  shareBpRate: number,
+): StorePnlFiguresDto {
   const side = (key: string) => totals[key] ?? { debit: 0, credit: 0 };
   const credit = (key: string) => paisa(side(key).credit - side(key).debit);
   const debit = (key: string) => paisa(side(key).debit - side(key).credit);
@@ -433,9 +441,27 @@ export async function storePnl(
   return { store, from, to, months, totals: figures(all, chargesTotal, store.profitShareBp) };
 }
 
+/** A period's journal totals of the gross-margin accounts, by system key. */
+export async function periodTotals(
+  database: DbOrTx,
+  input: { branchId: string; from: string; to: string },
+): Promise<Totals> {
+  const lines = await repository.pnlLines(database, input);
+  return lines.reduce<Totals>((acc, line) => {
+    const key = String(line.system_key);
+    return {
+      ...acc,
+      [key]: {
+        debit: (acc[key]?.debit ?? 0) + num(line.debit),
+        credit: (acc[key]?.credit ?? 0) + num(line.credit),
+      },
+    };
+  }, {});
+}
+
 // Charges (FRN-04) ----------------------------------------------------------------------------
 
-function chargeDto(row: SqlRow): InvestorChargeDto {
+export function chargeDto(row: SqlRow): InvestorChargeDto {
   return {
     id: String(row.id),
     investorStore: {
@@ -489,7 +515,7 @@ export async function listCharges(
 }
 
 /** One ledger row of the investor's account. */
-async function ledgerRow(
+export async function ledgerRow(
   tx: Tx,
   context: RequestContext,
   entry: {

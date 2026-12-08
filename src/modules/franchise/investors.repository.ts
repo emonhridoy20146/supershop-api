@@ -320,7 +320,7 @@ export async function lastChargeOn(database: DbOrTx, storeId: string): Promise<s
   return rows[0]?.last === null || rows[0]?.last === undefined ? null : String(rows[0].last);
 }
 
-const CHARGE_SELECT = sql`
+export const CHARGE_SELECT = sql`
   select c.*, b.name as branch_name, i.name as investor_name, u.name as created_name
   from investor_charges c
   join branches b on b.id = c.branch_id
