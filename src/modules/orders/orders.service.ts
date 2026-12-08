@@ -73,6 +73,7 @@ import {
 } from "./delivery-code";
 import * as onlinePaymentsRepository from "../online-payments/online-payments.repository";
 import * as onlinePaymentsLinks from "../online-payments/pay-links";
+import * as payLinks from "./pay-links.service";
 import * as riderService from "./rider.service";
 import { getSetting } from "../org/settings.service";
 import { deliveryCharge, deliveryVatOf } from "../store/catalog.service";
@@ -1644,12 +1645,8 @@ export async function createStaffOrder(
   const order = await ordersRepository.findOrder(db, body.id);
   if (!order) throw notFound("Order");
   if (order.paymentMethod === "online" && order.onlinePayBy) {
-    // ONL-14 (D-170): the caller gets the pay link by SMS.
-    await tellCustomer(order, "order_payment_link", {
-      total: smsMoney(order.totalPaisa),
-      link: onlinePaymentsLinks.payUrl(order.id),
-      minutes: String(Math.round((order.onlinePayBy.getTime() - now.getTime()) / 60_000)),
-    });
+    // ONL-14 (D-170), PAY-12 (D-204): the caller gets the pay link by WhatsApp or SMS.
+    await payLinks.deliver(order, {}, now);
   }
   return { order: await orderDto(order), created: true };
 }

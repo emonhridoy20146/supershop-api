@@ -230,6 +230,20 @@ export const statementSendUserLimiter = limiter({
   message: "Too many statements sent. Try again later.",
 });
 
+/** PAY-12 (D-204): an order's pay link sent by staff — 5 an hour per order, 60 per user. */
+export const payLinkOrderLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 5,
+  keyGenerator: (req) => `pay-link:order:${String(req.params.id)}`,
+  message: "This order's payment link was sent several times already. Try again later.",
+});
+export const payLinkUserLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 60,
+  keyGenerator: (req) => `pay-link:user:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many payment links sent. Try again later.",
+});
+
 /** Provider webhooks (WhatsApp delivery reports and replies): 600 a minute per address. */
 export const webhookLimiter = limiter({
   windowMs: MINUTE,

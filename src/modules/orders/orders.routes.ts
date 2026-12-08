@@ -16,6 +16,7 @@ import {
   riderLocationBodySchema,
   riderRouteBodySchema,
   riderRouteQuerySchema,
+  sendOrderPayLinkBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
@@ -26,9 +27,12 @@ import {
   deliveryCodeLimiter,
   riderLocationLimiter,
   shareLinkLimiter,
+  payLinkOrderLimiter,
+  payLinkUserLimiter,
 } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as ordersService from "./orders.service";
+import * as payLinks from "./pay-links.service";
 import * as riderService from "./rider.service";
 import * as tracking from "./tracking.service";
 
@@ -268,6 +272,20 @@ ordersRouter.post(
   async (req, res) => {
     const { params, body } = input(req, returnRequestSchemas);
     res.json({ data: await ordersService.requestReturn(authedCtx(req), params.id, body) });
+  },
+);
+
+const payLinkSchemas = { params: idParamSchema, body: sendOrderPayLinkBodySchema };
+ordersRouter.post(
+  "/:id/payment-link",
+  requireAuth(),
+  requirePermission("order.manage"),
+  payLinkUserLimiter,
+  payLinkOrderLimiter,
+  validate(payLinkSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, payLinkSchemas);
+    res.json({ data: await payLinks.send(authedCtx(req), params.id, body) });
   },
 );
 
