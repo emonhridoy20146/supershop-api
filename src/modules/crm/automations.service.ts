@@ -26,7 +26,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as repository from "./campaigns.repository";
 import type { AutomationRow } from "./campaigns.repository";
-import { checkMessageRefs, messageDto, statsDto } from "./campaigns.service";
+import { checkMessageRefs, messageDtos, statsDto } from "./campaigns.service";
 
 type Body = z.output<typeof automationBodySchema>;
 const DAY_MS = 86_400_000;
@@ -196,7 +196,7 @@ export async function messages(
     query.sort.direction === "asc",
     pageWindow(query),
   );
-  return { rows: rows.map(messageDto), total };
+  return { rows: await messageDtos(rows), total };
 }
 
 /** Job `automation-run`: queues what each active automation is due to send. */

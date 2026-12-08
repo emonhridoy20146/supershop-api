@@ -211,6 +211,17 @@ describe("promotional send rules (NTF-06, D-212)", () => {
         and(eq(campaignMessages.campaignId, campaignId), eq(campaignMessages.status, "queued")),
       );
     expect(campaign).toBeDefined();
+    const listedMessages = await request(app)
+      .get(`/api/v1/campaigns/${campaignId}/messages?status=queued`)
+      .set(owner.headers);
+    expect(listedMessages.status, JSON.stringify(listedMessages.body)).toBe(200);
+    expect(listedMessages.body.data).toEqual([
+      expect.objectContaining({
+        customer: expect.objectContaining({ id: busy }),
+        heldBy: "daily_cap",
+      }),
+    ]);
+    expect(listedMessages.body.data[0].notBefore).not.toBeNull();
   });
 });
 

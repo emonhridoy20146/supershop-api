@@ -14,6 +14,7 @@ import {
   type CampaignAction,
   type CampaignDto,
   type CampaignMessageDto,
+  type CampaignMessageHold,
   type CampaignStatsDto,
   type CampaignStatus,
   type MessageChannel,
@@ -327,7 +328,27 @@ export async function messages(
     query.sort.direction === "asc",
     pageWindow(query),
   );
-  return { rows: rows.map(messageDto), total };
+  return { rows: await messageDtos(rows), total };
+}
+
+/** NTF-06 (D-212): why a queued message waits at `now`, given whether the window is open. */
+function holdOf(
+  message: CampaignMessageRow,
+  windowOpen: boolean,
+  now: Date,
+): CampaignMessageHold | null {
+  if (message.status !== "queued") return null;
+  if (message.notBefore && message.notBefore > now) return "daily_cap";
+  return windowOpen ? null : "window";
+}
+
+/** Rows to DTOs; the hold is worked out once for the list. */
+export async function messageDtos(
+  rows: readonly Parameters<typeof messageDto>[0][],
+  now = new Date(),
+): Promise<CampaignMessageDto[]> {
+  const windowOpen = await promoWindowOpen(now);
+  return rows.map((row) => ({ ...messageDto(row), heldBy: holdOf(row.message, windowOpen, now) }));
 }
 
 export function messageDto(row: {
@@ -344,6 +365,8 @@ export function messageDto(row: {
     couponCode: row.couponCode,
     error: row.message.error,
     messageId: row.message.messageId,
+    notBefore: row.message.notBefore?.toISOString() ?? null,
+    heldBy: null,
     sentAt: row.message.sentAt?.toISOString() ?? null,
   };
 }

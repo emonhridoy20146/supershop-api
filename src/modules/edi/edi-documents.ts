@@ -21,6 +21,7 @@
  */
 import {
   EDIFACT_MESSAGE_TYPES,
+  addPaisa,
   ediInboundDocumentSchema,
   formatQty,
   formatTakaPlain,
@@ -375,7 +376,10 @@ function invoiceOf(segments: readonly Segment[], separators: Separators): Inboun
   const subtotalPaisa = amountOf(taxable, separators, "MOA+125");
   const vatPaisa = vat ? amountOf(vat, separators, "MOA+124") : 0;
   const total = firstQualified(money, "MOA", ["77", "86"]);
-  if (total && amountOf(total, separators, "MOA+77") !== subtotalPaisa + vatPaisa) {
+  if (
+    total &&
+    amountOf(total, separators, "MOA+77") !== addPaisa(paisa(subtotalPaisa), paisa(vatPaisa))
+  ) {
     throw new EdiDocumentError("MOA+77: the invoice total is not the taxable amount plus VAT");
   }
   const invoiceDate = businessDateOfDtm(firstQualified(header, "DTM", ["137", "3"]));
