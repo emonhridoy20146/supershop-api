@@ -25,6 +25,7 @@ import { sendActivitySms, sendMonthlyStatements } from "../modules/credit/credit
 import { chargeDue } from "../modules/credit/mandates.service";
 import { issueLastMonth } from "../modules/credit/month-invoices.service";
 import { expireAllDue } from "../modules/customers/points.service";
+import { runThrough as runLoyaltyLiability } from "../modules/accounting/loyalty-liability.service";
 import { generateDue } from "../modules/expenses/expenses.service";
 import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
 import { markdownSuggestions } from "../modules/insights/markdown";
@@ -498,6 +499,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     retryLimit: 3,
     run: async () => ({
       ...(await expireAllDue(systemContext(`job-points-expiry-${newId()}`))),
+    }),
+  },
+  {
+    name: "loyalty-liability",
+    label: "Loyalty points liability",
+    description:
+      "Measures each finished day's loyalty points as an IFRS 15 contract liability and books it (FIN-15).",
+    schedule: "40 0 * * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await runLoyaltyLiability(systemContext(`job-loyalty-liability-${newId()}`))),
     }),
   },
   {

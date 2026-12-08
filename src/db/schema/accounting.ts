@@ -8,6 +8,8 @@ import {
   JOB_RUN_STATUSES,
   OWNER_TRANSACTION_TYPES,
   SUPPLIER_PAYMENT_METHODS,
+  type LoyaltyDayInput,
+  type LoyaltyDayResult,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -542,5 +544,40 @@ export const intercompanySettlements = pgTable(
     index("intercompany_settlements_journal_entry_id_idx").on(t.journalEntryId),
     index("intercompany_settlements_created_by_idx").on(t.createdBy),
     check("intercompany_settlements_amount_ck", sql`${t.amountPaisa} > 0`),
+  ],
+);
+
+/**
+ * FIN-15 (D-205): one IFRS 15 measurement of the loyalty points liability per business day.
+ * Append-only: a day is measured once; `journal_entry_id` is null when nothing moved.
+ */
+export const loyaltyLiabilityRuns = pgTable(
+  "loyalty_liability_runs",
+  {
+    id: id(),
+    businessDate: date({ mode: "string" }).notNull(),
+    openingPoints: integer().notNull(),
+    closingPoints: integer().notNull(),
+    openingLiabilityPaisa: paisaColumn().notNull(),
+    closingLiabilityPaisa: paisaColumn().notNull(),
+    /** The day's points movements (`LoyaltyDayInput["movements"]`). */
+    movements: jsonb().$type<LoyaltyDayInput["movements"]>().notNull(),
+    /** The amounts booked (`LoyaltyDayResult` less the closing figures). */
+    result: jsonb()
+      .$type<Omit<LoyaltyDayResult, "closingPoints" | "closingLiabilityPaisa">>()
+      .notNull(),
+    expectedRedemptionBp: integer().notNull(),
+    journalEntryId: uuid().references(() => journalEntries.id, restrict),
+    createdAt: createdAt(),
+    createdBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    uniqueIndex("loyalty_liability_runs_date_uq").on(t.businessDate),
+    index("loyalty_liability_runs_journal_entry_idx").on(t.journalEntryId),
+    index("loyalty_liability_runs_created_by_idx").on(t.createdBy),
+    check(
+      "loyalty_liability_runs_amounts_ck",
+      sql`${t.openingPoints} >= 0 and ${t.closingPoints} >= 0 and ${t.openingLiabilityPaisa} >= 0 and ${t.closingLiabilityPaisa} >= 0 and ${t.expectedRedemptionBp} between 1 and 10000`,
+    ),
   ],
 );

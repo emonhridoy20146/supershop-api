@@ -22,6 +22,7 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { cashFlowRouter } from "./modules/accounting/cash-flow.routes";
+import { loyaltyLiabilityRouter } from "./modules/accounting/loyalty-liability.routes";
 import {
   recallsRouter,
   storeTicketsRouter,
@@ -336,6 +337,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/accounts", accountsRouter);
   app.use("/api/v1/journal-entries", journalEntriesRouter);
   app.use("/api/v1/cash-flow", cashFlowRouter);
+  app.use("/api/v1/loyalty-liability", loyaltyLiabilityRouter);
   app.use("/api/v1/vat", vatRouter);
   app.use("/api/v1/reports", reportsRouter);
   app.use("/api/v1/dashboard", dashboardRouter);

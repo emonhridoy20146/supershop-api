@@ -988,6 +988,13 @@
       "when": 1796720339120,
       "tag": "0140_bangla_qr_acquirer",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1796724503649,
+      "tag": "0141_loyalty_liability_runs",
+      "breakpoints": true
     }
   ]
 }
