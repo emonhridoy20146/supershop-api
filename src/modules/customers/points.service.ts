@@ -27,6 +27,7 @@ const SIGN: Readonly<Record<PointsEntryType, 1 | -1 | 0>> = {
   restore: 1,
   expire: -1,
   adjust: 0,
+  change: 0,
 };
 
 export interface PointsPosting {

@@ -59,6 +59,8 @@ import { issueNumber } from "../org/number-series.service";
 import * as overridesService from "../overrides/overrides.service";
 import { expectedCashOf, lockIfOpen, lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
 import * as returnsRepository from "./returns.repository";
+import * as rounding from "../pos/rounding.service";
+import * as changeCredit from "./change-credit";
 import * as salesRepository from "./sales.repository";
 import { get as getSale } from "./sales.service";
 
@@ -655,6 +657,22 @@ export async function writeReturn(
     createdBy: context.actor.id,
   });
   await returnsRepository.insertReturnItems(tx, itemRows);
+  // POS-27 (D-195): rounding the cash refund up costs the shop; the ledger keeps the shop's side.
+  if (plan.cashRoundingPaisa !== 0) {
+    await rounding.record(tx, [
+      {
+        id: newId(),
+        kind: "return_rounding",
+        branchId,
+        businessDate: today,
+        shiftId: shift?.id ?? null,
+        saleReturnId: body.id,
+        customerId: sale.customerId,
+        amountPaisa: -plan.cashRoundingPaisa,
+        createdBy: context.actor.id,
+      },
+    ]);
+  }
   await returnsRepository.insertReturnPromotions(
     tx,
     givenBack.map((row) => ({ saleReturnId: body.id, ...row })),
@@ -880,6 +898,13 @@ export async function voidSale(
         createdBy: context.actor.id,
       });
     }
+    // POS-27 (D-195): the cash went back, so change kept for the customer is taken back.
+    await changeCredit.reverse(tx, {
+      sale,
+      branchId,
+      businessDate: today,
+      createdBy: context.actor.id,
+    });
     await giftCardsService.restoreForVoid(tx, {
       saleId,
       branchId,

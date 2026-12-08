@@ -14,6 +14,7 @@ const SIGN: Readonly<Record<StoreCreditEntryType, 1 | -1 | 0>> = {
   spend: -1,
   restore: 1,
   adjust: 0,
+  change: 0,
   topup: 1,
   withdraw: -1,
   cashback: 1,

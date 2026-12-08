@@ -58,6 +58,8 @@ import * as fiscal from "../fiscal/fiscal.service";
 import * as funders from "../promotions/promotion-funders.service";
 import * as snapshot from "../pos/snapshot.service";
 import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
+import * as rounding from "../pos/rounding.service";
+import * as changeCredit from "./change-credit";
 import * as salesRepository from "./sales.repository";
 
 type SaleBody = z.output<typeof createSaleBodySchema>;
@@ -174,6 +176,13 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       redeemed: sale.pointsRedeemed,
       redeemedValuePaisa: sale.pointsRedeemedValuePaisa,
     },
+    changeCredit: sale.changeCreditTo
+      ? {
+          to: sale.changeCreditTo,
+          amountPaisa: sale.changeCreditPaisa,
+          points: sale.changeCreditPoints,
+        }
+      : null,
     vatRegistered: sale.vatRegistered,
     bin: sale.bin,
     pricingHash: sale.pricingHash,
@@ -768,6 +777,8 @@ export interface SaleWrite {
     readonly origin: SaleBody["origin"];
     readonly notes: string | null;
     readonly buyer: SaleBody["buyer"];
+    /** POS-27 (D-195): counter sales only. */
+    readonly changeCredit?: SaleBody["changeCredit"];
   };
   /** The wallet campaign code entered with each payment, in payment order (PRC-14). */
   readonly campaignCodes: readonly (string | null)[];
@@ -805,6 +816,14 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   });
   const vatRegistered = input.vatRegistered;
   const bin = vatRegistered ? await salesRepository.branchBin(tx, branchId) : null;
+  const kept = await changeCredit.resolve(tx, {
+    branchId,
+    customerId: body.customerId,
+    request: body.changeCredit ?? null,
+    changePaisa: totals.changePaisa,
+    offline,
+  });
+  const credit = kept.credit;
   const saleRow = {
     id: body.id,
     soldAt,
@@ -833,6 +852,9 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
     pointsEarned: result.points.earned,
     pointsRedeemed: result.points.redeemed,
     pointsRedeemedValuePaisa: result.points.redeemedValuePaisa,
+    changeCreditTo: credit?.to ?? null,
+    changeCreditPaisa: credit?.amountPaisa ?? 0,
+    changeCreditPoints: credit?.points ?? null,
     vatRegistered,
     bin,
     pricingHash: result.pricingHash,
@@ -932,6 +954,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   const reviewNotes = {
     ...(anyNegative ? { negativeStock: true } : {}),
     ...(offline && Object.keys(offlineNotes).length > 0 ? { offline: offlineNotes } : {}),
+    ...(kept.reviewNote ? { changeCredit: kept.reviewNote } : {}),
   };
   const flagged = Object.keys(reviewNotes).length > 0;
   await salesRepository.insertSale(tx, {
@@ -1070,13 +1093,21 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       roundingPaisa: totals.roundingPaisa,
       costPaisa,
       fundedPaisa: addPaisa(...result.promotions.map((applied) => paisa(applied.fundedPaisa))),
+      changeCredit: credit
+        ? {
+            account: changeCredit.CHANGE_CREDIT_ACCOUNT[credit.to],
+            amountPaisa: credit.amountPaisa,
+          }
+        : null,
     }),
   });
 
   const cashIn = addPaisa(
     ...result.payments.filter((p) => p.method === "cash").map((p) => paisa(p.amountPaisa)),
   );
-  const cashKept = subtractPaisa(cashIn, paisa(totals.changePaisa));
+  // POS-27: change kept for the customer stays in the drawer.
+  const cashChange = subtractPaisa(paisa(totals.changePaisa), paisa(credit?.amountPaisa ?? 0));
+  const cashKept = subtractPaisa(cashIn, cashChange);
   if (cashKept > 0) {
     if (!shift) throw new AppError("INTERNAL", "cash taken without a shift");
     await recordCash(tx, {
@@ -1152,6 +1183,54 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
     });
   }
 
+  if (credit && body.customerId) {
+    await changeCredit.post(tx, {
+      credit,
+      customerId: body.customerId,
+      branchId,
+      businessDate,
+      saleId: body.id,
+      offline,
+      createdBy: context.actor.id,
+    });
+  }
+  // POS-27 (D-195): the rounding ledger.
+  const saleRef = {
+    branchId,
+    businessDate,
+    shiftId: shift?.id ?? null,
+    saleId: body.id,
+    saleSoldAt: soldAt,
+    customerId: body.customerId,
+    createdBy: context.actor.id,
+  };
+  await rounding.record(tx, [
+    ...(totals.roundingPaisa === 0
+      ? []
+      : [
+          {
+            ...saleRef,
+            id: newId(),
+            kind: "sale_rounding" as const,
+            amountPaisa: totals.roundingPaisa,
+          },
+        ]),
+    ...(credit
+      ? [
+          {
+            ...saleRef,
+            id: newId(),
+            kind:
+              credit.to === "wallet"
+                ? ("change_to_wallet" as const)
+                : ("change_to_points" as const),
+            amountPaisa: credit.amountPaisa,
+            points: credit.points,
+          },
+        ]
+      : []),
+  ]);
+
   // VAT-18/19 (D-187): the fiscal receipt is written with the sale (online orders at packing).
   await fiscal.enqueue(tx, context, {
     docType: "sale",
@@ -1187,6 +1266,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       creditPaisa: totals.creditPaisa,
       methods: result.payments.map((payment) => payment.method),
       approvals: input.approvals,
+      ...(credit ? { changeCredit: credit } : {}),
       negativeStock: anyNegative,
       ...(serialResult.missing > 0 || serialResult.unknown.length > 0
         ? { serialsMissing: serialResult.missing, serialsNotInStock: serialResult.unknown }

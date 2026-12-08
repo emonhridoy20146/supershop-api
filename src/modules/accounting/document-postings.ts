@@ -55,6 +55,11 @@ export function saleLines(sale: {
   readonly costPaisa: number;
   /** PRC-19 (D-191): the promotion funders' share of the discounts, accrued with the sale. */
   readonly fundedPaisa?: number;
+  /** POS-27 (D-195): part of the change kept for the customer instead of handed back. */
+  readonly changeCredit?: {
+    readonly account: SystemAccountKey;
+    readonly amountPaisa: number;
+  } | null;
 }): PostingLine[] {
   const taken = byAccount(
     sale.payments.map((payment) => ({
@@ -63,8 +68,10 @@ export function saleLines(sale: {
     })),
   );
   const cash = taken.get("cash_tills") ?? 0;
-  if (cash > 0 || sale.changePaisa > 0) {
-    taken.set("cash_tills", subtractPaisa(paisa(cash), paisa(sale.changePaisa)));
+  const kept = sale.changeCredit?.amountPaisa ?? 0;
+  const cashChange = subtractPaisa(paisa(sale.changePaisa), paisa(kept));
+  if (cash > 0 || cashChange > 0) {
+    taken.set("cash_tills", subtractPaisa(paisa(cash), cashChange));
   }
   const lines: PostingLine[] = [...taken].map(([account, amount]) =>
     amount >= 0 ? { account, debitPaisa: amount } : { account, creditPaisa: -amount },
@@ -83,6 +90,9 @@ export function saleLines(sale: {
     lines.push({ account: "inventory", creditPaisa: sale.costPaisa, memo: "Cost of goods sold" });
   }
   lines.push(...fundingLines(sale.fundedPaisa ?? 0, "Promotion funding accrued"));
+  if (sale.changeCredit && kept > 0) {
+    lines.push({ account: sale.changeCredit.account, creditPaisa: kept, memo: "Change kept" });
+  }
   return lines;
 }
 

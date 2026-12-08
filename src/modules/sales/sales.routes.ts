@@ -9,6 +9,9 @@ import {
   reviewSaleBodySchema,
   saleReturnListQuerySchema,
   voidSaleBodySchema,
+  receiptCaptureTokenParamSchema,
+  sendEReceiptBodySchema,
+  submitReceiptCaptureBodySchema,
 } from "@supershop/shared";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
@@ -24,6 +27,7 @@ import {
 } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
+import * as eReceipts from "./e-receipts.service";
 import * as receiptsService from "./receipts.service";
 import * as returnsService from "./returns.service";
 import * as salesService from "./sales.service";
@@ -177,6 +181,19 @@ salesRouter.post(
   },
 );
 
+const eReceiptSchemas = { params: idParamSchema, body: sendEReceiptBodySchema };
+/** POS-33 (D-195): the receipt link by WhatsApp, e-mail or SMS. */
+salesRouter.post(
+  "/:id/e-receipt",
+  requireAuth(),
+  requireAnyPermission("sale.reprint", "pos.access"),
+  validate(eReceiptSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, eReceiptSchemas);
+    res.status(201).json({ data: await eReceipts.send(authedCtx(req), params.id, body) });
+  },
+);
+
 const linkSchemas = { params: idParamSchema, body: createReceiptLinkBodySchema };
 salesRouter.post(
   "/:id/receipt-link",
@@ -208,3 +225,35 @@ publicReceiptsRouter.get("/:token", shareLinkLimiter, receiptToken, async (req, 
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ data: await receiptsService.publicReceipt(params.token) });
 });
+
+/**
+ * PUBLIC (docs/06-security.md §3): /api/v1/public/receipt-captures/:token — the customer display's
+ * QR page (POS-33, D-195). The unguessable token is the credential; rate-limited per address; a
+ * capture takes one answer and closes after `receipt.captureMinutes`.
+ */
+export const publicReceiptCapturesRouter: Router = Router();
+
+const captureToken: RequestHandler = (req, _res, next) => {
+  const parsed = receiptCaptureTokenParamSchema.safeParse(req.params);
+  if (!parsed.success) throw notFound("Receipt capture");
+  req.parsed = { ...req.parsed, params: parsed.data };
+  next();
+};
+publicReceiptCapturesRouter.get("/:token", shareLinkLimiter, captureToken, async (req, res) => {
+  const { params } = input(req, { params: receiptCaptureTokenParamSchema });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await eReceipts.publicCapture(params.token) });
+});
+const submitSchemas = { body: submitReceiptCaptureBodySchema };
+publicReceiptCapturesRouter.post(
+  "/:token",
+  shareLinkLimiter,
+  validate(submitSchemas),
+  captureToken,
+  async (req, res) => {
+    const { params } = input(req, { params: receiptCaptureTokenParamSchema });
+    const { body } = input(req, submitSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await eReceipts.submitCapture(params.token, body) });
+  },
+);

@@ -1,6 +1,8 @@
 import {
+  createReceiptCaptureBodySchema,
   idParamSchema,
   idSchema,
+  roundingLedgerQuerySchema,
   posEventListQuerySchema,
   recordPosEventsBodySchema,
 } from "@supershop/shared";
@@ -12,6 +14,8 @@ import { input, validate } from "../../middleware/validate";
 import { listMeta } from "../../lib/pagination";
 import * as eventsService from "./pos-events.service";
 import * as posService from "./pos.service";
+import * as rounding from "./rounding.service";
+import * as eReceipts from "../sales/e-receipts.service";
 
 /** /api/v1/pos — what the web POS loads and looks up while ringing up bills (task 3.8). */
 export const posRouter: Router = Router();
@@ -99,5 +103,50 @@ posRouter.get(
     const { query } = input(req, eventListSchemas);
     const result = await eventsService.list(authedCtx(req), query);
     res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
+
+const captureSchemas = { body: createReceiptCaptureBodySchema };
+/** POS-33 (D-195): the customer display's QR code for the e-receipt. */
+posRouter.post(
+  "/receipt-captures",
+  requireAuth(),
+  requirePermission("pos.access"),
+  requireBranch(),
+  validate(captureSchemas),
+  async (req, res) => {
+    const { body } = input(req, captureSchemas);
+    const { capture, created } = await eReceipts.createCapture(authedCtx(req), body.id);
+    res.status(created ? 201 : 200).json({ data: capture });
+  },
+);
+
+const captureIdSchemas = { params: idParamSchema };
+posRouter.get(
+  "/receipt-captures/:id",
+  requireAuth(),
+  requirePermission("pos.access"),
+  validate(captureIdSchemas),
+  async (req, res) => {
+    const { params } = input(req, captureIdSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await eReceipts.getCapture(authedCtx(req), params.id) });
+  },
+);
+
+const roundingSchemas = { query: roundingLedgerQuerySchema };
+/** POS-27 (D-195): cash rounding and change kept for customers. */
+posRouter.get(
+  "/rounding-ledger",
+  requireAuth(),
+  requirePermission("report.cashier"),
+  validate(roundingSchemas),
+  async (req, res) => {
+    const { query } = input(req, roundingSchemas);
+    const result = await rounding.list(authedCtx(req), query);
+    res.json({
+      data: result.rows,
+      meta: { ...listMeta(query, result.total), summary: result.summary },
+    });
   },
 );

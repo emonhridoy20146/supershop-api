@@ -1,4 +1,5 @@
 import {
+  CHANGE_CREDIT_TARGETS,
   OVERRIDE_TYPES,
   POS_EVENT_TYPES,
   REFUND_CHANNEL_VALUES,
@@ -48,6 +49,7 @@ import { users } from "./users";
 export const saleStatus = pgEnum("sale_status", SALE_STATUSES);
 export const saleOrigin = pgEnum("sale_origin", SALE_ORIGINS);
 export const saleChannel = pgEnum("sale_channel", SALE_CHANNELS);
+export const changeCreditTarget = pgEnum("change_credit_target", CHANGE_CREDIT_TARGETS);
 export const salePriceSource = pgEnum("sale_price_source", SALE_PRICE_SOURCES);
 export const saleDiscountKind = pgEnum("sale_discount_kind", SALE_DISCOUNT_KINDS);
 export const saleChargeType = pgEnum("sale_charge_type", SALE_CHARGE_TYPES);
@@ -95,6 +97,10 @@ export const sales = pgTable(
     pointsEarned: integer().notNull().default(0),
     pointsRedeemed: integer().notNull().default(0),
     pointsRedeemedValuePaisa: paisaColumn().notNull().default(0),
+    /** POS-27 (D-195): change kept for the customer; `change_paisa` is all of the change. */
+    changeCreditTo: changeCreditTarget(),
+    changeCreditPaisa: paisaColumn().notNull().default(0),
+    changeCreditPoints: integer(),
     /** The VAT registration the receipt prints (VAT-02): the branch's BIN, else the business's. */
     vatRegistered: boolean().notNull(),
     bin: text(),
@@ -122,6 +128,10 @@ export const sales = pgTable(
   (t) => [
     primaryKey({ columns: [t.id, t.soldAt] }),
     check("sales_buyer_bin_ck", sql`${t.buyerBin} ~ '^[0-9]{9}([0-9]{4})?$'`),
+    check(
+      "sales_change_credit_ck",
+      sql`(${t.changeCreditTo} is null) = (${t.changeCreditPaisa} = 0) and ${t.changeCreditPaisa} >= 0 and ${t.changeCreditPaisa} <= ${t.changePaisa} and (${t.changeCreditPoints} is not null) = (${t.changeCreditTo} = 'points')`,
+    ),
     check(
       "sales_buyer_ck",
       sql`(${t.buyerName} is null) = (${t.buyerAddress} is null) and (${t.buyerBin} is null or ${t.buyerName} is not null)`,
