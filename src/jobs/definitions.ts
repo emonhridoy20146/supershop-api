@@ -2,6 +2,7 @@
  * Every background job (OPS-01, ADM-06): its schedule (cron, Asia/Dhaka), retries, and the work.
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
+import { geocodeDue } from "../modules/couriers/geocoding.service";
 import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
@@ -479,6 +480,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "* * * * *",
     retryLimit: 0,
     run: async () => deliverEdi(),
+  },
+  {
+    name: "address-geocode",
+    label: "Address reading (Barikoi)",
+    description:
+      "Every minute, reads up to 25 new delivery and courier order addresses with the geocoder into a point and admin levels, kept beside the typed address; each address is looked up once in 90 days (INT-15).",
+    schedule: "* * * * *",
+    retryLimit: 0,
+    run: async () => geocodeDue(),
   },
   {
     name: "esl-refresh",

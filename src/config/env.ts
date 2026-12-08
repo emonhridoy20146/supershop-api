@@ -156,6 +156,8 @@ const schema = z.object({
   MAPS_MODE: z.enum(["none", "fake", "google", "barikoi"]).default("none"),
   GOOGLE_MAPS_API_KEY: blankIsUnset(z.string().min(1).optional()),
   BARIKOI_API_KEY: blankIsUnset(z.string().min(1).optional()),
+  /** INT-15 (D-216): reads addresses into admin levels; works beside either map service. */
+  GEOCODER_MODE: z.enum(["none", "fake", "barikoi"]).default("none"),
 });
 
 const REQUIRED_FOR: readonly {
@@ -173,7 +175,8 @@ const REQUIRED_FOR: readonly {
     | "REDX_MODE"
     | "PAPERFLY_MODE"
     | "ECOURIER_MODE"
-    | "MAPS_MODE";
+    | "MAPS_MODE"
+    | "GEOCODER_MODE";
   readonly value: string;
   readonly needs: readonly (keyof z.infer<typeof schema>)[];
 }[] = [
@@ -269,6 +272,7 @@ const REQUIRED_FOR: readonly {
   ]),
   { key: "MAPS_MODE", value: "google", needs: ["GOOGLE_MAPS_API_KEY"] },
   { key: "MAPS_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
+  { key: "GEOCODER_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
 ];
 
 const checked = schema.superRefine((value, ctx) => {
@@ -318,6 +322,7 @@ const checked = schema.superRefine((value, ctx) => {
       "PAPERFLY_MODE",
       "ECOURIER_MODE",
       "MAPS_MODE",
+      "GEOCODER_MODE",
     ] as const) {
       if (value[key] === "fake") {
         ctx.addIssue({

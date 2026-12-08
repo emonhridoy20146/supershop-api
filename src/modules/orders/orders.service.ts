@@ -229,6 +229,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     trackingUrl: onlinePaymentsLinks.trackUrl(order.id),
     scheduleId: order.scheduleId,
     bay: order.handoverBay,
+    geocoded: order.geocoded ?? null,
     trip: await tripOf(order.tripId),
     items: items.map((item) => {
       const variant = variantOf(item.variantId);

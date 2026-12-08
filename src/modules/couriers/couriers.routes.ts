@@ -8,6 +8,7 @@ import {
   courierLocationMapListQuerySchema,
   courierLocationResolveQuerySchema,
   courierRiskCheckBodySchema,
+  geocodeAddressBodySchema,
   importCourierLocationsBodySchema,
   syncCourierLocationsBodySchema,
   courierBookingListQuerySchema,
@@ -32,6 +33,7 @@ import { storefrontLimiter, webhookLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as bookings from "./bookings.service";
 import { renderParcelLabel } from "./label-pdf";
+import * as geocoding from "./geocoding.service";
 import * as locations from "./locations.service";
 import * as maps from "./maps.service";
 import * as remittances from "./remittances.service";
@@ -169,6 +171,18 @@ couriersRouter.delete(
     const { params } = input(req, idSchemas);
     await locations.deleteMap(authedCtx(req), params.id);
     res.status(HTTP_NO_CONTENT).end();
+  },
+);
+
+// INT-15 (D-216): read a typed address into a point and admin levels.
+const geocodeSchemas = { body: geocodeAddressBodySchema };
+couriersRouter.post(
+  "/geocode",
+  requirePermission("order.view"),
+  validate(geocodeSchemas),
+  async (req, res) => {
+    const { body } = input(req, geocodeSchemas);
+    res.json({ data: await geocoding.geocode(body) });
   },
 );
 

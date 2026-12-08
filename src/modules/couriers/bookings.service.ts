@@ -274,10 +274,11 @@ export async function book(
     const cod = Math.floor(due / PAISA_PER_TAKA) * PAISA_PER_TAKA;
     // INT-14 (D-215): the courier's own city / zone / area ids for the address.
     const place = addressOf(current);
+    // INT-15 (D-216): the geocoded upazila / area fill in what the customer did not type.
     const resolved = await locations.resolve(tx, body.courier, {
       district: place.district ?? "",
-      upazila: place.upazila,
-      area: place.area,
+      upazila: place.upazila ?? current.geocoded?.upazila ?? null,
+      area: place.area ?? current.geocoded?.area ?? null,
     });
     if (resolved.missing.length > 0) {
       throw ruleError(

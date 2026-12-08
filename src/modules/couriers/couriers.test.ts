@@ -23,6 +23,7 @@ import {
 import { devOutbox } from "../sms/provider";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
 import { trackDue } from "./bookings.service";
+import { geocodeDue } from "./geocoding.service";
 
 const app = createApp();
 const WEBHOOK_SECRET = "test-courier-webhook-secret-0001";
@@ -623,27 +624,21 @@ describe("courier locations and the phone risk check (INT-13, INT-14, D-215)", (
       { roles: ["warehouse"], branchIds: [s.shop.branch.id] },
       s.shop.branch.id,
     );
-    const refused = await request(app)
-      .post(`${API}/bookings`)
-      .set(keeper.headers)
-      .send({
-        id: newId(),
-        orderId: packed.id,
-        courier: "pathao",
-        weightGrams: 900,
-        acceptRisk: true,
-      });
+    const refused = await request(app).post(`${API}/bookings`).set(keeper.headers).send({
+      id: newId(),
+      orderId: packed.id,
+      courier: "pathao",
+      weightGrams: 900,
+      acceptRisk: true,
+    });
     expect(refused.status).toBe(403);
-    const accepted = await request(app)
-      .post(`${API}/bookings`)
-      .set(s.owner.headers)
-      .send({
-        id: newId(),
-        orderId: packed.id,
-        courier: "pathao",
-        weightGrams: 900,
-        acceptRisk: true,
-      });
+    const accepted = await request(app).post(`${API}/bookings`).set(s.owner.headers).send({
+      id: newId(),
+      orderId: packed.id,
+      courier: "pathao",
+      weightGrams: 900,
+      acceptRisk: true,
+    });
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
     expect(accepted.body.data).toMatchObject({
       status: "booked",
@@ -659,5 +654,49 @@ describe("courier locations and the phone risk check (INT-13, INT-14, D-215)", (
       rule: "COURIER_LOCATION_UNMAPPED",
       missing: ["city", "zone"],
     });
+  });
+});
+
+describe("address geocoding with admin levels (INT-15, D-216)", () => {
+  it("reads an address once, keeps it beside the typed address and never over it", async () => {
+    const s = await courierShop();
+    await enableCouriers(s);
+    const tag = newId().slice(-6);
+    const address = `House ${tag}, Road 3, Mirpur 10, Dhaka`;
+    const first = await request(app)
+      .post("/api/v1/couriers/geocode")
+      .set(s.owner.headers)
+      .send({ address });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data).toMatchObject({
+      cached: false,
+      result: { provider: "fake", district: "Dhaka", upazila: "Mirpur", postcode: "1216" },
+    });
+    const again = await request(app)
+      .post("/api/v1/couriers/geocode")
+      .set(s.owner.headers)
+      .send({ address: `  house ${tag},road 3, MIRPUR 10,  dhaka ` });
+    expect(again.body.data.cached).toBe(true);
+    const unknown = await request(app)
+      .post("/api/v1/couriers/geocode")
+      .set(s.owner.headers)
+      .send({ address: `Nowhere ${tag}` });
+    expect(unknown.body.data).toEqual({ result: null, cached: false });
+
+    const placed = await s.checkout();
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    const orderId = placed.body.data.id as string;
+    // The job reads 25 orders a run, oldest first: run until this one has been read.
+    const read = async (runs: number): Promise<void> => {
+      const order = await s.order(orderId);
+      if (order.geocoded !== null || runs === 0) return;
+      await geocodeDue();
+      await read(runs - 1);
+    };
+    await read(40);
+    const order = await s.order(orderId);
+    expect(order.geocoded).toMatchObject({ upazila: "Mirpur", area: "Mirpur 10" });
+    // The typed address, which the order was priced on, is untouched.
+    expect(order.address).not.toHaveProperty("upazila");
   });
 });

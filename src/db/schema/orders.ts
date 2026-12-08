@@ -24,6 +24,7 @@ import {
   RIDER_TRIP_STATUSES,
   MASKED_CALL_DIRECTIONS,
   MASKED_CALL_STATUSES,
+  type GeocodedAddressDto,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -307,6 +308,12 @@ export const orders = pgTable(
     routePosition: smallint(),
     /** ONL-27 (D-209): the bay a packed order waits in for its rider. */
     handoverBay: text(),
+    /**
+     * INT-15 (D-216): the address as the geocoder read it, beside (never over) the typed one;
+     * set by the `address-geocode` job, which tries each order once.
+     */
+    geocoded: jsonb().$type<GeocodedAddressDto>(),
+    geocodeAttemptedAt: timestamptz(),
     /** ONL-28 (D-209): the rider trip that carries it. */
     tripId: uuid().references((): AnyPgColumn => riderTrips.id, restrict),
     /** ONL-17: the scheduled order that placed it. */

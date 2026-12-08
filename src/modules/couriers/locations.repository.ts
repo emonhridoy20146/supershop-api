@@ -224,8 +224,10 @@ export async function recentPlaces(database: DbOrTx, since: Date) {
   const rows = await rowsOf(
     database,
     sql`
-    select o.address->>'district' as district, nullif(o.address->>'upazila', '') as upazila,
-      nullif(o.address->>'area', '') as area, count(*)::int as orders
+    select o.address->>'district' as district,
+      coalesce(nullif(o.address->>'upazila', ''), nullif(o.geocoded->>'upazila', '')) as upazila,
+      coalesce(nullif(o.address->>'area', ''), nullif(o.geocoded->>'area', '')) as area,
+      count(*)::int as orders
     from orders o
     where o.fulfilment = 'courier' and o.created_at >= ${since.toISOString()}::timestamptz
       and coalesce(o.address->>'district', '') <> ''
