@@ -257,6 +257,7 @@ import {
   creditAccountsRouter,
   creditProvisionsRouter,
   creditReportsRouter,
+  creditMonthInvoicesRouter,
 } from "./modules/credit/credit.routes";
 import { customerPaymentsRouter } from "./modules/credit/collections.routes";
 import { shiftsRouter } from "./modules/shifts/shifts.routes";
@@ -386,6 +387,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/otb-budgets", otbBudgetsRouter);
   app.use("/api/v1/display-playlists", displayPlaylistsRouter);
   app.use("/api/v1/display-plays", displayPlaysRouter);
+  app.use("/api/v1/credit-month-invoices", creditMonthInvoicesRouter);
   app.use("/api/v1/allocation-plans", allocationPlansRouter);
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);

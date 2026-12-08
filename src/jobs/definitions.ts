@@ -22,6 +22,7 @@ import { sendOwnerDailySummary } from "../modules/sms/sms.service";
 import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
 import { sendActivitySms, sendMonthlyStatements } from "../modules/credit/credit-notify.service";
+import { issueLastMonth } from "../modules/credit/month-invoices.service";
 import { expireAllDue } from "../modules/customers/points.service";
 import { generateDue } from "../modules/expenses/expenses.service";
 import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
@@ -168,6 +169,17 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "30 9 1 * *",
     retryLimit: 3,
     run: async () => ({ ...(await sendMonthlyStatements()) }),
+  },
+  {
+    name: "credit-month-invoices",
+    label: "Monthly consolidated credit invoices",
+    description:
+      "On the 1st, issues last month's consolidated invoice to each credit account of the chosen types that bought on credit (CRD-23).",
+    schedule: "10 9 1 * *",
+    retryLimit: 3,
+    run: async () => ({
+      ...(await issueLastMonth(systemContext(`job:credit-month-invoices:${newId()}`))),
+    }),
   },
   {
     name: "order-delays",

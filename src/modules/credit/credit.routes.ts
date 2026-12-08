@@ -1,4 +1,6 @@
 import {
+  createCreditMonthInvoiceBodySchema,
+  creditMonthInvoiceListQuerySchema,
   creditLimitReviewQuerySchema,
   changeCreditLimitBodySchema,
   changeCreditStatusBodySchema,
@@ -34,6 +36,10 @@ import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
 import * as reportsService from "./credit-reports.service";
 import * as limitReview from "./limit-review.service";
+import { monthInvoiceFileName, renderMonthInvoicePdf } from "./month-invoice-pdf";
+import * as monthInvoices from "./month-invoices.service";
+import { db } from "../../db/client";
+import { findBusiness } from "../org/business.repository";
 import * as provisionsService from "./provisions.service";
 import { renderStatementPdf, statementFileName } from "./statement-pdf";
 
@@ -352,5 +358,60 @@ creditProvisionsRouter.post(
     const { body } = input(req, provisionPostSchemas);
     const result = await provisionsService.post(authedCtx(req), body);
     res.status(result.created ? 201 : 200).json({ data: result.provision });
+  },
+);
+
+/** /api/v1/credit-month-invoices — monthly consolidated credit invoices (CRD-23, D-199). */
+export const creditMonthInvoicesRouter: Router = Router();
+creditMonthInvoicesRouter.use(requireAuth());
+
+const monthListSchemas = { query: creditMonthInvoiceListQuerySchema };
+creditMonthInvoicesRouter.get(
+  "/",
+  requirePermission("credit.view"),
+  validate(monthListSchemas),
+  async (req, res) => {
+    const { query } = input(req, monthListSchemas);
+    const result = await monthInvoices.list(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
+
+creditMonthInvoicesRouter.get(
+  "/:id",
+  requirePermission("credit.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await monthInvoices.get(authedCtx(req), params.id) });
+  },
+);
+
+creditMonthInvoicesRouter.get(
+  "/:id/invoice.pdf",
+  requirePermission("credit.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const invoice = await monthInvoices.get(authedCtx(req), params.id);
+    const shop = await findBusiness(db);
+    const pdf = await renderMonthInvoicePdf(invoice, {
+      name: shop?.name ?? "",
+      address: shop?.address ?? null,
+      bin: shop?.bin ?? null,
+    });
+    sendPdf(res, pdf, monthInvoiceFileName(invoice));
+  },
+);
+
+const monthIssueSchemas = { body: createCreditMonthInvoiceBodySchema };
+creditMonthInvoicesRouter.post(
+  "/",
+  requirePermission("credit.account.manage"),
+  validate(monthIssueSchemas),
+  async (req, res) => {
+    const { body } = input(req, monthIssueSchemas);
+    const { invoice, created } = await monthInvoices.issue(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: invoice });
   },
 );
