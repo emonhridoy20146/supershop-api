@@ -21,7 +21,7 @@ import {
 import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import { orderProposals, products, variants } from "../../db/schema";
+import { orderProposals } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
@@ -36,7 +36,7 @@ import {
 } from "../inventory/scope";
 import { reorderCandidates } from "../insights/reorder";
 import { getSetting } from "../org/settings.service";
-import { supplierRefs, userRefs } from "./common";
+import { supplierRefs, userRefs, variantRefs } from "./common";
 import * as repository from "./order-proposals.repository";
 import { proposeLine, type ProposalSettings } from "./proposal-math";
 import * as orders from "./purchase-orders.service";
@@ -85,20 +85,6 @@ function wasteBpOf(facts: repository.VariantFacts | undefined): number {
 }
 
 // DTOs ---------------------------------------------------------------------------------------
-
-async function variantRefs(database: DbOrTx, ids: readonly string[]) {
-  if (ids.length === 0) return new Map<string, { id: string; sku: string; name: string }>();
-  const rows = await database
-    .select({
-      id: variants.id,
-      sku: variants.sku,
-      name: sql<string>`${products.name} || case when ${variants.name} = 'Standard' then '' else ' — ' || ${variants.name} end`,
-    })
-    .from(variants)
-    .innerJoin(products, eq(products.id, variants.productId))
-    .where(inArray(variants.id, [...ids]));
-  return new Map(rows.map((row) => [row.id, row]));
-}
 
 function lineCost(line: LineRow): number | null {
   const qty = line.finalQtyMilli ?? line.proposedQtyMilli;

@@ -932,6 +932,13 @@
       "when": 1796701354724,
       "tag": "0132_order_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1796704039753,
+      "tag": "0133_open_to_buy",
+      "breakpoints": true
     }
   ]
 }

@@ -255,3 +255,18 @@ export function listBranchScope(
   const scope = context.actor.branchIds;
   return scope === "all" ? "all" : [...scope];
 }
+
+/** SKU and display name ("Product — Variant") of each variant. */
+export async function variantRefs(database: DbOrTx, ids: readonly string[]) {
+  if (ids.length === 0) return new Map<string, { id: string; sku: string; name: string }>();
+  const rows = await database
+    .select({
+      id: variants.id,
+      sku: variants.sku,
+      name: sql<string>`${products.name} || case when ${variants.name} = 'Standard' then '' else ' — ' || ${variants.name} end`,
+    })
+    .from(variants)
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(inArray(variants.id, [...ids]));
+  return new Map(rows.map((row) => [row.id, row]));
+}

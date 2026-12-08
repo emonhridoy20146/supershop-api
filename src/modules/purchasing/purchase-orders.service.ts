@@ -52,6 +52,7 @@ import {
   userRefs,
 } from "./common";
 import type { PurchaseOrderDocument } from "./purchase-order-pdf";
+import * as openToBuy from "./open-to-buy.service";
 import * as ordersRepository from "./purchase-orders.repository";
 import type { PurchaseOrderItemRow, PurchaseOrderRow } from "./purchase-orders.repository";
 import { sellerIdentity } from "../org/seller-identity";
@@ -526,6 +527,8 @@ export async function approve(
         { warnings },
       );
     }
+    // PUR-15 (D-194): an order past an open-to-buy budget is held.
+    const otbBreaches = await openToBuy.enforce(tx, context, current, options.acknowledgeWarnings);
     // WFL-01 (D-164): an approval rule may ask for more levels before the order is approved.
     const gated = await workflow.gate(
       tx,
@@ -561,6 +564,7 @@ export async function approve(
           lineNo: warning.lineNo,
           kind: warning.kind,
         })),
+        otbBreaches,
       },
     });
     return updated;
