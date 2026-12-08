@@ -10,6 +10,8 @@ import {
   postJson,
   redact,
   text,
+  type AgreementCheck,
+  type AgreementProvider,
   type GatewayProvider,
   type PaymentCheck,
   type RefundResult,
@@ -97,9 +99,115 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
     };
   }
 
+  /**
+   * CRD-20 (D-202): tokenized agreements. Set-up: create (mode 0000), the customer confirms at
+   * bKash, execute gives the agreement id. Charge: create with the agreement (mode 0001) and
+   * execute at once — completing without the customer needs bKash's direct-charge permission;
+   * otherwise bKash's status answer says it is not done and the charge counts as failed.
+   */
+  const agreements: AgreementProvider = {
+    async createAgreement(request) {
+      const answer = await call("/create", {
+        mode: "0000",
+        payerReference: request.payerReference,
+        callbackURL: request.returnUrl,
+      });
+      const paymentId = text(answer.paymentID);
+      const url = text(answer.bkashURL);
+      if (text(answer.statusCode) !== OK || paymentId === "" || url === "") {
+        throw new GatewayUnavailableError(
+          "bKash",
+          `refused the agreement (${text(answer.statusCode) || "no code"})`,
+        );
+      }
+      return { providerPaymentId: paymentId, redirectUrl: url };
+    },
+    async completeAgreement(input): Promise<AgreementCheck> {
+      const paymentId = input.providerPaymentId ?? input.params.paymentID ?? "";
+      if (paymentId === "") return { status: "failed", reason: "No bKash agreement", raw: {} };
+      if (input.params.status && input.params.status !== "success") {
+        return {
+          status: "failed",
+          reason: input.params.status === "cancel" ? "Cancelled at bKash" : "Failed at bKash",
+          raw: {},
+        };
+      }
+      const executed = await call("/execute", { paymentID: paymentId });
+      const raw = redact(executed);
+      const agreementId = text(executed.agreementID);
+      if (text(executed.agreementStatus) === "Completed" && agreementId !== "") {
+        return {
+          status: "active",
+          agreementId,
+          payer: text(executed.customerMsisdn) || null,
+          raw,
+        };
+      }
+      if (NOT_DONE.has(text(executed.agreementStatus))) return { status: "pending", raw };
+      return {
+        status: "failed",
+        reason:
+          text(executed.statusMessage) ||
+          text(executed.errorMessage) ||
+          "bKash did not confirm the agreement",
+        raw,
+      };
+    },
+    async charge(request) {
+      const created = await call("/create", {
+        mode: "0001",
+        payerReference: request.payerReference,
+        callbackURL: request.returnUrl,
+        agreementID: request.agreementId,
+        amount: formatTakaPlain(paisa(request.amountPaisa)),
+        currency: "BDT",
+        intent: "sale",
+        merchantInvoiceNumber: request.reference,
+      });
+      const paymentId = text(created.paymentID);
+      if (text(created.statusCode) !== OK || paymentId === "") {
+        return {
+          providerPaymentId: null,
+          check: {
+            status: "failed",
+            reason:
+              text(created.statusMessage) ||
+              text(created.errorMessage) ||
+              "bKash refused the charge",
+            raw: redact(created),
+          },
+        };
+      }
+      const executed = check(await call("/execute", { paymentID: paymentId }), request.reference);
+      if (executed.status === "paid") return { providerPaymentId: paymentId, check: executed };
+      const status = check(
+        await call("/payment/status", { paymentID: paymentId }),
+        request.reference,
+      );
+      // Not completed straight away: without the customer it will not be.
+      return {
+        providerPaymentId: paymentId,
+        check:
+          status.status === "pending"
+            ? { status: "failed", reason: "bKash did not complete the charge", raw: status.raw }
+            : status,
+      };
+    },
+    async cancelAgreement(agreementId) {
+      const answer = await call("/agreement/cancel", { agreementID: agreementId });
+      if (text(answer.statusCode) !== OK && text(answer.agreementStatus) !== "Cancelled") {
+        throw new GatewayUnavailableError(
+          "bKash",
+          `did not cancel the agreement (${text(answer.statusCode) || "no code"})`,
+        );
+      }
+    },
+  };
+
   return {
     name: "bkash",
     mode: config.mode,
+    agreements,
     async createCheckout(request) {
       const answer = await call("/create", {
         mode: "0011",

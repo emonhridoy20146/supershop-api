@@ -1,5 +1,8 @@
 import {
+  cancelCreditMandateBodySchema,
+  createCreditMandateBodySchema,
   createCreditTransferClaimBodySchema,
+  idSchema,
   startCreditRepaymentBodySchema,
   statementTokenParamSchema,
 } from "@supershop/shared";
@@ -9,6 +12,8 @@ import { sendPdf } from "../../lib/pdf";
 import { shareLinkLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import { publicStatement } from "./credit-notify.service";
+import { z } from "zod";
+import * as mandates from "./mandates.service";
 import * as repayments from "./repayments.service";
 import { renderStatementPdf, statementFileName } from "./statement-pdf";
 
@@ -20,7 +25,7 @@ import { renderStatementPdf, statementFileName } from "./statement-pdf";
 export const publicStatementsRouter: Router = Router();
 
 const statementToken: RequestHandler = (req, _res, next) => {
-  const parsed = statementTokenParamSchema.safeParse(req.params);
+  const parsed = statementTokenParamSchema.safeParse({ token: req.params.token });
   if (!parsed.success) throw notFound("Statement");
   req.parsed = { params: parsed.data };
   next();
@@ -78,5 +83,39 @@ publicStatementsRouter.post(
     const result = await repayments.claimFromStatement(params.token, body, req.requestId);
     res.setHeader("Cache-Control", "private, no-store");
     res.status(result.created ? 201 : 200).json({ data: result.page });
+  },
+);
+
+// CRD-20 (D-202): bKash auto-debit set up and cancelled from the statement link.
+
+const mandateSchemas = { params: statementTokenParamSchema, body: createCreditMandateBodySchema };
+publicStatementsRouter.post(
+  "/:token/auto-debit",
+  shareLinkLimiter,
+  statementToken,
+  validate(mandateSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, mandateSchemas);
+    const result = await mandates.createFromStatement(params.token, body, req.requestId);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.status(result.created ? 201 : 200).json({ data: result.mandate });
+  },
+);
+
+const mandateCancelSchemas = {
+  params: z.strictObject({ token: statementTokenParamSchema.shape.token, id: idSchema }),
+  body: cancelCreditMandateBodySchema,
+};
+publicStatementsRouter.post(
+  "/:token/auto-debit/:id/cancel",
+  shareLinkLimiter,
+  statementToken,
+  validate(mandateCancelSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, mandateCancelSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({
+      data: await mandates.cancelFromStatement(params.token, params.id, body.reason, req.requestId),
+    });
   },
 );

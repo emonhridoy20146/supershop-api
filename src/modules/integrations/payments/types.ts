@@ -64,9 +64,55 @@ export type RefundResult =
   | { readonly status: "processing"; readonly providerRef: string | null }
   | { readonly status: "failed"; readonly error: string };
 
+/**
+ * CRD-20 (D-202): a standing agreement that lets the shop charge the customer's wallet without
+ * them at the checkout (bKash tokenized agreement; the merchant needs bKash's direct-charge
+ * permission for the charge to complete without the customer).
+ */
+export interface AgreementRequest {
+  /** Our reference for the set-up (the agreement row's). */
+  readonly reference: string;
+  readonly returnUrl: string;
+  /** The customer's phone or our customer code, shown to bKash as the payer reference. */
+  readonly payerReference: string;
+}
+
+export type AgreementCheck =
+  | {
+      readonly status: "active";
+      readonly agreementId: string;
+      /** The paying wallet number as the gateway gives it (masked before it is stored). */
+      readonly payer: string | null;
+      readonly raw: Record<string, unknown>;
+    }
+  | { readonly status: "pending"; readonly raw: Record<string, unknown> }
+  | { readonly status: "failed"; readonly reason: string; readonly raw: Record<string, unknown> };
+
+export interface AgreementChargeRequest {
+  readonly agreementId: string;
+  /** The repayment attempt's reference (merchant invoice number). */
+  readonly reference: string;
+  readonly amountPaisa: number;
+  readonly returnUrl: string;
+  readonly payerReference: string;
+}
+
+export interface AgreementProvider {
+  createAgreement(request: AgreementRequest): Promise<CheckoutResult>;
+  /** After the customer comes back from confirming it: execute and confirm with the gateway. */
+  completeAgreement(input: CompleteInput): Promise<AgreementCheck>;
+  /** Charges the wallet; answers with the gateway's own status of the payment. */
+  charge(
+    request: AgreementChargeRequest,
+  ): Promise<{ readonly providerPaymentId: string | null; readonly check: PaymentCheck }>;
+  cancelAgreement(agreementId: string): Promise<void>;
+}
+
 export interface GatewayProvider {
   readonly name: PaymentGateway;
   readonly mode: "fake" | "sandbox" | "live";
+  /** CRD-20: present where the gateway takes standing agreements (bKash). */
+  readonly agreements?: AgreementProvider;
   createCheckout(request: CheckoutRequest): Promise<CheckoutResult>;
   /**
    * After the customer comes back, or a notification arrives: finish the payment where the

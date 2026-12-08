@@ -965,6 +965,74 @@ export async function startCreditRepayment(
   return row;
 }
 
+/**
+ * CRD-20 (D-202): charges a customer's bKash agreement for their dues. The attempt is written
+ * first, then charged; bKash's own answer is applied as for any repayment (booked, or failed).
+ * Returns the attempt as it ended.
+ */
+export async function chargeUnderAgreement(
+  charge: RepaymentStart & { readonly mandateId: string; readonly agreementId: string },
+  now = new Date(),
+): Promise<IntentRow> {
+  const gateway = charge.provider as PaymentGateway;
+  const reference = newReference();
+  await db.transaction(async (tx) => {
+    await repository.insertIntent(tx, {
+      id: charge.id,
+      provider: charge.provider,
+      purpose: "credit_repayment",
+      branchId: charge.branchId,
+      customerId: charge.customerId,
+      mandateId: charge.mandateId,
+      amountPaisa: charge.amountPaisa,
+      status: "created",
+      reference,
+      expiresAt: new Date(now.getTime() + DEFAULT_PAY_MINUTES * MS_PER_MINUTE),
+    });
+    await audit.record(tx, systemContext(`auto-debit:${charge.mandateId}`), {
+      action: "payment_intent.created",
+      entityType: "payment_intent",
+      entityId: charge.id,
+      branchId: charge.branchId,
+      after: {
+        provider: charge.provider,
+        purpose: "credit_repayment",
+        mandateId: charge.mandateId,
+        amountPaisa: charge.amountPaisa,
+      },
+    });
+  });
+  const agreements = gatewayOf(gateway)?.agreements;
+  try {
+    if (!agreements) throw new GatewayUnavailableError(gateway, "takes no agreements here");
+    const answer = await agreements.charge({
+      agreementId: charge.agreementId,
+      reference,
+      amountPaisa: charge.amountPaisa,
+      returnUrl: returnUrl(gateway, reference),
+      payerReference: charge.customer.phone || charge.description,
+    });
+    if (answer.providerPaymentId) {
+      await db.transaction((tx) =>
+        repository.updateIntent(tx, charge.id, { providerPaymentId: answer.providerPaymentId }),
+      );
+    }
+    await settle(charge.id, answer.check, "provider_query", now);
+  } catch (error) {
+    if (!(error instanceof GatewayUnavailableError)) throw error;
+    logger.warn({ intentId: charge.id, reason: error.message }, "auto-debit charge not made");
+    await settle(
+      charge.id,
+      { status: "failed", reason: error.message, raw: {} },
+      "provider_query",
+      now,
+    );
+  }
+  const row = await repository.findIntent(db, charge.id);
+  if (!row) throw notFound("Payment");
+  return row;
+}
+
 async function openRepaymentCheckout(
   start: RepaymentStart,
   reference: string,

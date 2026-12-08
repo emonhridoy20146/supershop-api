@@ -20,8 +20,10 @@ import {
   text,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { cashAccounts } from "./accounting";
+import { creditMandates } from "./credit-repayments";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { customers } from "./customers";
 import { orders } from "./orders";
@@ -58,6 +60,8 @@ export const paymentIntents = pgTable(
     terminalId: uuid().references(() => terminals.id, restrict),
     orderId: uuid().references(() => orders.id, restrict),
     customerId: uuid().references(() => customers.id, restrict),
+    /** CRD-20 (D-202): the auto-debit agreement this charge was taken under. */
+    mandateId: uuid().references((): AnyPgColumn => creditMandates.id, restrict),
     /** The bill (POS) or the order's sale (online) that used it. */
     saleId: uuid(),
     amountPaisa: paisaColumn().notNull(),
@@ -98,6 +102,7 @@ export const paymentIntents = pgTable(
     index("payment_intents_order_id_idx").on(t.orderId),
     index("payment_intents_terminal_id_idx").on(t.terminalId),
     index("payment_intents_customer_id_idx").on(t.customerId),
+    index("payment_intents_mandate_id_idx").on(t.mandateId),
     index("payment_intents_confirmed_by_idx").on(t.confirmedBy),
     index("payment_intents_created_by_idx").on(t.createdBy),
     index("payment_intents_settlement_id_idx").on(t.settlementId),

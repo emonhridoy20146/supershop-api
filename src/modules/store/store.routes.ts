@@ -1,4 +1,6 @@
 import {
+  cancelCreditMandateBodySchema,
+  createCreditMandateBodySchema,
   createCreditTransferClaimBodySchema,
   startCreditRepaymentBodySchema,
   ownConsentBodySchema,
@@ -17,6 +19,7 @@ import {
 } from "@supershop/shared";
 import { Router } from "express";
 import * as messaging from "../messaging/messaging.service";
+import * as mandates from "../credit/mandates.service";
 import * as repayments from "../credit/repayments.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
@@ -181,6 +184,36 @@ storeRouter.post(
     const customerId = await checkout.customerOf(context);
     const result = await repayments.claimFromApp(context, customerId, body);
     res.status(result.created ? 201 : 200).json({ data: result.page });
+  },
+);
+
+// CRD-20 (D-202): bKash auto-debit of the dues, set up and cancelled by the customer.
+const autoDebitSchemas = { body: createCreditMandateBodySchema };
+storeRouter.post(
+  "/credit/auto-debit",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(autoDebitSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { body } = input(req, autoDebitSchemas);
+    const customerId = await checkout.customerOf(context);
+    const result = await mandates.createMandate(context, customerId, "app", body);
+    res.status(result.created ? 201 : 200).json({ data: result.mandate });
+  },
+);
+
+const autoDebitCancelSchemas = { params: idParamSchema, body: cancelCreditMandateBodySchema };
+storeRouter.post(
+  "/credit/auto-debit/:id/cancel",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(autoDebitCancelSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { params, body } = input(req, autoDebitCancelSchemas);
+    const customerId = await checkout.customerOf(context);
+    res.json({ data: await mandates.cancelOwn(context, customerId, params.id, body.reason) });
   },
 );
 

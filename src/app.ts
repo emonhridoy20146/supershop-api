@@ -280,6 +280,7 @@ import {
   creditTransferClaimsRouter,
   publicCreditRepaymentsRouter,
 } from "./modules/credit/repayments.routes";
+import { creditMandatesRouter, publicAutoDebitRouter } from "./modules/credit/mandates.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 
@@ -393,6 +394,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/display-plays", displayPlaysRouter);
   app.use("/api/v1/credit-month-invoices", creditMonthInvoicesRouter);
   app.use("/api/v1/credit-transfer-claims", creditTransferClaimsRouter);
+  app.use("/api/v1/credit-mandates", creditMandatesRouter);
   app.use("/api/v1/allocation-plans", allocationPlansRouter);
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);
@@ -522,6 +524,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/public/receipt-captures", publicReceiptCapturesRouter);
   app.use("/api/v1/public/statements", publicStatementsRouter);
   app.use("/api/v1/public/credit-repayments", publicCreditRepaymentsRouter);
+  app.use("/api/v1/public/auto-debit", publicAutoDebitRouter);
   app.use("/api/v1/public/feedback", publicFeedbackRouter);
   app.use("/api/v1/public/gift-cards", publicGiftCardsRouter);
   app.use("/api/v1/public/unsubscribe", publicUnsubscribeRouter);

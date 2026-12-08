@@ -43,6 +43,7 @@ import { getSetting } from "../org/settings.service";
 import { shopName } from "../sms/sms.service";
 import { customerOfStatementLink } from "./credit-notify.service";
 import * as ledgerRepository from "./credit-ledger.repository";
+import { autoDebitOf } from "./mandates.service";
 import { bookRemotePayment, lockOwed, repaymentBranchOf } from "./remote-payments";
 import * as repository from "./repayments.repository";
 import type { ClaimListed } from "./repayments.repository";
@@ -139,6 +140,7 @@ async function pageOf(customerId: string): Promise<CreditRepaymentPageDto> {
     claims: (await Promise.all(claims.map(claimDto))).map(
       ({ customer: _customer, decidedBy: _decidedBy, ...claim }) => claim,
     ),
+    autoDebit: await autoDebitOf(customerId, branchId),
   };
 }
 

@@ -22,6 +22,7 @@ import { sendOwnerDailySummary } from "../modules/sms/sms.service";
 import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
 import { sendActivitySms, sendMonthlyStatements } from "../modules/credit/credit-notify.service";
+import { chargeDue } from "../modules/credit/mandates.service";
 import { issueLastMonth } from "../modules/credit/month-invoices.service";
 import { expireAllDue } from "../modules/customers/points.service";
 import { generateDue } from "../modules/expenses/expenses.service";
@@ -180,6 +181,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     run: async () => ({
       ...(await issueLastMonth(systemContext(`job:credit-month-invoices:${newId()}`))),
     }),
+  },
+  {
+    name: "credit-auto-debit",
+    label: "bKash auto-debit of credit dues",
+    description:
+      "Charges each active bKash agreement what has fallen due, up to its cap, from its day of the month; a failed charge is tried again on the next days (CRD-20).",
+    schedule: "40 10 * * *",
+    retryLimit: 0,
+    run: async () => ({ ...(await chargeDue()) }),
   },
   {
     name: "order-delays",
