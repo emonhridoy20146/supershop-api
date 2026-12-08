@@ -182,6 +182,7 @@ import {
   webhooksRouter,
 } from "./modules/messaging/messaging.routes";
 import { doNotCallRouter } from "./modules/messaging/do-not-call.routes";
+import { ediPartnerRouter, ediRouter } from "./modules/edi/edi.routes";
 import { productionRouter, recipesRouter } from "./modules/production/production.routes";
 import {
   dockAppointmentsRouter,
@@ -498,6 +499,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/documents", documentsRouter);
   app.use("/api/v1/messages", messagesRouter);
   app.use("/api/v1/do-not-call", doNotCallRouter);
+  app.use("/api/v1/edi", ediRouter);
+  app.use("/api/v1/edi-partner", ediPartnerRouter);
   app.use("/api/v1/consents", consentsRouter);
   app.use("/api/v1/push-devices", pushDevicesRouter);
   app.use("/api/v1/tiers", tiersRouter);

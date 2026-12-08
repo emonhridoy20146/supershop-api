@@ -13,6 +13,7 @@ import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import { auditHash, auditSnapshot, GENESIS_HASH, type AuditHashFields } from "./audit-hash";
 import * as auditRepository from "./audit.repository";
 import { enqueue as enqueueWebhooks } from "../platform/webhook-outbox";
+import { enqueueEdi } from "../edi/edi-outbox";
 
 export interface AuditEntry {
   readonly action: AuditAction;
@@ -75,6 +76,8 @@ export async function record(tx: Tx, context: RequestContext, entry: AuditEntry)
     at,
     data: fields.after,
   });
+  // SRM-12 (D-213): orders, cancellations and receipt advice for suppliers on EDI.
+  await enqueueEdi(tx, { action: fields.action, entityId: fields.entityId, at });
 }
 
 type ListRow = Awaited<ReturnType<typeof auditRepository.listEntries>>["rows"][number];

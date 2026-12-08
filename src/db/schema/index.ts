@@ -50,3 +50,4 @@ export * from "./e-receipts";
 export * from "./display-ads";
 export * from "./credit-month-invoices";
 export * from "./credit-repayments";
+export * from "./edi";

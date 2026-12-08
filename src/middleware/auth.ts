@@ -54,6 +54,7 @@ const API_KEY_CLOSED_PREFIXES = [
   "/api/v1/webhook-endpoints",
   "/api/v1/feature-flags",
   "/api/v1/impersonation",
+  "/api/v1/edi",
 ] as const;
 
 function closedToApiKeys(url: string): boolean {

@@ -76,6 +76,8 @@ export interface SendInput {
   readonly body: string;
   /** Current secret first; a lapsing previous one second. */
   readonly secrets: readonly string[];
+  /** Default `application/json`; EDI sends EDIFACT as `application/edifact` (D-213). */
+  readonly contentType?: string;
 }
 
 export interface SendResult {
@@ -111,7 +113,7 @@ export async function send(input: SendInput, now: Date = new Date()): Promise<Se
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
-        "content-type": "application/json",
+        "content-type": input.contentType ?? "application/json",
         "user-agent": USER_AGENT,
         [WEBHOOK_EVENT_HEADER]: input.event,
         [WEBHOOK_DELIVERY_HEADER]: input.deliveryId,

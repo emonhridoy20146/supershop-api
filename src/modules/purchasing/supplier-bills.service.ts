@@ -31,6 +31,7 @@ import {
   type SupplierAgeingDto,
   type SupplierBillDto,
   type SupplierInvoiceDto,
+  type SupplierInvoiceSource,
   type billListQuerySchema,
   type decideSupplierInvoiceBodySchema,
   type submitSupplierInvoiceBodySchema,
@@ -446,7 +447,7 @@ export async function recordInvoice(
   context: AuthedContext,
   supplierId: string | null,
   body: z.output<typeof submitSupplierInvoiceBodySchema>,
-  source: "portal" | "staff",
+  source: SupplierInvoiceSource,
 ): Promise<{ invoice: SupplierInvoiceDto; created: boolean }> {
   const existing = await findInvoice(db, body.id);
   if (existing) {
@@ -535,7 +536,7 @@ export async function recordInvoice(
       createdBy: context.actor.id,
     });
     if (body.fileId) await attachToOwner(tx, body.fileId, INVOICE_OWNER_TYPE, body.id);
-    if (source === "portal") {
+    if (source !== "staff") {
       await notify(tx, {
         audience: { roleKey: "accountant" },
         branchId: receipt.branchId,

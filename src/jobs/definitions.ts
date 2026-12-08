@@ -4,6 +4,7 @@
  */
 import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
+import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
 import { submitDue as submitFiscalReceipts } from "../modules/fiscal/fiscal.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
@@ -469,6 +470,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "* * * * *",
     retryLimit: 0,
     run: async () => deliverWebhooks(),
+  },
+  {
+    name: "edi-deliver",
+    label: "Supplier EDI deliveries",
+    description:
+      "Every minute, pushes purchase orders, cancellations and receipt advice to suppliers on EDI with a push address, signed, retrying failures from 1 minute up to 24 hours, then telling purchasing (SRM-12).",
+    schedule: "* * * * *",
+    retryLimit: 0,
+    run: async () => deliverEdi(),
   },
   {
     name: "esl-refresh",
