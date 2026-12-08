@@ -178,7 +178,14 @@ describe("stock alerts, reorders and markdowns (INV-07, PUR-04, PRC-09)", () => 
       .set(owner.headers)
       .send({ id: newId(), variantId: milk.variant.id, branchId: branch.id, pricePaisa: 6_300 });
     expect(applied.status, JSON.stringify(applied.body)).toBe(201);
-    expect(applied.body.data).toMatchObject({ newPricePaisa: 6_300, status: "applied" });
+    // The markdown is a price change like any other: a second person approves it (AUTH-16).
+    expect(applied.body.data).toMatchObject({ newPricePaisa: 6_300, status: "pending_approval" });
+    const checker = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
+    const approved = await request(app)
+      .post(`/api/v1/price-changes/${applied.body.data.id}/approve`)
+      .set(checker.headers);
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    expect(approved.body.data).toMatchObject({ newPricePaisa: 6_300, status: "applied" });
   });
 });
 

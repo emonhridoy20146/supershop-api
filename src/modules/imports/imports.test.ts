@@ -347,6 +347,18 @@ describe("product import (CAT-11)", () => {
     });
     expect((await commit(owner, previewed.body.data.id)).status).toBe(200);
     const sku = fiveKg[column("SKU")] ?? "";
+    // An imported price is a request like any other; a second person approves it (AUTH-16).
+    const [requested] = await db
+      .select()
+      .from(priceChanges)
+      .innerJoin(variants, eq(variants.id, priceChanges.variantId))
+      .where(eq(variants.sku, sku));
+    expect(requested?.price_changes.status).toBe("pending_approval");
+    const checker = await staff(["product.price.approve"]);
+    await request(app)
+      .post(`/api/v1/price-changes/${requested?.price_changes.id ?? ""}/approve`)
+      .set(checker)
+      .expect(200);
     const [variant] = await db.select().from(variants).where(eq(variants.sku, sku));
     expect(variant).toMatchObject({ pricePaisa: 44_000, mrpPaisa: 45_500 });
     const history = await db

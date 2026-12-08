@@ -1,12 +1,19 @@
 import { eq } from "drizzle-orm";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { priceChanges, priceGroupPrices } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { systemContext } from "../../lib/request-context";
-import { buildBranch, buildProduct, buildRole, buildSession, buildUser } from "../../test/builders";
+import {
+  buildSetting,
+  buildBranch,
+  buildProduct,
+  buildRole,
+  buildSession,
+  buildUser,
+} from "../../test/builders";
 import { cookieHeaders } from "../../test/http";
 import { applyDue } from "./price-changes.service";
 
@@ -58,6 +65,11 @@ async function zones() {
 }
 
 describe("price groups (PRC-12)", () => {
+  // These cases cover the one-person flow; the maker-checker default (AUTH-16) has its own file.
+  beforeAll(async () => {
+    await buildSetting(db, "sales.priceChangeApproval", false);
+  });
+
   it("prices the branches of a group's regions: override, then group, then base", async () => {
     const { headers, dhaka, city, town, variant, group } = await zones();
     const created = await request(app).post("/api/v1/price-groups").set(headers).send(group);

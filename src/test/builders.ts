@@ -5,6 +5,8 @@
  */
 import {
   DEFAULT_ROLE_PERMISSIONS,
+  type SettingKey,
+  type SettingValue,
   isSystemRole,
   systemRoleDefinition,
   type Permission,
@@ -22,6 +24,7 @@ import {
   rolePermissions,
   roles,
   sessions,
+  settings,
   suppliers,
   terminals,
   userBranches,
@@ -409,4 +412,19 @@ export async function buildProduct(
     ...variantOverrides,
   });
   return { product, variant, unit, category };
+}
+
+/** Sets a company-wide setting directly (tests that exercise one configuration of a feature). */
+export async function buildSetting<K extends SettingKey>(
+  database: DbOrTx,
+  key: K,
+  value: SettingValue<K>,
+): Promise<void> {
+  await database
+    .insert(settings)
+    .values({ id: newId(), scope: "global", branchId: null, key, value })
+    .onConflictDoUpdate({
+      target: [settings.scope, settings.branchId, settings.key],
+      set: { value, updatedAt: new Date() },
+    });
 }

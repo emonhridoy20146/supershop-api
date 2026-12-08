@@ -22,6 +22,8 @@ export type PriceChangeRow = typeof priceChanges.$inferSelect;
 
 const creators = alias(users, "creators");
 const cancellers = alias(users, "cancellers");
+const approvers = alias(users, "approvers");
+const rejecters = alias(users, "rejecters");
 
 function views(database: DbOrTx) {
   return database
@@ -37,6 +39,8 @@ function views(database: DbOrTx) {
       groupName: priceGroups.name,
       creatorName: creators.name,
       cancellerName: cancellers.name,
+      approverName: approvers.name,
+      rejecterName: rejecters.name,
     })
     .from(priceChanges)
     .innerJoin(variants, eq(variants.id, priceChanges.variantId))
@@ -44,7 +48,9 @@ function views(database: DbOrTx) {
     .leftJoin(branches, eq(branches.id, priceChanges.branchId))
     .leftJoin(priceGroups, eq(priceGroups.id, priceChanges.priceGroupId))
     .leftJoin(creators, eq(creators.id, priceChanges.createdBy))
-    .leftJoin(cancellers, eq(cancellers.id, priceChanges.cancelledBy));
+    .leftJoin(cancellers, eq(cancellers.id, priceChanges.cancelledBy))
+    .leftJoin(approvers, eq(approvers.id, priceChanges.approvedBy))
+    .leftJoin(rejecters, eq(rejecters.id, priceChanges.rejectedBy));
 }
 
 export type PriceChangeView = Awaited<ReturnType<typeof views>>[number];

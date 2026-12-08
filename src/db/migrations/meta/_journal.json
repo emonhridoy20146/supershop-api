@@ -883,6 +883,13 @@
       "when": 1796684334006,
       "tag": "0125_fiscal_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1796686269138,
+      "tag": "0126_price_maker_checker",
+      "breakpoints": true
     }
   ]
 }

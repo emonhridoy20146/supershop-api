@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, priceChanges, variantBranch, variants } from "../../db/schema";
@@ -8,7 +8,14 @@ import { jobDefinition } from "../../jobs/definitions";
 import { runJob } from "../../jobs/runner";
 import { newId } from "../../lib/ids";
 import { systemContext } from "../../lib/request-context";
-import { buildBranch, buildProduct, buildRole, buildSession, buildUser } from "../../test/builders";
+import {
+  buildSetting,
+  buildBranch,
+  buildProduct,
+  buildRole,
+  buildSession,
+  buildUser,
+} from "../../test/builders";
 import { cookieHeaders } from "../../test/http";
 import { applyDue } from "./price-changes.service";
 
@@ -46,6 +53,11 @@ function inHours(hours: number): string {
 }
 
 describe("price changes (PRC-01, PRC-02)", () => {
+  // These cases cover the one-person flow; the maker-checker default (AUTH-16) has its own file.
+  beforeAll(async () => {
+    await buildSetting(db, "sales.priceChangeApproval", false);
+  });
+
   it("changes a base price with history, idempotently, and audits it", async () => {
     const owner = await actor({ roles: ["owner"] });
     const { product, variant } = await buildProduct(db, {

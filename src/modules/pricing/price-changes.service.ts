@@ -14,6 +14,7 @@ import { AppError, conflictError, forbidden, notFound, ruleError } from "../../l
 import { newId } from "../../lib/ids";
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { notify } from "../notifications/notify";
 import * as variantsRepository from "../catalog/variants.repository";
 import type { VariantRow } from "../catalog/variants.repository";
 import { getSetting } from "../org/settings.service";
@@ -77,6 +78,14 @@ function toDto(view: PriceChangeView): PriceChangeDto {
       ? { id: change.cancelledBy, name: view.cancellerName ?? "Unknown user" }
       : null,
     createdAt: change.createdAt.toISOString(),
+    approvedBy: change.approvedBy
+      ? { id: change.approvedBy, name: view.approverName ?? "Unknown user" }
+      : null,
+    approvedAt: change.approvedAt ? change.approvedAt.toISOString() : null,
+    rejectedBy: change.rejectedBy
+      ? { id: change.rejectedBy, name: view.rejecterName ?? "Unknown user" }
+      : null,
+    rejectReason: change.rejectReason,
   };
 }
 
@@ -235,7 +244,14 @@ async function writeChange(
   tx: Tx,
   context: AuthedContext,
   line: PriceChangeLine,
-  options: { effectiveAt: Date | null; reason: string | null; now: Date; path: string },
+  options: {
+    effectiveAt: Date | null;
+    reason: string | null;
+    now: Date;
+    path: string;
+    /** AUTH-16: the change waits for a second person (`sales.priceChangeApproval`). */
+    needsApproval: boolean;
+  },
 ): Promise<boolean> {
   const variant = await variantsRepository.lockVariant(tx, line.variantId);
   if (!variant) {
@@ -290,6 +306,45 @@ async function writeChange(
     updatedAt: options.now,
     createdBy: context.actor.id,
   };
+
+  if (options.needsApproval) {
+    await priceChangesRepository.insertChange(tx, {
+      ...base,
+      oldPricePaisa: null,
+      // When it takes effect once approved (now = as soon as it is approved).
+      effectiveAt: options.effectiveAt ?? options.now,
+      status: "pending_approval",
+    });
+    await audit.record(tx, context, {
+      action: "price.change_requested",
+      entityType: "price_change",
+      entityId: line.id,
+      branchId: line.branchId,
+      after: {
+        variantId: variant.id,
+        sku: variant.sku,
+        branchId: line.branchId,
+        priceGroupId: groupOf(line),
+        newPricePaisa: line.newPricePaisa,
+        effectiveAt: options.effectiveAt?.toISOString() ?? null,
+      },
+      reason: options.reason,
+    });
+    await notify(tx, {
+      audience: { roleKey: "owner" },
+      branchId: null,
+      type: "price.change_requested",
+      title: `Price change for ${variant.sku} waits for approval`,
+      body:
+        line.newPricePaisa === null
+          ? "Remove the price override"
+          : `New price ${formatBDT(paisa(line.newPricePaisa))}`,
+      link: "/catalog/price-changes?status=pending_approval",
+      data: { priceChangeId: line.id },
+      key: `price.change_requested:${line.id}`,
+    });
+    return true;
+  }
 
   if (options.effectiveAt !== null) {
     await priceChangesRepository.insertChange(tx, {
@@ -366,12 +421,13 @@ export async function create(
 ): Promise<{ change: PriceChangeDto; created: boolean }> {
   await assertBranches(context, [body.branchId]);
   const now = new Date();
-  const created = await db.transaction((tx) =>
+  const created = await db.transaction(async (tx) =>
     writeChange(tx, context, body, {
       effectiveAt: scheduleOf(body.effectiveAt, now),
       reason: body.reason,
       now,
       path: "",
+      needsApproval: await getSetting("sales.priceChangeApproval", undefined, tx),
     }),
   );
   const [change] = await dtosOf([body.id]);
@@ -394,6 +450,7 @@ export async function applyNowInTransaction(
   const ordered = changes
     .map((line, index) => ({ line, index }))
     .sort((a, b) => a.line.variantId.localeCompare(b.line.variantId) || a.index - b.index);
+  const needsApproval = await getSetting("sales.priceChangeApproval", undefined, tx);
   let count = 0;
   for (const { line, index } of ordered) {
     const wrote = await writeChange(tx, context, line, {
@@ -401,6 +458,7 @@ export async function applyNowInTransaction(
       reason: options.reason,
       now,
       path: `changes.${index}.`,
+      needsApproval,
     });
     if (wrote) count += 1;
   }
@@ -430,6 +488,7 @@ export async function createBulk(
     .map((line, index) => ({ line, index }))
     .sort((a, b) => a.line.variantId.localeCompare(b.line.variantId) || a.index - b.index);
   const created = await db.transaction(async (tx) => {
+    const needsApproval = await getSetting("sales.priceChangeApproval", undefined, tx);
     let count = 0;
     for (const { line, index } of ordered) {
       const wrote = await writeChange(tx, context, line, {
@@ -437,6 +496,7 @@ export async function createBulk(
         reason: body.reason,
         now,
         path: `changes.${index}.`,
+        needsApproval,
       });
       if (wrote) count += 1;
     }
@@ -475,10 +535,9 @@ export async function list(
   return { rows: result.rows.map(toDto), total: result.total };
 }
 
-/** Cancels a change that is still scheduled; applied changes are history and stay. */
-export async function cancel(context: AuthedContext, id: string): Promise<PriceChangeDto> {
+/** A branch override of someone else's branch is not shown to exist. */
+async function visibleChange(context: AuthedContext, id: string): Promise<void> {
   const found = await priceChangesRepository.findChange(db, id);
-  // A branch override of someone else's branch is not shown to exist.
   if (
     !found ||
     (found.branchId !== null &&
@@ -487,11 +546,117 @@ export async function cancel(context: AuthedContext, id: string): Promise<PriceC
   ) {
     throw notFound("Price change");
   }
+}
+
+async function lockPending(tx: Tx, id: string): Promise<PriceChangeRow> {
+  const current = await priceChangesRepository.lockChange(tx, id);
+  if (!current) throw notFound("Price change");
+  if (current.status !== "pending_approval") {
+    throw conflictError(
+      CONFLICT_REASONS.INVALID_STATE,
+      "Only a price change that waits for approval can be approved or rejected",
+      { status: current.status },
+    );
+  }
+  return current;
+}
+
+/**
+ * AUTH-16 maker-checker (D-188): a second person approves a requested change. It then applies
+ * at once (when its time has come) or stays scheduled; the person who asked never approves.
+ */
+export async function approve(context: AuthedContext, id: string): Promise<PriceChangeDto> {
+  await visibleChange(context, id);
+  const now = new Date();
+  const due = await db.transaction(async (tx) => {
+    const current = await lockPending(tx, id);
+    if (current.createdBy === context.actor.id) {
+      throw ruleError(
+        BUSINESS_RULES.MAKER_CHECKER,
+        "The person who asked for a price change cannot approve it",
+        { createdBy: current.createdBy },
+      );
+    }
+    const effectiveAt = current.effectiveAt.getTime() > now.getTime() ? current.effectiveAt : now;
+    await priceChangesRepository.updateChange(tx, id, {
+      status: "scheduled",
+      effectiveAt,
+      approvedBy: context.actor.id,
+      approvedAt: now,
+      updatedAt: now,
+    });
+    await audit.record(tx, context, {
+      action: "price.change_approved",
+      entityType: "price_change",
+      entityId: id,
+      branchId: current.branchId,
+      before: { status: current.status, requestedBy: current.createdBy },
+      after: {
+        status: "scheduled",
+        variantId: current.variantId,
+        newPricePaisa: current.newPricePaisa,
+        effectiveAt: effectiveAt.toISOString(),
+      },
+    });
+    return effectiveAt.getTime() <= now.getTime();
+  });
+  if (due) await applyOne(context, id, now);
+  const [change] = await dtosOf([id]);
+  if (!change) throw notFound("Price change");
+  return change;
+}
+
+/** AUTH-16: a second person turns a requested change down, with a reason. */
+export async function reject(
+  context: AuthedContext,
+  id: string,
+  reason: string,
+): Promise<PriceChangeDto> {
+  await visibleChange(context, id);
+  await db.transaction(async (tx) => {
+    const current = await lockPending(tx, id);
+    if (current.createdBy === context.actor.id) {
+      throw ruleError(
+        BUSINESS_RULES.MAKER_CHECKER,
+        "The person who asked for a price change cannot reject it; cancel it instead",
+        { createdBy: current.createdBy },
+      );
+    }
+    const now = new Date();
+    await priceChangesRepository.updateChange(tx, id, {
+      status: "rejected",
+      rejectedBy: context.actor.id,
+      rejectedAt: now,
+      rejectReason: reason,
+      updatedAt: now,
+    });
+    await audit.record(tx, context, {
+      action: "price.change_rejected",
+      entityType: "price_change",
+      entityId: id,
+      branchId: current.branchId,
+      before: { status: current.status, requestedBy: current.createdBy },
+      after: {
+        status: "rejected",
+        variantId: current.variantId,
+        newPricePaisa: current.newPricePaisa,
+      },
+      reason,
+    });
+  });
+  const [change] = await dtosOf([id]);
+  if (!change) throw notFound("Price change");
+  return change;
+}
+
+/** Cancels a change that is still scheduled or waiting; applied changes are history and stay. */
+export async function cancel(context: AuthedContext, id: string): Promise<PriceChangeDto> {
+  await visibleChange(context, id);
   await db.transaction(async (tx) => {
     const current = await priceChangesRepository.lockChange(tx, id);
     if (!current) throw notFound("Price change");
     if (current.status === "cancelled") return;
-    if (current.status !== "scheduled") {
+    if (current.status !== "scheduled" && current.status !== "pending_approval") {
       throw conflictError(
         CONFLICT_REASONS.INVALID_STATE,
         current.status === "applied"

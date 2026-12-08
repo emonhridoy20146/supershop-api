@@ -3,6 +3,7 @@ import {
   createPriceChangeBodySchema,
   idParamSchema,
   priceChangeListQuerySchema,
+  rejectPriceChangeBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -62,5 +63,29 @@ priceChangesRouter.post(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await priceChangesService.cancel(authedCtx(req), params.id) });
+  },
+);
+
+// AUTH-16 maker-checker (D-188): a second person approves or rejects a requested change.
+priceChangesRouter.post(
+  "/:id/approve",
+  requireAuth(),
+  requirePermission("product.price.approve"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await priceChangesService.approve(authedCtx(req), params.id) });
+  },
+);
+
+const rejectSchemas = { params: idParamSchema, body: rejectPriceChangeBodySchema };
+priceChangesRouter.post(
+  "/:id/reject",
+  requireAuth(),
+  requirePermission("product.price.approve"),
+  validate(rejectSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, rejectSchemas);
+    res.json({ data: await priceChangesService.reject(authedCtx(req), params.id, body.reason) });
   },
 );

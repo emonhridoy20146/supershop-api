@@ -1,11 +1,11 @@
 import { businessDateOf } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
 import { products, variantBranch, variantCosts } from "../../db/schema";
 import { newId } from "../../lib/ids";
-import { uniqueBranchCode } from "../../test/builders";
+import { buildSetting, uniqueBranchCode } from "../../test/builders";
 import { systemContext } from "../../lib/request-context";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { applyOne } from "../pricing/price-changes.service";
@@ -49,6 +49,11 @@ async function bakery(headers: Headers, vatRegistered: boolean, bin = "000123456
 }
 
 describe("Mushak-4.3 input-output coefficients (VAT-13)", () => {
+  // These cases cover the one-person flow; the maker-checker default (AUTH-16) has its own file.
+  beforeAll(async () => {
+    await buildSetting(db, "sales.priceChangeApproval", false);
+  });
+
   it("drafts with branch costs, submits, supersedes, and checks selling prices", async () => {
     const { owner } = await scene();
     const branchId = await bakery(owner.headers, true);

@@ -492,8 +492,24 @@ export const priceChanges = pgTable(
     createdBy: uuid().references(() => users.id, restrict),
     cancelledBy: uuid().references(() => users.id, restrict),
     cancelledAt: timestamptz(),
+    /** AUTH-16 (D-188): the second person who approved or rejected the change. */
+    approvedBy: uuid().references(() => users.id, restrict),
+    approvedAt: timestamptz(),
+    rejectedBy: uuid().references(() => users.id, restrict),
+    rejectedAt: timestamptz(),
+    rejectReason: text(),
   },
   (t) => [
+    index("price_changes_approved_by_idx").on(t.approvedBy),
+    index("price_changes_rejected_by_idx").on(t.rejectedBy),
+    check(
+      "price_changes_rejected_ck",
+      sql`(${t.status}::text = 'rejected') = (${t.rejectedBy} is not null and ${t.rejectedAt} is not null and ${t.rejectReason} is not null)`,
+    ),
+    check(
+      "price_changes_maker_checker_ck",
+      sql`${t.approvedBy} is null or ${t.approvedBy} is distinct from ${t.createdBy}`,
+    ),
     index("price_changes_variant_idx").on(t.variantId, t.effectiveAt),
     index("price_changes_due_idx")
       .on(t.effectiveAt)
