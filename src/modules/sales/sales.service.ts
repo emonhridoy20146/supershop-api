@@ -186,6 +186,7 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
         ? { name: sale.buyerName, address: sale.buyerAddress, bin: sale.buyerBin }
         : null,
     fiscal: (await fiscal.stampsOf(db, "sale", [id])).get(id) ?? null,
+    voidFiscal: (await fiscal.stampsOf(db, "void", [id])).get(id) ?? null,
     returns: returns.map((ret) => ({
       id: ret.id,
       number: ret.number,

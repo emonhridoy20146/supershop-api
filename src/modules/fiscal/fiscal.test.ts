@@ -93,6 +93,12 @@ describe("fiscal devices (VAT-18, INT-09)", () => {
     const sale = await get(w.cashier.headers, `/sales/${first.id}`);
     expect(sale.body.data.fiscal).toMatchObject({ status: "signed" });
     expect(sale.body.data.fiscal.approvalCode).toMatch(APPROVAL_CODE);
+    // The printed receipt carries the same stamp.
+    const printed = await get(w.cashier.headers, `/sales/${first.id}/receipt`);
+    expect(printed.body.data.fiscal).toMatchObject({
+      status: "signed",
+      approvalCode: sale.body.data.fiscal.approvalCode,
+    });
     const list = await get(w.owner.headers, `/fiscal/receipts?branchId=${w.branch.id}`);
     expect(list.body.data).toHaveLength(1);
     const detail = await get(w.owner.headers, `/fiscal/receipts/${list.body.data[0].id}`);
@@ -240,6 +246,9 @@ describe("fiscal devices (VAT-18, INT-09)", () => {
         docNo: `${await invoiceNoOf(w.owner.headers, sold.id)}-V`,
       }),
     ]);
+    const voidedSale = await get(w.owner.headers, `/sales/${sold.id}`);
+    expect(voidedSale.body.data.voidFiscal).toMatchObject({ status: "signed" });
+    expect(voidedSale.body.data.voidFiscal.approvalCode).toMatch(APPROVAL_CODE);
 
     // A key that cannot sign: the sale still goes through; the job retries, then it fails.
     await db.execute(

@@ -13,6 +13,7 @@ import { AppError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import * as fiscal from "../fiscal/fiscal.service";
 import { sendSms, smsMoney } from "../sms/sms.service";
 import * as receiptsRepository from "./receipts.repository";
 import * as salesRepository from "./sales.repository";
@@ -154,6 +155,7 @@ async function build(
     duplicate: options.duplicate,
     printCount,
     barcode: sale.invoiceNo,
+    fiscal: (await fiscal.stampsOf(database, "sale", [saleId])).get(saleId) ?? null,
   };
 }
 

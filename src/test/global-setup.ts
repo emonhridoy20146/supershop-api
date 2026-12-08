@@ -22,20 +22,12 @@ export default async function globalSetup(): Promise<void> {
   const adminClient = new pg.Client({ connectionString: admin.toString() });
   await adminClient.connect();
   try {
-    const exists = await adminClient.query("select 1 from pg_database where datname = $1", [name]);
-    if (exists.rowCount === 0) await adminClient.query(`create database "${name}"`);
+    // A fresh database each run. Dropping the schema instead needs a lock per object in one
+    // transaction, which outgrew `max_locks_per_transaction` as the schema grew (partitions).
+    await adminClient.query(`drop database if exists "${name}" with (force)`);
+    await adminClient.query(`create database "${name}"`);
   } finally {
     await adminClient.end();
-  }
-
-  const client = new pg.Client({ connectionString: TEST_DATABASE_URL });
-  await client.connect();
-  try {
-    await client.query("drop schema if exists drizzle cascade");
-    await client.query("drop schema if exists public cascade");
-    await client.query("create schema public");
-  } finally {
-    await client.end();
   }
 
   await runMigrations(TEST_DATABASE_URL);
