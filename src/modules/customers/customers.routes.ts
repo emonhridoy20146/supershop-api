@@ -9,6 +9,7 @@ import {
   customerLookupQuerySchema,
   customerSalesQuerySchema,
   idParamSchema,
+  loyaltyEnrolmentBodySchema,
   pointsLedgerQuerySchema,
   updateCustomerAddressBodySchema,
   updateCustomerBodySchema,
@@ -181,6 +182,25 @@ for (const [path, isActive] of [
     },
   );
 }
+
+// CUS-07 / CUS-13 (D-201): loyalty enrolment at the counter, with the customer's consent.
+const enrolSchemas = { params: idParamSchema, body: loyaltyEnrolmentBodySchema };
+customersRouter.post(
+  "/:id/loyalty-enrolment",
+  requireAuth(),
+  requirePermission("customer.loyalty_enrol"),
+  optionalBranch(),
+  validate(enrolSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, enrolSchemas);
+    const { customer, created } = await customersService.enrolLoyalty(
+      authedCtx(req),
+      params.id,
+      body,
+    );
+    res.status(created ? 201 : 200).json({ data: customer });
+  },
+);
 
 const addressCreateSchemas = { params: idParamSchema, body: customerAddressBodySchema };
 customersRouter.post(

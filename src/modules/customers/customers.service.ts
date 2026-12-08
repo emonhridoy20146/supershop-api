@@ -17,6 +17,7 @@ import {
   type CustomerGroupDto,
   type CustomerSaleDto,
   type CustomerSalesSummaryDto,
+  type Guardian,
   type PointsEntryDto,
   type PointsSummaryDto,
 } from "@supershop/shared";
@@ -26,6 +27,7 @@ import { AppError, conflictError, duplicateError, notFound, ruleError } from "..
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { loyaltyMembers } from "../messaging/consents.service";
+import { findConsent } from "../messaging/consents.repository";
 import { recordConsentIn } from "../messaging/messaging.service";
 import * as customersRepository from "./customers.repository";
 import type { CustomerAddressRow, CustomerGroupRow, CustomerRow } from "./customers.repository";
@@ -424,6 +426,7 @@ export async function create(
     readonly groupId: string | null;
     readonly marketingConsent: boolean;
     readonly loyaltyConsent?: boolean;
+    readonly guardian?: Guardian | null;
     readonly notes: string | null;
     readonly birthDate?: string | null;
     readonly addresses: readonly (CustomerAddressBody & { readonly isDefault: boolean })[];
@@ -470,6 +473,7 @@ export async function create(
           channel: null,
           action: "grant",
           source: "staff",
+          guardian: body.guardian ?? null,
         });
       }
       // CUS-07 (D-197): joining the loyalty programme at the counter.
@@ -480,6 +484,7 @@ export async function create(
           channel: null,
           action: "grant",
           source: "counter",
+          guardian: body.guardian ?? null,
         });
       }
       await audit.record(tx, context, {
@@ -522,6 +527,7 @@ export async function update(
     readonly groupId?: string | null | undefined;
     readonly marketingConsent?: boolean | undefined;
     readonly loyaltyConsent?: boolean | undefined;
+    readonly guardian?: Guardian | null | undefined;
     readonly notes?: string | null | undefined;
     readonly birthDate?: string | null | undefined;
     readonly ifUnmodifiedSince?: string | undefined;
@@ -544,6 +550,35 @@ export async function update(
         "birthDate",
       ] as const;
       const changed = fields.filter((key) => body[key] !== undefined && body[key] !== current[key]);
+      const guardian = body.guardian ?? null;
+      if (changed.length > 0) {
+        if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
+        const values = Object.fromEntries(changed.map((key) => [key, body[key]]));
+        await customersRepository.updateCustomer(tx, id, {
+          ...values,
+          updatedAt: new Date(),
+          updatedBy: context.actor.id,
+        });
+        await audit.record(tx, context, {
+          action: "customer.updated",
+          entityType: "customer",
+          entityId: id,
+          branchId: context.branchId,
+          before: Object.fromEntries(changed.map((key) => [key, current[key]])),
+          after: values,
+        });
+      }
+      // Consents after the change, so a new birth date counts for the guardian rule (CUS-13).
+      if (changed.includes("marketingConsent")) {
+        await recordConsentIn(tx, context, {
+          customerId: id,
+          purpose: "marketing",
+          channel: null,
+          action: body.marketingConsent ? "grant" : "withdraw",
+          source: "staff",
+          guardian,
+        });
+      }
       // CUS-07 (D-197): the loyalty tick is only a consent record.
       if (body.loyaltyConsent !== undefined) {
         const member = (await loyaltyMembers(tx, [id])).has(id);
@@ -554,39 +589,52 @@ export async function update(
             channel: null,
             action: body.loyaltyConsent ? "grant" : "withdraw",
             source: "staff",
+            guardian,
           });
         }
-      }
-      if (changed.length === 0) return;
-      if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
-      const values = Object.fromEntries(changed.map((key) => [key, body[key]]));
-      await customersRepository.updateCustomer(tx, id, {
-        ...values,
-        updatedAt: new Date(),
-        updatedBy: context.actor.id,
-      });
-      await audit.record(tx, context, {
-        action: "customer.updated",
-        entityType: "customer",
-        entityId: id,
-        branchId: context.branchId,
-        before: Object.fromEntries(changed.map((key) => [key, current[key]])),
-        after: values,
-      });
-      if (changed.includes("marketingConsent")) {
-        await recordConsentIn(tx, context, {
-          customerId: id,
-          purpose: "marketing",
-          channel: null,
-          action: body.marketingConsent ? "grant" : "withdraw",
-          source: "staff",
-        });
       }
     });
   } catch (error) {
     mapCustomerViolation(error);
   }
   return customerDto(context, id);
+}
+
+/**
+ * CUS-07 / CUS-13 (D-201): enrols an existing customer in the loyalty programme at the counter,
+ * with their consent (a minor's is given by the guardian). Retried with the same id: no change.
+ */
+export async function enrolLoyalty(
+  context: AuthedContext,
+  id: string,
+  body: { readonly id: string; readonly guardian: Guardian | null },
+): Promise<{ customer: CustomerDto; created: boolean }> {
+  const existing = await findConsent(db, body.id);
+  if (existing) {
+    if (existing.customerId !== id || existing.purpose !== "loyalty") {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different consent record has this id");
+    }
+    return { customer: await customerDto(context, id), created: false };
+  }
+  const created = await db.transaction(async (tx) => {
+    const current = await customersRepository.lockCustomer(tx, id);
+    if (!current) throw notFound("Customer");
+    if (!current.isActive) {
+      throw ruleError(BUSINESS_RULES.CUSTOMER_INACTIVE, "This customer is deactivated");
+    }
+    if ((await loyaltyMembers(tx, [id])).has(id)) return false;
+    await recordConsentIn(tx, context, {
+      id: body.id,
+      customerId: id,
+      purpose: "loyalty",
+      channel: null,
+      action: "grant",
+      source: "counter",
+      guardian: body.guardian,
+    });
+    return true;
+  });
+  return { customer: await customerDto(context, id), created };
 }
 
 export async function setActive(

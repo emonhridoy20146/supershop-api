@@ -8,7 +8,7 @@ import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { systemRole, uniquePhone } from "../../test/builders";
 import { pricingCustomer } from "../pos/snapshot.service";
-import { app, scene } from "../purchasing/test-support";
+import { app, scene, staff } from "../purchasing/test-support";
 import { shopper } from "../store/test-support";
 
 const SECRET = "inbound-secret-123456";
@@ -109,6 +109,66 @@ describe("consent beyond messages (7.E7, CUS-07, CUS-08, CUS-13)", () => {
       .set(owner.headers)
       .send({ birthDate: "2012-03-03" });
     expect(nowMinor.body.data.loyaltyConsent).toBe(false);
+  });
+
+  it("takes the guardian on the customer form and enrols at the counter (D-201)", async () => {
+    const { owner, branch } = await scene();
+    const guardian = { name: "Rina Akter", phone: "01711000000", relationship: "mother" };
+    const child = await newCustomer(owner.headers, {
+      birthDate: "2014-02-02",
+      loyaltyConsent: true,
+      marketingConsent: true,
+      guardian,
+    });
+    expect(child.status, JSON.stringify(child.body)).toBe(201);
+    expect(child.body.data.loyaltyConsent).toBe(true);
+    // Update: a minor's yes from the form needs the guardian too.
+    const minor = await newCustomer(owner.headers, { birthDate: "2014-02-02" });
+    const minorId = minor.body.data.id as string;
+    const refused = await request(app)
+      .patch(`/api/v1/customers/${minorId}`)
+      .set(owner.headers)
+      .send({ loyaltyConsent: true });
+    expect(refused.status).toBe(422);
+    const granted = await request(app)
+      .patch(`/api/v1/customers/${minorId}`)
+      .set(owner.headers)
+      .send({ loyaltyConsent: true, guardian });
+    expect(granted.status, JSON.stringify(granted.body)).toBe(200);
+    expect(granted.body.data.loyaltyConsent).toBe(true);
+    const onlyGuardian = await request(app)
+      .patch(`/api/v1/customers/${minorId}`)
+      .set(owner.headers)
+      .send({ guardian });
+    expect(onlyGuardian.status).toBe(400);
+
+    // Counter enrolment by a cashier-like user (no customer.update).
+    const cashier = await staff(branch.id, ["customer.view", "customer.loyalty_enrol"]);
+    const adult = await newCustomer(owner.headers, {});
+    const adultId = adult.body.data.id as string;
+    const enrolId = newId();
+    const enrol = (id: string, body: object) =>
+      request(app)
+        .post(`/api/v1/customers/${id}/loyalty-enrolment`)
+        .set(cashier.headers)
+        .send(body);
+    const first = await enrol(adultId, { id: enrolId });
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    expect(first.body.data.loyaltyConsent).toBe(true);
+    expect((await enrol(adultId, { id: enrolId })).status).toBe(200);
+    expect((await enrol(adultId, { id: newId() })).status).toBe(200);
+    const kid = await newCustomer(owner.headers, { birthDate: "2016-06-06" });
+    const kidId = kid.body.data.id as string;
+    const noGuardian = await enrol(kidId, { id: newId() });
+    expect(noGuardian.status).toBe(422);
+    expect(noGuardian.body.error.details.rule).toBe("GUARDIAN_CONSENT_REQUIRED");
+    expect((await enrol(kidId, { id: newId(), guardian })).status).toBe(201);
+    const outsider = await staff(branch.id, ["customer.view"]);
+    const denied = await request(app)
+      .post(`/api/v1/customers/${adultId}/loyalty-enrolment`)
+      .set(outsider.headers)
+      .send({ id: newId() });
+    expect(denied.status).toBe(403);
   });
 
   it("withdraws by SMS keyword and from the customer's own account", async () => {
