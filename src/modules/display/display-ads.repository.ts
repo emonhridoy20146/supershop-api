@@ -1,4 +1,5 @@
 /** CFD-09 (D-196): queries for customer display ad playlists and plays. */
+import type { DisplaySurface } from "@supershop/shared";
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
@@ -64,12 +65,24 @@ export async function listPlaylists(
   return { rows, total: totals[0]?.count ?? 0 };
 }
 
-/** Every playlist for the counter: active ones with a schedule at the branch or every branch. */
-export async function activeForBranch(database: DbOrTx, branchId: string): Promise<PlaylistRow[]> {
+/** Playlists that play on a surface (D-223). */
+export function onSurface(surface: DisplaySurface): SQL {
+  return sql`${surface}::display_surface = any(${displayPlaylists.surfaces})`;
+}
+
+/**
+ * Every playlist for a surface at a branch (the counter's display, or an in-store screen):
+ * active ones with a schedule at the branch or every branch.
+ */
+export async function activeForBranch(
+  database: DbOrTx,
+  branchId: string,
+  surface: DisplaySurface = "customer_display",
+): Promise<PlaylistRow[]> {
   return database
     .select()
     .from(displayPlaylists)
-    .where(and(eq(displayPlaylists.isActive, true), scheduledFor([branchId])))
+    .where(and(eq(displayPlaylists.isActive, true), scheduledFor([branchId]), onSurface(surface)))
     .orderBy(asc(displayPlaylists.name), asc(displayPlaylists.id));
 }
 
@@ -235,6 +248,13 @@ const GROUP_SQL = {
     playlistName: sql`null`,
     group: sql`p.business_date`,
   },
+  screen: {
+    key: sql`coalesce(p.screen_id::text, 'customer_display')`,
+    label: sql`coalesce(max(sc.name) || ' · ' || max(b.name), 'Customer displays')`,
+    playlist: sql`null`,
+    playlistName: sql`null`,
+    group: sql`p.screen_id`,
+  },
 } as const;
 
 /** Plays counted by image, branch or day within the filters. */
@@ -255,6 +275,7 @@ export async function playGroups(
       join display_playlist_items i on i.id = p.item_id
       join display_playlists pl on pl.id = p.playlist_id
       join branches b on b.id = p.branch_id
+      left join signage_screens sc on sc.id = p.screen_id
       where ${where}
       group by ${g.group}
       order by count(*) desc, 1 asc`,

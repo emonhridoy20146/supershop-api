@@ -14,6 +14,7 @@ import {
   activeDisplayPlaylist,
   businessDateOf,
   type DisplayPlaylistDto,
+  type DisplaySurface,
   type DisplayPlayReportDto,
   type DisplayScheduleDto,
   type RecordDisplayPlaysResultDto,
@@ -80,6 +81,7 @@ async function dtos(
       id: row.id,
       name: row.name,
       isActive: row.isActive,
+      surfaces: row.surfaces,
       items: own.map((item) => ({
         id: item.id,
         file: { id: item.file.id, url: fileUrl(item.file) },
@@ -163,6 +165,7 @@ export async function list(
   const where = and(
     scopeCondition(context),
     query.branchId ? repository.scheduledFor([query.branchId]) : undefined,
+    query.surface ? repository.onSurface(query.surface) : undefined,
     query.isActive === undefined ? undefined : eq(displayPlaylists.isActive, query.isActive),
   );
   const column = query.sort.field === "name" ? displayPlaylists.name : displayPlaylists.createdAt;
@@ -238,6 +241,7 @@ export async function create(
       id: body.id,
       name: body.name,
       isActive: body.isActive,
+      surfaces: body.surfaces,
       createdBy: context.actor.id,
       updatedBy: context.actor.id,
     });
@@ -251,6 +255,7 @@ export async function create(
       after: {
         name: body.name,
         isActive: body.isActive,
+        surfaces: body.surfaces,
         items: body.items.length,
         schedules: scheduleSummary(body.schedules),
       },
@@ -273,6 +278,7 @@ export async function update(
     const next = {
       name: body.name ?? current.name,
       isActive: body.isActive ?? current.isActive,
+      surfaces: body.surfaces ?? current.surfaces,
     };
     await repository.updatePlaylist(tx, id, { ...next, updatedBy: context.actor.id });
     if (body.items) {
@@ -303,8 +309,16 @@ export async function scheduleFor(
   context: AuthedContext,
   now = new Date(),
 ): Promise<DisplayScheduleDto> {
-  const branchId = resolveBranchId(context);
-  const rows = await repository.activeForBranch(db, branchId);
+  return scheduleAt(resolveBranchId(context), "customer_display", now);
+}
+
+/** The playlists of a surface at a branch and the one live now (counters and screens, D-223). */
+export async function scheduleAt(
+  branchId: string,
+  surface: DisplaySurface,
+  now = new Date(),
+): Promise<DisplayScheduleDto> {
+  const rows = await repository.activeForBranch(db, branchId, surface);
   const playlists = (await dtos(db, rows, branchId)).filter(
     (playlist) => playlist.items.length > 0,
   );
@@ -327,6 +341,25 @@ export async function recordPlays(
 ): Promise<RecordDisplayPlaysResultDto> {
   const branchId = resolveBranchId(context);
   assertBranchInScope(context, branchId);
+  return writePlays(
+    context,
+    body,
+    { branchId, terminalId: context.terminalId, screenId: null },
+    now,
+  );
+}
+
+/**
+ * Writes the plays of one source (a counter, or an in-store screen) at its branch. A play sent
+ * again is counted once; each must name an image of the playlist.
+ */
+export async function writePlays(
+  context: AuthedContext,
+  body: z.output<typeof recordDisplayPlaysBodySchema>,
+  source: { branchId: string; terminalId: string | null; screenId: string | null },
+  now = new Date(),
+): Promise<RecordDisplayPlaysResultDto> {
+  const { branchId } = source;
   const items = new Map(
     (
       await repository.itemsByIds(
@@ -347,7 +380,8 @@ export async function recordPlays(
     return {
       id: play.id,
       branchId,
-      terminalId: context.terminalId,
+      terminalId: source.terminalId,
+      screenId: source.screenId,
       playlistId: play.playlistId,
       itemId: play.itemId,
       fileId: item.fileId,
@@ -363,6 +397,12 @@ export async function recordPlays(
 }
 
 /** The branches a report covers: the one asked for, the caller's, or null for every branch. */
+/** Plays of a surface: counters report with no screen, in-store screens with theirs. */
+const SURFACE_PLAYS: Readonly<Record<DisplaySurface, SQL>> = {
+  customer_display: sql`p.screen_id is null`,
+  in_store_screen: sql`p.screen_id is not null`,
+};
+
 function reportBranches(context: AuthedContext, branchId: string | undefined): string[] | null {
   if (branchId) return [branchId];
   const scope = context.actor.branchIds;
@@ -395,6 +435,8 @@ export async function playReport(
                 )})`,
           ]),
       ...(query.playlistId ? [sql`p.playlist_id = ${query.playlistId}::uuid`] : []),
+      ...(query.surface ? [SURFACE_PLAYS[query.surface]] : []),
+      ...(query.screenId ? [sql`p.screen_id = ${query.screenId}::uuid`] : []),
     ],
     sql` and `,
   );

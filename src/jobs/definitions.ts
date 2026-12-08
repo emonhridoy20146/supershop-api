@@ -15,6 +15,7 @@ import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
 import { checkAll as checkLabelScales } from "../modules/shelf/label-scales.service";
 import { checkSilent as checkShelfCameras } from "../modules/shelf/shelf-cameras.service";
+import { checkSilent as checkSilentScreens } from "../modules/display/signage.service";
 import { submitDue as submitFiscalReceipts } from "../modules/fiscal/fiscal.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
@@ -548,6 +549,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/15 * * * *",
     retryLimit: 0,
     run: async () => checkShelfCameras(),
+  },
+  {
+    name: "signage-check",
+    label: "In-store screen watch",
+    description:
+      "Every 15 minutes, tells a branch's managers once when an active in-store screen has not fetched its schedule for the branch's allowed minutes (ADS-01).",
+    schedule: "*/15 * * * *",
+    retryLimit: 0,
+    run: async () => checkSilentScreens(),
   },
   {
     name: "fiscal-submit",
