@@ -215,6 +215,11 @@ describe("dark store (ONL-27, D-209)", () => {
       .send({ bay: "b-2" })
       .expect(200);
     expect(bay.body.data.bay).toBe("B-2");
+    const page = await request(app)
+      .get(`/api/v1/orders/${order.id}`)
+      .set(w.shop.owner.headers)
+      .expect(200);
+    expect(page.body.data).toMatchObject({ bay: "B-2", trip: null });
     const waiting = await request(app)
       .get(`/api/v1/dark-store/board?branchId=${w.shop.branch.id}`)
       .set(w.shop.owner.headers)

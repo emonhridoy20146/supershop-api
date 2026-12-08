@@ -440,7 +440,7 @@ export async function checkSla(now = new Date()): Promise<{ late: number }> {
         branchId: branch.id,
         type: "order.sla_late",
         title: `Order ${row.order.number} is late: ${DARK_STORE_STAGE_LABELS[row.timer.stage].toLowerCase()}`,
-        link: `/orders/${row.order.id}`,
+        link: `/online-orders/${row.order.id}`,
         data: {
           orderId: row.order.id,
           stage: row.timer.stage,

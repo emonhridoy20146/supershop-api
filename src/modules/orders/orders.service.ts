@@ -73,6 +73,7 @@ import {
   newDeliveryCode,
 } from "./delivery-code";
 import * as onlinePaymentsRepository from "../online-payments/online-payments.repository";
+import * as tripsRepository from "./trips.repository";
 import * as onlinePaymentsLinks from "../online-payments/pay-links";
 import * as payLinks from "./pay-links.service";
 import * as riderService from "./rider.service";
@@ -102,6 +103,13 @@ async function codDue(database: typeof db | Tx, order: OrderRow): Promise<number
   const due = await ordersRepository.codDueOf(database, order);
   const reduced = await ordersRepository.codReducedOf(database, order.saleId);
   return Math.max(0, Number(subtractPaisa(paisa(due), paisa(reduced))));
+}
+
+/** ONL-28 (D-209): the trip an order rides on, for its page. */
+async function tripOf(tripId: string | null): Promise<NonNullable<OrderDto["trip"]> | null> {
+  if (!tripId) return null;
+  const trip = await tripsRepository.findTrip(db, tripId);
+  return trip ? { id: trip.id, number: trip.number, status: trip.status } : null;
 }
 
 async function orderDto(order: OrderRow): Promise<OrderDto> {
@@ -220,6 +228,8 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     riderLocation: await riderService.lastKnownLocation(order),
     trackingUrl: onlinePaymentsLinks.trackUrl(order.id),
     scheduleId: order.scheduleId,
+    bay: order.handoverBay,
+    trip: await tripOf(order.tripId),
     items: items.map((item) => {
       const variant = variantOf(item.variantId);
       const substitute = item.substituteVariantId ? variantOf(item.substituteVariantId) : null;

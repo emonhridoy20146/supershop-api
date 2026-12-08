@@ -98,6 +98,11 @@ describe("rider trips (ONL-28, D-209)", () => {
     expect(trip.totalM).toBeGreaterThan(2_900);
     expect(trip.totalM).toBeLessThan(3_100);
     expect(trip.navigationUrl).toContain("waypoints=");
+    const onTrip = await request(app)
+      .get(`/api/v1/orders/${near.id}`)
+      .set(w.shop.owner.headers)
+      .expect(200);
+    expect(onTrip.body.data.trip).toEqual({ id, number: trip.number, status: "planned" });
     // The same id again is the same trip; an order on a live trip cannot go on another.
     await request(app).post("/api/v1/rider-trips").set(w.shop.owner.headers).send(body).expect(200);
     const again = await request(app)
