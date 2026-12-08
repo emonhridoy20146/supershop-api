@@ -339,7 +339,7 @@ async function writeChange(
         line.newPricePaisa === null
           ? "Remove the price override"
           : `New price ${formatBDT(paisa(line.newPricePaisa))}`,
-      link: "/catalog/price-changes?status=pending_approval",
+      link: "/products/price-changes?status=pending_approval",
       data: { priceChangeId: line.id },
       key: `price.change_requested:${line.id}`,
     });
