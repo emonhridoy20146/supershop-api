@@ -90,6 +90,7 @@ import * as storeRepository from "../store/store.repository";
 import { loadAccess } from "../users/access.service";
 import * as ordersRepository from "./orders.repository";
 import type { OrderRow } from "./orders.repository";
+import * as whatsappInbox from "../whatsapp-inbox/whatsapp-inbox.service";
 
 // ---------------------------------------------------------------------------------------------
 // Views
@@ -1602,6 +1603,7 @@ export async function createStaffOrder(
   body: CheckoutInput & {
     id: string;
     source: "phone" | "whatsapp" | "facebook";
+    conversationId?: string | undefined;
     customerId?: string | undefined;
     customer?: { phone: string; name: string } | undefined;
     lines: readonly { variantId: string; qtyMilli: number }[];
@@ -1655,9 +1657,25 @@ export async function createStaffOrder(
       branchId: body.branchId,
       after: { number, totalPaisa: quote.totalPaisa, source: body.source, customerId: customer.id },
     });
+    if (body.conversationId) {
+      await whatsappInbox.attachOrder(tx, context, {
+        conversationId: body.conversationId,
+        orderId: body.id,
+        customerId: customer.id,
+      });
+    }
   });
   const order = await ordersRepository.findOrder(db, body.id);
   if (!order) throw notFound("Order");
+  if (body.conversationId) {
+    // ONL-26 (D-208): the customer hears about it in the chat they ordered in.
+    await whatsappInbox.orderPlaced(context, {
+      conversationId: body.conversationId,
+      orderId: order.id,
+      number: order.number,
+      totalPaisa: Number(order.totalPaisa),
+    });
+  }
   if (order.paymentMethod === "online" && order.onlinePayBy) {
     // ONL-14 (D-170), PAY-12 (D-204): the caller gets the pay link by WhatsApp or SMS.
     await payLinks.deliver(order, {}, now);

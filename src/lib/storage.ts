@@ -23,9 +23,26 @@ export interface FileStorage {
   remove(object: StoredObject): Promise<void>;
 }
 
-export const STORAGE_KEY_PATTERN = /^[0-9a-f]{32}\.(webp|pdf)$/;
+/** What stored files may end in: uploads are re-encoded to webp or kept as pdf; ONL-26 media is kept as received. */
+export const STORAGE_EXTENSIONS = [
+  "webp",
+  "pdf",
+  "jpg",
+  "png",
+  "ogg",
+  "mp3",
+  "m4a",
+  "aac",
+  "mp4",
+  "3gp",
+] as const;
+export type StorageExtension = (typeof STORAGE_EXTENSIONS)[number];
 
-export function newStorageKey(extension: "webp" | "pdf"): string {
+// 32 hex characters and a known extension, e.g. "0123456789abcdef0123456789abcdef.webp"; rejects
+// any path such as "../x.webp": https://regex101.com/?regex=%5E%5B0-9a-f%5D%7B32%7D%5C.(webp%7Cpdf%7Cjpg%7Cpng%7Cogg%7Cmp3%7Cm4a%7Caac%7Cmp4%7C3gp)%24
+export const STORAGE_KEY_PATTERN = new RegExp(`^[0-9a-f]{32}\\.(${STORAGE_EXTENSIONS.join("|")})$`);
+
+export function newStorageKey(extension: StorageExtension): string {
   return `${randomBytes(16).toString("hex")}.${extension}`;
 }
 

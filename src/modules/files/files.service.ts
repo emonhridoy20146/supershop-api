@@ -12,7 +12,12 @@ import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import type { Actor, AuthedContext } from "../../lib/request-context";
-import { newStorageKey, storage, STORAGE_KEY_PATTERN } from "../../lib/storage";
+import {
+  newStorageKey,
+  storage,
+  STORAGE_KEY_PATTERN,
+  type StorageExtension,
+} from "../../lib/storage";
 import * as audit from "../audit/audit.service";
 import * as filesRepository from "./files.repository";
 import type { FileRow } from "./files.repository";
@@ -211,6 +216,84 @@ export async function upload(
     });
     throw error;
   }
+}
+
+/** The stored extension of a file kept as received (ONL-26). */
+const RECEIVED_EXTENSIONS: Readonly<Record<string, StorageExtension>> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "application/pdf": "pdf",
+  "audio/ogg": "ogg",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "video/mp4": "mp4",
+  "video/3gpp": "3gp",
+};
+
+/**
+ * ONL-26 (D-208): keeps a file the system received (a customer's WhatsApp media), as received,
+ * attached to its owner. Only the purpose's types and size; null when the file is refused.
+ * Recorded as kept by the user who caused it to be fetched.
+ */
+export async function storeReceived(
+  context: AuthedContext,
+  input: {
+    readonly purpose: FilePurpose;
+    readonly mime: string;
+    readonly bytes: Buffer;
+    readonly originalName: string | null;
+    readonly owner: { readonly type: string; readonly id: string };
+  },
+): Promise<FileRow | null> {
+  const limits = FILE_PURPOSE_LIMITS[input.purpose];
+  const mime = input.mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  const extension = RECEIVED_EXTENSIONS[mime];
+  if (!extension || !limits.accept.includes(mime) || input.bytes.length > limits.maxBytes) {
+    return null;
+  }
+  const key = newStorageKey(extension);
+  const object = { key, visibility: limits.visibility } as const;
+  await storage.write(object, input.bytes);
+  try {
+    return await db.transaction(async (tx) => {
+      const row = await filesRepository.insertFile(tx, {
+        id: newId(),
+        storageKey: key,
+        purpose: input.purpose,
+        visibility: limits.visibility,
+        mime,
+        size: input.bytes.length,
+        sha256: createHash("sha256").update(input.bytes).digest("hex"),
+        width: null,
+        height: null,
+        originalName: safeName(input.originalName ?? undefined),
+        ownerType: input.owner.type,
+        ownerId: input.owner.id,
+        uploadedBy: context.actor.id,
+      });
+      await audit.record(tx, context, {
+        action: "file.uploaded",
+        entityType: "file",
+        entityId: row.id,
+        after: { purpose: input.purpose, mime, size: row.size, sha256: row.sha256 },
+      });
+      return row;
+    });
+  } catch (error) {
+    await storage.remove(object).catch((cleanupError: unknown) => {
+      logger.error({ err: cleanupError, key }, "could not remove an orphaned file");
+    });
+    throw error;
+  }
+}
+
+/** The bytes of a stored file, for a caller that has checked access to its owner. */
+export async function readStored(file: FileRow): Promise<Buffer> {
+  const bytes = await storage.read({ key: file.storageKey, visibility: file.visibility });
+  if (!bytes) throw notFound("File");
+  return bytes;
 }
 
 function canRead(actor: Actor, file: FileRow): boolean {

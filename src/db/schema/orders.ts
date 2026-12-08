@@ -17,6 +17,9 @@ import {
   ORDER_PROBLEM_REMEDIES,
   ORDER_PROBLEM_STATUSES,
   type GeoPoint,
+  WHATSAPP_CONVERSATION_STATUSES,
+  WHATSAPP_MESSAGE_DIRECTIONS,
+  WHATSAPP_MESSAGE_TYPES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -282,6 +285,11 @@ export const orders = pgTable(
      */
     replacementOfId: uuid().references((): AnyPgColumn => orders.id, restrict),
     replacementCreditPaisa: paisaColumn().notNull().default(0),
+    /** ONL-26 (D-208): the WhatsApp conversation the order was taken from. */
+    whatsappConversationId: uuid().references(
+      (): AnyPgColumn => whatsappConversations.id,
+      restrict,
+    ),
     /** ONL-15 (D-172): HMAC of the customer's delivery code, and wrong tries so far. */
     deliveryOtpHash: text(),
     deliveryOtpAttempts: smallint().notNull().default(0),
@@ -312,6 +320,7 @@ export const orders = pgTable(
     index("orders_entered_by_idx").on(t.enteredBy),
     index("orders_eta_idx").on(t.etaAt),
     index("orders_return_requested_by_idx").on(t.returnRequestedBy),
+    index("orders_whatsapp_conversation_id_idx").on(t.whatsappConversationId),
     check(
       "orders_return_request_ck",
       sql`(${t.returnRequestReason} is null) = (${t.returnRequestedAt} is null)`,
@@ -701,5 +710,100 @@ export const orderProblemLines = pgTable(
       "order_problem_lines_qty_ck",
       sql`${t.qtyMilli} > 0 and (${t.approvedQtyMilli} is null or ${t.approvedQtyMilli} between 0 and ${t.qtyMilli})`,
     ),
+  ],
+);
+
+// ONL-26 (D-208): WhatsApp order intake ------------------------------------------------------------
+
+export const whatsappConversationStatus = pgEnum(
+  "whatsapp_conversation_status",
+  WHATSAPP_CONVERSATION_STATUSES,
+);
+export const whatsappMessageDirection = pgEnum(
+  "whatsapp_message_direction",
+  WHATSAPP_MESSAGE_DIRECTIONS,
+);
+export const whatsappMessageType = pgEnum("whatsapp_message_type", WHATSAPP_MESSAGE_TYPES);
+
+/** A customer's chat with the shop's WhatsApp number; one open conversation per phone. */
+export const whatsappConversations = pgTable(
+  "whatsapp_conversations",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    phone: text().notNull(),
+    profileName: text(),
+    customerId: uuid().references(() => customers.id, restrict),
+    status: whatsappConversationStatus().notNull().default("open"),
+    assignedTo: uuid().references(() => users.id, restrict),
+    unreadCount: integer().notNull().default(0),
+    lastMessageAt: timestamptz().notNull(),
+    lastInboundAt: timestamptz(),
+    closedAt: timestamptz(),
+    closedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("whatsapp_conversations_open_phone_uq")
+      .on(t.phone)
+      .where(sql`${t.status} = 'open'`),
+    index("whatsapp_conversations_branch_idx").on(t.branchId, t.status, t.lastMessageAt),
+    index("whatsapp_conversations_phone_idx").on(t.phone),
+    index("whatsapp_conversations_customer_id_idx").on(t.customerId),
+    index("whatsapp_conversations_assigned_to_idx").on(t.assignedTo),
+    index("whatsapp_conversations_closed_by_idx").on(t.closedBy),
+    check("whatsapp_conversations_unread_ck", sql`${t.unreadCount} >= 0`),
+    check(
+      "whatsapp_conversations_closed_ck",
+      sql`(${t.status} = 'closed') = (${t.closedAt} is not null)`,
+    ),
+  ],
+);
+
+/** What was said in a conversation: received from the customer or sent by an agent. */
+export const whatsappMessages = pgTable(
+  "whatsapp_messages",
+  {
+    id: id(),
+    conversationId: uuid()
+      .notNull()
+      .references(() => whatsappConversations.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    direction: whatsappMessageDirection().notNull(),
+    type: whatsappMessageType().notNull(),
+    /** Inbound: WhatsApp's message id (the webhook is retried; it is stored once). */
+    waMessageId: text(),
+    body: text(),
+    mediaId: text(),
+    mediaMime: text(),
+    mediaFilename: text(),
+    /** The media, kept once an agent first opens it. */
+    fileId: uuid().references(() => files.id, restrict),
+    latE6: integer(),
+    lngE6: integer(),
+    /** Outbound: the message log row (status, delivery, error); that log is partitioned. */
+    channelMessageId: uuid(),
+    sentBy: uuid().references(() => users.id, restrict),
+    orderId: uuid().references((): AnyPgColumn => orders.id, restrict),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("whatsapp_messages_wa_message_id_uq").on(t.waMessageId),
+    index("whatsapp_messages_conversation_idx").on(t.conversationId, t.createdAt),
+    index("whatsapp_messages_branch_id_idx").on(t.branchId),
+    index("whatsapp_messages_file_id_idx").on(t.fileId),
+    index("whatsapp_messages_channel_message_id_idx").on(t.channelMessageId),
+    index("whatsapp_messages_sent_by_idx").on(t.sentBy),
+    index("whatsapp_messages_order_id_idx").on(t.orderId),
+    check(
+      "whatsapp_messages_direction_ck",
+      sql`(${t.direction} = 'in') = (${t.waMessageId} is not null) and (${t.direction} = 'in' or ${t.sentBy} is not null or ${t.orderId} is not null or ${t.body} is not null)`,
+    ),
+    check("whatsapp_messages_location_ck", sql`(${t.latE6} is null) = (${t.lngE6} is null)`),
   ],
 );

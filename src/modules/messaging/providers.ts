@@ -346,3 +346,60 @@ export function channelProvider(channel: OtherChannel): ChannelProvider | null {
 export function logChannelProvider(channel: OtherChannel): ChannelProvider {
   return logProvider(channel);
 }
+
+// WhatsApp media (ONL-26, D-208) ----------------------------------------------------------------
+
+export interface WhatsappMediaContent {
+  readonly mime: string;
+  readonly bytes: Buffer;
+}
+
+const devMedia = new Map<string, WhatsappMediaContent>();
+
+/** Development and tests: media the log provider hands out for an id. */
+export function putDevWhatsappMedia(mediaId: string, media: WhatsappMediaContent): void {
+  devMedia.set(mediaId, media);
+}
+
+/**
+ * A photo, voice note or document a customer sent: the Cloud API gives a short-lived URL for the
+ * media id, fetched with the same token. Null when the channel is not set up, the media is gone
+ * (WhatsApp keeps it about 30 days) or it is larger than `maxBytes`.
+ */
+export async function fetchWhatsappMedia(
+  mediaId: string,
+  maxBytes: number,
+): Promise<WhatsappMediaContent | null> {
+  const provider = channelProvider("whatsapp");
+  if (!provider) return null;
+  if (provider.name === "log") {
+    const media = devMedia.get(mediaId);
+    return media && media.bytes.length <= maxBytes ? media : null;
+  }
+  const token = env.WHATSAPP_TOKEN;
+  if (!token) return null;
+  const headers = { Authorization: `Bearer ${token}` };
+  try {
+    const meta = await fetch(`${env.WHATSAPP_API_URL}/${encodeURIComponent(mediaId)}`, {
+      headers,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const info = (await meta.json().catch(() => ({}))) as {
+      url?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
+    if (!meta.ok || !info.url || (info.file_size ?? 0) > maxBytes) return null;
+    const download = await fetch(info.url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!download.ok) return null;
+    const bytes = Buffer.from(await download.arrayBuffer());
+    if (bytes.length > maxBytes) return null;
+    return { mime: info.mime_type ?? "application/octet-stream", bytes };
+  } catch (error) {
+    logger.warn(
+      { reason: error instanceof Error ? error.name : "error" },
+      "WhatsApp media fetch failed",
+    );
+    return null;
+  }
+}

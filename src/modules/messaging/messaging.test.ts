@@ -378,7 +378,7 @@ describe("consent per purpose and channel (CUS-07, D-166)", () => {
       .set("X-Hub-Signature-256", signature)
       .send(payload);
     expect(signed.status, JSON.stringify(signed.body)).toBe(200);
-    expect(signed.body.data).toEqual({ statuses: 1, consents: 1 });
+    expect(signed.body.data).toEqual({ statuses: 1, consents: 1, messages: 0 });
     const [read] = await db
       .select()
       .from(channelMessages)

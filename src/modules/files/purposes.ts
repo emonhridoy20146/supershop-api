@@ -67,6 +67,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["store.order"],
     image: { maxWidth: 1600, maxHeight: 1600 },
   },
+  // ONL-26 (D-208): kept by the system from WhatsApp (files.storeReceived); never uploaded.
+  whatsapp_media: {
+    maxBytes: FILE_PURPOSE_LIMITS.whatsapp_media.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.whatsapp_media.visibility,
+    accepts: [],
+    uploadAnyOf: [],
+    image: { maxWidth: 1600, maxHeight: 1600 },
+  },
   // PAY-11 (D-203): what accounts send the acquirer to answer a payment dispute.
   dispute_evidence: {
     maxBytes: FILE_PURPOSE_LIMITS.dispute_evidence.maxBytes,
@@ -147,4 +155,6 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   payment_dispute: "payment_gateway.view",
   // ONL-24 (D-207): problem photos, for staff who see orders.
   order_problem: "order.view",
+  // ONL-26 (D-208): what customers sent on WhatsApp, for agents who take orders.
+  whatsapp_conversation: "order.create",
 };

@@ -285,6 +285,7 @@ import {
 import { creditMandatesRouter, publicAutoDebitRouter } from "./modules/credit/mandates.routes";
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
+import { whatsappInboxRouter } from "./modules/whatsapp-inbox/whatsapp-inbox.routes";
 
 export interface AppOptions {
   /** Mounts extra routers before the 404 handler. Tests only. */
@@ -415,6 +416,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/recalls", recallsRouter);
   app.use("/api/v1/api-keys", apiKeysRouter);
   app.use("/api/v1/webhook-endpoints", webhookEndpointsRouter);
+  app.use("/api/v1/whatsapp-inbox", whatsappInboxRouter);
   app.use("/api/v1/feature-flags", featureFlagsRouter);
   app.use("/api/v1/impersonation", impersonationRouter);
   app.use("/api/v1/planogram", planogramRouter);

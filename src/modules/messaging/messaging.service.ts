@@ -307,6 +307,39 @@ interface ChannelBase {
   readonly relatedId: string | null;
 }
 
+/**
+ * ONL-26 (D-208): an agent's free-text WhatsApp reply (allowed within 24 hours of the customer's
+ * last message — the caller checks). Logged like every other message (template
+ * `whatsapp_reply`); the delivery report updates it.
+ */
+export async function sendWhatsappText(input: {
+  readonly phone: string;
+  readonly text: string;
+  readonly customerId: string | null;
+  readonly branchId: string;
+  readonly related: { readonly type: string; readonly id: string };
+}): Promise<{ id: string; status: MessageStatus }> {
+  const sent = await sendOn(
+    "whatsapp",
+    {
+      channel: "whatsapp",
+      customerId: input.customerId,
+      userId: null,
+      template: "whatsapp_reply",
+      purpose: "transactional",
+      subject: null,
+      body: input.text,
+      branchId: input.branchId,
+      relatedType: input.related.type,
+      relatedId: input.related.id,
+    },
+    { address: input.phone, logged: input.phone },
+    { subject: null, text: input.text, template: "whatsapp_reply", whatsapp: null },
+    null,
+  );
+  return { id: sent.id, status: sent.status };
+}
+
 function channelBase(
   input: SendMessageInput,
   channel: Exclude<MessageChannel, "sms">,

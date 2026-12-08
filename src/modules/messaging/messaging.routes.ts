@@ -18,6 +18,7 @@ import { testMessageLimiter, webhookLimiter } from "../../middleware/rate-limit"
 import { input, validate } from "../../middleware/validate";
 import * as inbound from "./inbound-sms.service";
 import * as messaging from "./messaging.service";
+import * as whatsappInbox from "../whatsapp-inbox/whatsapp-inbox.service";
 
 const manageIntegrations = requirePermission("integration.manage");
 
@@ -155,7 +156,9 @@ webhooksRouter.post(
       ]);
     }
     const result = await messaging.handleWhatsappWebhook(payload);
-    res.json({ data: result });
+    // ONL-26 (D-208): customer messages also land in the agent console's inbox.
+    const messages = await whatsappInbox.receiveWebhook(payload);
+    res.json({ data: { ...result, messages } });
   },
 );
 
