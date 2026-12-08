@@ -21,7 +21,7 @@ export function isWellFormedToken(token: string): boolean {
   return TOKEN_PATTERN.test(token);
 }
 
-type Principal = "staff" | "supplier" | "customer";
+type Principal = "staff" | "supplier" | "customer" | "investor";
 
 /**
  * Session lifetimes per principal: staff 12 h idle / 7 days absolute, suppliers 2 h idle,
@@ -33,6 +33,8 @@ export const SESSION_LIFETIMES: Readonly<
 > = {
   staff: { idleMinutes: 12 * 60, absoluteMinutes: 7 * 24 * 60 },
   supplier: { idleMinutes: 2 * 60, absoluteMinutes: 7 * 24 * 60 },
+  /** FRN-05: investors as suppliers — an external party seeing money (D-222). */
+  investor: { idleMinutes: 2 * 60, absoluteMinutes: 7 * 24 * 60 },
   customer: { idleMinutes: 30 * 24 * 60, absoluteMinutes: 90 * 24 * 60 },
 };
 

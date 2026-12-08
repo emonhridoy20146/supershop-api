@@ -1,4 +1,9 @@
 import {
+  createInvestorUserBodySchema,
+  investorUserParamsSchema,
+  reasonBodySchema,
+  resetInvestorUserPasswordBodySchema,
+  updateInvestorUserBodySchema,
   approveInvestorSettlementBodySchema,
   cancelInvestorSettlementBodySchema,
   createInvestorSettlementBodySchema,
@@ -26,6 +31,8 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
 import * as investors from "./investors.service";
 import * as settlements from "./settlements.service";
+import * as investorUsers from "./investor-users.service";
+import * as portal from "./investor-portal.service";
 
 const HTTP_OK = 200;
 const HTTP_CREATED = 201;
@@ -296,3 +303,144 @@ investorSettlementsRouter.post(
     res.json({ data: await settlements.paySettlement(authedCtx(req), params.id, body) });
   },
 );
+
+// Investor-portal sign-ins, kept by staff (FRN-05, D-222) ----------------------------------------
+
+const canManagePortal = requirePermission("investor.portal.manage");
+investorsRouter.get("/:id/users", canManagePortal, validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await investorUsers.list(params.id) });
+});
+
+const createUserSchemas = { params: idParamSchema, body: createInvestorUserBodySchema };
+investorsRouter.post(
+  "/:id/users",
+  canManagePortal,
+  validate(createUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, createUserSchemas);
+    const { result, created: isNew } = await investorUsers.create(authedCtx(req), params.id, body);
+    res.status(created(isNew)).json({ data: result });
+  },
+);
+
+const updateUserSchemas = { params: investorUserParamsSchema, body: updateInvestorUserBodySchema };
+investorsRouter.patch(
+  "/:id/users/:userId",
+  canManagePortal,
+  validate(updateUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateUserSchemas);
+    res.json({ data: await investorUsers.update(authedCtx(req), params.id, params.userId, body) });
+  },
+);
+
+const deactivateUserSchemas = { params: investorUserParamsSchema, body: reasonBodySchema };
+investorsRouter.post(
+  "/:id/users/:userId/deactivate",
+  canManagePortal,
+  validate(deactivateUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, deactivateUserSchemas);
+    res.json({
+      data: await investorUsers.setActive(
+        authedCtx(req),
+        params.id,
+        params.userId,
+        false,
+        body.reason,
+      ),
+    });
+  },
+);
+
+const userSchemas = { params: investorUserParamsSchema };
+investorsRouter.post(
+  "/:id/users/:userId/activate",
+  canManagePortal,
+  validate(userSchemas),
+  async (req, res) => {
+    const { params } = input(req, userSchemas);
+    res.json({
+      data: await investorUsers.setActive(authedCtx(req), params.id, params.userId, true, null),
+    });
+  },
+);
+
+const resetUserSchemas = {
+  params: investorUserParamsSchema,
+  body: resetInvestorUserPasswordBodySchema,
+};
+investorsRouter.post(
+  "/:id/users/:userId/reset-password",
+  canManagePortal,
+  validate(resetUserSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, resetUserSchemas);
+    res.json({
+      data: await investorUsers.resetPassword(
+        authedCtx(req),
+        params.id,
+        params.userId,
+        body.password,
+      ),
+    });
+  },
+);
+
+/**
+ * /api/v1/investor-portal — an investor's own stores, settlements, charges and account (FRN-05,
+ * D-222). Investor accounts only (`investor_portal.access`); read only, under row-level security.
+ */
+export const investorPortalRouter: Router = Router();
+investorPortalRouter.use(requireAuth(), requirePermission("investor_portal.access"));
+
+investorPortalRouter.get("/", async (req, res) => {
+  res.json({ data: await portal.overview(authedCtx(req)) });
+});
+
+investorPortalRouter.get("/stores/:id", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await portal.store(authedCtx(req), params.id) });
+});
+
+const portalPnlSchemas = { params: idParamSchema, query: investorStorePnlQuerySchema };
+investorPortalRouter.get("/stores/:id/pnl", validate(portalPnlSchemas), async (req, res) => {
+  const { params, query } = input(req, portalPnlSchemas);
+  res.json({ data: await portal.storePnl(authedCtx(req), params.id, query) });
+});
+
+const portalSettlementSchemas = { query: investorSettlementListQuerySchema };
+investorPortalRouter.get("/settlements", validate(portalSettlementSchemas), async (req, res) => {
+  const { query } = input(req, portalSettlementSchemas);
+  const { rows, total } = await portal.settlements(authedCtx(req), query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+investorPortalRouter.get("/settlements/:id", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await portal.settlement(authedCtx(req), params.id) });
+});
+
+investorPortalRouter.get(
+  "/settlements/:id/statement.pdf",
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const pdf = await portal.settlementPdf(authedCtx(req), params.id);
+    sendPdf(res, pdf.bytes, pdf.fileName);
+  },
+);
+
+const portalChargeSchemas = { query: investorChargeListQuerySchema };
+investorPortalRouter.get("/charges", validate(portalChargeSchemas), async (req, res) => {
+  const { query } = input(req, portalChargeSchemas);
+  const { rows, total } = await portal.charges(authedCtx(req), query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+const portalLedgerSchemas = { query: investorLedgerQuerySchema };
+investorPortalRouter.get("/ledger", validate(portalLedgerSchemas), async (req, res) => {
+  const { query } = input(req, portalLedgerSchemas);
+  res.json({ data: await portal.ledger(authedCtx(req), query) });
+});

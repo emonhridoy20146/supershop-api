@@ -90,7 +90,7 @@ async function branchIdsOf(
 export async function loadAccess(
   user: {
     readonly id: string;
-    readonly type: "staff" | "supplier" | "customer";
+    readonly type: "staff" | "supplier" | "customer" | "investor";
     readonly syncVersion: number;
   },
   database: DbOrTx = db,

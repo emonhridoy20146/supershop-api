@@ -32,7 +32,7 @@ import {
   type PayInvestorSettlementBody,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db, type Tx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { pageWindow } from "../../lib/pagination";
 import { PdfLayout } from "../../lib/pdf-layout";
@@ -78,7 +78,7 @@ function paymentDto(row: SqlRow): InvestorSettlementPaymentDto | null {
   };
 }
 
-function settlementDto(row: SqlRow): InvestorSettlementDto {
+export function settlementDto(row: SqlRow): InvestorSettlementDto {
   const netSalesPaisa = num(row.net_sales_paisa);
   const grossProfitPaisa = num(row.gross_profit_paisa);
   return {
@@ -130,9 +130,17 @@ export async function getSettlement(
 ): Promise<InvestorSettlementDetailDto> {
   const row = await repository.findSettlement(db, id);
   if (!row || !isBranchVisible(context, String(row.branch_id))) throw notFound("Settlement");
+  return detailOf(db, row);
+}
+
+/** A settlement with its charges, read through `database` (staff, or the portal's RLS). */
+export async function detailOf(
+  database: DbOrTx,
+  row: SqlRow,
+): Promise<InvestorSettlementDetailDto> {
   const dto = settlementDto(row);
-  const charges = await repository.settlementCharges(db, {
-    id,
+  const charges = await repository.settlementCharges(database, {
+    id: dto.id,
     investorStoreId: dto.investorStore.id,
     periodTo: dto.periodTo,
     status: dto.status,
@@ -564,7 +572,13 @@ export async function settlementPdf(
   context: AuthedContext,
   id: string,
 ): Promise<{ bytes: Buffer; fileName: string }> {
-  const dto = await getSettlement(context, id);
+  return statementPdf(await getSettlement(context, id));
+}
+
+/** The statement of a settlement already read with the caller's rights. */
+export async function statementPdf(
+  dto: InvestorSettlementDetailDto,
+): Promise<{ bytes: Buffer; fileName: string }> {
   const identity = await sellerIdentity(db, dto.investorStore.branch.id);
   const businessName = identity.legalName ?? identity.name;
   const title = `Investor settlement ${dto.number}`;

@@ -5,7 +5,7 @@ import { AppError } from "./errors";
 /** The authenticated principal behind a request (set by `requireAuth`). */
 export interface Actor {
   readonly id: string;
-  readonly type: "staff" | "supplier" | "customer";
+  readonly type: "staff" | "supplier" | "customer" | "investor";
   readonly name: string;
   readonly roleKeys: readonly string[];
   readonly permissions: ReadonlySet<Permission>;

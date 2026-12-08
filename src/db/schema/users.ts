@@ -25,8 +25,9 @@ import {
 import { branches, legalEntities, regions, terminals } from "./org";
 import { customers } from "./customers";
 import { suppliers } from "./suppliers";
+import { investors } from "./investors";
 
-export const userType = pgEnum("user_type", ["staff", "supplier", "customer"]);
+export const userType = pgEnum("user_type", ["staff", "supplier", "customer", "investor"]);
 export const sessionClient = pgEnum("session_client", ["web", "desktop", "mobile"]);
 export const sessionEndReason = pgEnum("session_end_reason", [
   "logout",
@@ -44,6 +45,8 @@ export const otpPurpose = pgEnum("otp_purpose", [
   "phone_verification",
   /** AUTH-13: the second step of a supplier-portal sign-in. */
   "supplier_login",
+  /** FRN-05: the second step of an investor-portal sign-in. */
+  "investor_login",
 ]);
 
 /**
@@ -73,6 +76,8 @@ export const users = pgTable(
     supplierId: uuid().references((): AnyPgColumn => suppliers.id, restrict),
     /** AUTH-04: a customer's sign-in belongs to one customer record (set only for `customer`). */
     customerId: uuid().references((): AnyPgColumn => customers.id, restrict),
+    /** FRN-05: investor-portal users belong to one investor (set exactly for type `investor`). */
+    investorId: uuid().references((): AnyPgColumn => investors.id, restrict),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -86,6 +91,9 @@ export const users = pgTable(
     index("users_created_by_idx").on(t.createdBy),
     index("users_supplier_id_idx").on(t.supplierId),
     check("users_supplier_ck", sql`${t.supplierId} is null or ${t.type} = 'supplier'`),
+    index("users_investor_id_idx").on(t.investorId),
+    // `::text`: the enum value is new in the same migration transaction.
+    check("users_investor_ck", sql`(${t.investorId} is not null) = (${t.type}::text = 'investor')`),
     check("users_customer_ck", sql`(${t.customerId} is not null) = (${t.type} = 'customer')`),
     // One retail sign-in per customer (no phone of its own); B2B buyers (D-173) also point at
     // their company's customer record and carry their own phone.

@@ -66,6 +66,36 @@ async function findSupplierAccount(identifier: string) {
   return row.supplierActive ? row.user : { ...row.user, isActive: false };
 }
 
+/**
+ * FRN-05 (D-222): an investor-portal user by phone or e-mail; the account of an inactive
+ * investor cannot sign in (reported as an inactive account).
+ */
+async function findInvestorAccount(identifier: string) {
+  const value = identifier.trim();
+  const phone = normalizeBdPhone(value);
+  const row =
+    phone && isBdMobile(phone)
+      ? await authRepository.findInvestorUser(db, { phone })
+      : value.includes("@")
+        ? await authRepository.findInvestorUser(db, { email: value.toLowerCase() })
+        : undefined;
+  if (!row) return undefined;
+  return row.investorActive ? row.user : { ...row.user, isActive: false };
+}
+
+/** External portals whose sign-in has a second step by SMS (AUTH-13, FRN-05). */
+type PortalAudience = "supplier" | "investor";
+const PORTAL_ACCOUNT: Readonly<
+  Record<PortalAudience, (identifier: string) => ReturnType<typeof findSupplierAccount>>
+> = {
+  supplier: findSupplierAccount,
+  investor: findInvestorAccount,
+};
+const SECOND_STEP_PURPOSE: Readonly<Record<PortalAudience, "supplier_login" | "investor_login">> = {
+  supplier: "supplier_login",
+  investor: "investor_login",
+};
+
 export async function buildMe(
   userId: string,
   sessionId: string,
@@ -129,14 +159,14 @@ export async function login(
     identifier: string;
     password: string;
     client: SessionClient;
-    audience?: "staff" | "supplier" | undefined;
+    audience?: "staff" | PortalAudience | undefined;
   },
 ): Promise<LoginOutcome | SecondStepRequiredDto> {
   const now = new Date();
   const user =
-    input.audience === "supplier"
-      ? await findSupplierAccount(input.identifier)
-      : await findStaffAccount(input.identifier);
+    input.audience === undefined || input.audience === "staff"
+      ? await findStaffAccount(input.identifier)
+      : await PORTAL_ACCOUNT[input.audience](input.identifier);
 
   if (!user || !user.isActive || !user.passwordHash) {
     await verifyAgainstDummy(input.password);
@@ -194,7 +224,9 @@ export async function login(
   }
 
   // AUTH-13: a supplier-portal account proves it holds its mobile before a session opens.
-  if (user.type === "supplier") return sendSecondStep(context, user, input.identifier, now);
+  if (user.type === "supplier" || user.type === "investor") {
+    return sendSecondStep(context, user, input.identifier, now, user.type);
+  }
   const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
   return openSession(context, user, input.client, now, rehashed);
 }
@@ -403,9 +435,14 @@ const SECOND_STEP_TTL_MINUTES = 5;
 const SECOND_STEP_MAX_ATTEMPTS = 5;
 const WRONG_CODE = "The code is wrong or has expired. Sign in again.";
 
-function secondStepHash(phone: string, code: string): string {
+const SECOND_STEP_HASH_PREFIX: Readonly<Record<PortalAudience, string>> = {
+  supplier: "supplier-login",
+  investor: "investor-login",
+};
+
+function secondStepHash(audience: PortalAudience, phone: string, code: string): string {
   return createHmac("sha256", env.SESSION_SECRET)
-    .update(`supplier-login:${phone}:${code}`)
+    .update(`${SECOND_STEP_HASH_PREFIX[audience]}:${phone}:${code}`)
     .digest("hex");
 }
 
@@ -415,7 +452,9 @@ async function sendSecondStep(
   user: SignInUser,
   identifier: string,
   now: Date,
+  audience: PortalAudience,
 ): Promise<SecondStepRequiredDto> {
+  const purpose = SECOND_STEP_PURPOSE[audience];
   const phone = user.phone;
   if (!phone) {
     await db.transaction((tx) =>
@@ -435,13 +474,13 @@ async function sendSecondStep(
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const expiresAt = new Date(now.getTime() + SECOND_STEP_TTL_MINUTES * 60_000);
   await db.transaction(async (tx) => {
-    const active = await authRepository.lockActiveCode(tx, phone, "supplier_login");
+    const active = await authRepository.lockActiveCode(tx, phone, purpose);
     if (active) await authRepository.consumeCode(tx, active.id, now);
     await authRepository.insertCode(tx, {
       id: newId(),
       phone,
-      purpose: "supplier_login",
-      codeHash: secondStepHash(phone, code),
+      purpose,
+      codeHash: secondStepHash(audience, phone, code),
       expiresAt,
     });
     await audit.record(tx, context, {
@@ -465,24 +504,25 @@ async function sendSecondStep(
   };
 }
 
-/** AUTH-13: the second step of a supplier-portal sign-in. */
+/** AUTH-13: the second step of a supplier- or investor-portal sign-in. */
 export async function verifyLogin(
   context: RequestContext,
-  input: { identifier: string; code: string; client: SessionClient },
+  input: { identifier: string; code: string; client: SessionClient; audience: PortalAudience },
 ): Promise<LoginOutcome> {
   const now = new Date();
-  const user = await findSupplierAccount(input.identifier);
+  const purpose = SECOND_STEP_PURPOSE[input.audience];
+  const user = await PORTAL_ACCOUNT[input.audience](input.identifier);
   const phone = user?.isActive ? user.phone : null;
   const outcome = phone
     ? await db.transaction(async (tx) => {
-        const active = await authRepository.lockActiveCode(tx, phone, "supplier_login");
+        const active = await authRepository.lockActiveCode(tx, phone, purpose);
         if (!active || active.expiresAt <= now) {
           if (active) await authRepository.consumeCode(tx, active.id, now);
           return active ? "expired" : "no_code";
         }
         const attempts = await authRepository.countAttempt(tx, active.id);
         const expected = Buffer.from(active.codeHash, "hex");
-        const given = Buffer.from(secondStepHash(phone, input.code), "hex");
+        const given = Buffer.from(secondStepHash(input.audience, phone, input.code), "hex");
         if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
           if (attempts >= SECOND_STEP_MAX_ATTEMPTS) {
             await authRepository.consumeCode(tx, active.id, now);

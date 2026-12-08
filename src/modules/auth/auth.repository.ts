@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, otpCodes, roles, suppliers, userRoles, users } from "../../db/schema";
+import { branches, investors, otpCodes, roles, suppliers, userRoles, users } from "../../db/schema";
 
 export const LOCKOUT_THRESHOLD = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -33,6 +33,24 @@ export async function findSupplierUser(
     .where(
       and(
         eq(users.type, "supplier"),
+        "phone" in by ? eq(users.phone, by.phone) : eq(users.email, by.email),
+      ),
+    );
+  return row;
+}
+
+/** FRN-05: an investor-portal user by phone or e-mail; with whether the investor is active. */
+export async function findInvestorUser(
+  database: DbOrTx,
+  by: { phone: string } | { email: string },
+) {
+  const [row] = await database
+    .select({ user: users, investorActive: investors.isActive })
+    .from(users)
+    .innerJoin(investors, eq(investors.id, users.investorId))
+    .where(
+      and(
+        eq(users.type, "investor"),
         "phone" in by ? eq(users.phone, by.phone) : eq(users.email, by.email),
       ),
     );
@@ -142,7 +160,7 @@ export async function activeBranchesOf(database: DbOrTx, branchIds: ReadonlySet<
 export async function lockActiveCode(
   tx: Tx,
   phone: string,
-  purpose: "customer_login" | "supplier_login" = "customer_login",
+  purpose: "customer_login" | "supplier_login" | "investor_login" = "customer_login",
 ) {
   const [row] = await tx
     .select()

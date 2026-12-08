@@ -74,7 +74,7 @@ const daysIn = (from: string, to: string) => businessDaysBetween(from, to) + 1;
 
 // Investors -----------------------------------------------------------------------------------
 
-function investorDto(row: SqlRow): InvestorDto {
+export function investorDto(row: SqlRow): InvestorDto {
   return {
     id: String(row.id),
     code: String(row.code),
@@ -173,7 +173,7 @@ export async function updateInvestor(
 
 // Store agreements (FRN-01) -------------------------------------------------------------------
 
-function storeDto(row: SqlRow, day: string): InvestorStoreDto {
+export function storeDto(row: SqlRow, day: string): InvestorStoreDto {
   const startsOn = String(row.starts_on);
   const endsOn = text(row.ends_on);
   return {
@@ -399,15 +399,23 @@ export async function storePnl(
   id: string,
   query: z.output<typeof investorStorePnlQuerySchema>,
 ): Promise<InvestorStorePnlDto> {
-  const store = await getStore(context, id);
+  return storePnlOf(db, await getStore(context, id), query);
+}
+
+/** The P&L of a store the caller may see, read through `database` (staff, or the portal's RLS). */
+export async function storePnlOf(
+  database: DbOrTx,
+  store: InvestorStoreDto,
+  query: z.output<typeof investorStorePnlQuerySchema>,
+): Promise<InvestorStorePnlDto> {
   const from = later(query.from, store.startsOn);
   const to = store.endsOn === null ? query.to : earlier(query.to, store.endsOn);
   if (from > to) {
     throw fieldError("from", "The agreement does not run in those dates");
   }
   const [lines, charges] = await Promise.all([
-    repository.pnlLines(db, { branchId: store.branch.id, from, to }),
-    repository.chargesByMonth(db, { storeId: id, from, to }),
+    repository.pnlLines(database, { branchId: store.branch.id, from, to }),
+    repository.chargesByMonth(database, { storeId: store.id, from, to }),
   ]);
   const byMonth = lines.reduce<Record<string, Totals>>((acc, line) => {
     const month = String(line.month);
@@ -746,9 +754,19 @@ export async function ledger(
 ): Promise<InvestorLedgerDto> {
   const investor = await repository.findInvestorRow(db, id);
   if (!investor) throw notFound("Investor");
+  return ledgerOf(db, investor, query);
+}
+
+/** An investor's account statement, read through `database` (staff, or the portal's RLS). */
+export async function ledgerOf(
+  database: DbOrTx,
+  investor: { id: string; code: string; name: string },
+  query: z.output<typeof investorLedgerQuerySchema>,
+): Promise<InvestorLedgerDto> {
+  const id = investor.id;
   const [opening, rows] = await Promise.all([
-    repository.ledgerOpening(db, id, query.from),
-    repository.ledgerEntries(db, { investorId: id, from: query.from, to: query.to }),
+    repository.ledgerOpening(database, id, query.from),
+    repository.ledgerEntries(database, { investorId: id, from: query.from, to: query.to }),
   ]);
   const entries = rows.reduce<{ balance: number; list: InvestorLedgerDto["entries"] }>(
     (acc, row) => {
