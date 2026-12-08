@@ -256,6 +256,7 @@ import {
 import { ordersRouter, publicOrderTrackingRouter } from "./modules/orders/orders.routes";
 import { orderProblemsRouter } from "./modules/orders/order-problems.routes";
 import { riderTripsRouter } from "./modules/orders/trips.routes";
+import { voiceWebhookRouter } from "./modules/orders/orders.routes";
 import { darkStoreRouter } from "./modules/dark-store/dark-store.routes";
 import {
   creditAccountsRouter,
@@ -323,6 +324,7 @@ export function createApp(options: AppOptions = {}): Express {
   // Provider webhooks need the raw body to check signatures: mounted before the JSON parser.
   app.use("/api/v1/webhooks/bangla-qr", banglaQrWebhookRouter);
   app.use("/api/v1/webhooks/couriers", courierWebhookRouter);
+  app.use("/api/v1/webhooks/voice", voiceWebhookRouter);
   app.use("/api/v1/webhooks", webhooksRouter);
   // Gateways post the customer back from their own origin; nothing they send is trusted (D-170).
   app.use("/api/v1/public/payments", gatewayCallbacksRouter);

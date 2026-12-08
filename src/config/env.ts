@@ -66,6 +66,16 @@ const schema = z.object({
   /** Answers Meta's webhook verification. */
   WHATSAPP_VERIFY_TOKEN: blankIsUnset(z.string().min(8).optional()),
   /**
+   * ONL-29 (D-210): masked calls through a click-to-call voice bridge. `http` posts
+   * `{reference, from, to, callerId, maxSeconds}` to `${VOICE_API_URL}/calls` (Bearer
+   * `VOICE_API_TOKEN`); the provider calls back `POST /api/v1/webhooks/voice`, signed with
+   * `VOICE_WEBHOOK_SECRET` (HMAC-SHA256 hex of the raw body in `X-Voice-Signature`).
+   */
+  VOICE_PROVIDER: z.enum(["none", "log", "http"]).default("none"),
+  VOICE_API_URL: blankIsUnset(z.url().optional()),
+  VOICE_API_TOKEN: blankIsUnset(z.string().min(1).optional()),
+  VOICE_WEBHOOK_SECRET: blankIsUnset(z.string().min(16).optional()),
+  /**
    * CUS-08 (D-197): the SMS gateway sends replies to the shop's number to
    * `POST /api/v1/webhooks/sms` with this in `X-Sms-Inbound-Secret`. Unset: the hook is off.
    */
@@ -148,6 +158,7 @@ const REQUIRED_FOR: readonly {
     | "EMAIL_PROVIDER"
     | "PUSH_PROVIDER"
     | "WHATSAPP_PROVIDER"
+    | "VOICE_PROVIDER"
     | "BKASH_MODE"
     | "NAGAD_MODE"
     | "SSLCOMMERZ_MODE"
@@ -184,6 +195,11 @@ const REQUIRED_FOR: readonly {
       "WHATSAPP_APP_SECRET",
       "WHATSAPP_VERIFY_TOKEN",
     ],
+  },
+  {
+    key: "VOICE_PROVIDER",
+    value: "http",
+    needs: ["VOICE_API_URL", "VOICE_API_TOKEN", "VOICE_WEBHOOK_SECRET"],
   },
   ...(["sandbox", "live"] as const).flatMap((value) => [
     {
@@ -259,7 +275,12 @@ const checked = schema.superRefine((value, ctx) => {
     }
   }
   if (value.NODE_ENV === "production") {
-    for (const key of ["EMAIL_PROVIDER", "PUSH_PROVIDER", "WHATSAPP_PROVIDER"] as const) {
+    for (const key of [
+      "EMAIL_PROVIDER",
+      "PUSH_PROVIDER",
+      "WHATSAPP_PROVIDER",
+      "VOICE_PROVIDER",
+    ] as const) {
       if (value[key] === "log") {
         ctx.addIssue({
           code: "custom",

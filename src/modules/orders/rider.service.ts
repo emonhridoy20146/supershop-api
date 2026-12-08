@@ -5,6 +5,7 @@
 import {
   BUSINESS_RULES,
   distanceMetres,
+  maskPhone,
   geoPointSchema,
   paisa,
   subtractPaisa,
@@ -31,6 +32,11 @@ const MICRO = 1_000_000;
 const MS_PER_MINUTE = 60_000;
 const MS_PER_DAY = 86_400_000;
 const DIRECTIONS_URL = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=";
+
+const seesPhone = (context: AuthedContext) =>
+  context.actor.isOwner ||
+  context.actor.permissions.has("order.manage") ||
+  context.actor.permissions.has("order.create");
 
 const toMicro = (degrees: number) => Math.round(degrees * MICRO);
 
@@ -113,6 +119,11 @@ export async function myRoute(context: AuthedContext, branchId?: string): Promis
   const ordered = riderSet
     ? [...stops].sort((a, b) => (a.routePosition ?? 0) - (b.routePosition ?? 0))
     : suggestedOrder(stops, start);
+  // ONL-29 (D-210): the rider calls through the shop's number.
+  const masked =
+    homeId !== null &&
+    (await getSetting("online.maskCustomerPhone", homeId)) &&
+    !seesPhone(context);
   const result: RiderStopDto[] = [];
   let previous = start;
   let total: number | null = 0;
@@ -128,7 +139,8 @@ export async function myRoute(context: AuthedContext, branchId?: string): Promis
         number: order.number,
         status: order.status,
         contactName: order.contactName,
-        contactPhone: order.contactPhone,
+        contactPhone: masked ? maskPhone(order.contactPhone) : order.contactPhone,
+        phoneMasked: masked,
         address: order.address,
         slotDate: order.slotDate,
         slot: null,

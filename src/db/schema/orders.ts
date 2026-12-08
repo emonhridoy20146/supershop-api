@@ -22,6 +22,8 @@ import {
   WHATSAPP_MESSAGE_TYPES,
   DARK_STORE_STAGES,
   RIDER_TRIP_STATUSES,
+  MASKED_CALL_DIRECTIONS,
+  MASKED_CALL_STATUSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -269,6 +271,8 @@ export const orders = pgTable(
     assignedTo: uuid().references(() => users.id, restrict),
     /** COD taken at the door, and the cashier shift it was handed in to (ONL-08). */
     codCollectedPaisa: paisaColumn(),
+    /** ONL-30 (D-210): the part of the cash on delivery paid by Bangla QR at the door. */
+    codQrPaisa: paisaColumn().notNull().default(0),
     codSettledShiftId: uuid().references(() => shifts.id, restrict),
     codSettledAt: timestamptz(),
     cancelReason: text(),
@@ -352,7 +356,7 @@ export const orders = pgTable(
     ),
     check("orders_slot_ck", sql`(${t.slotId} is null) = (${t.slotDate} is null)`),
     check("orders_sale_ck", sql`(${t.saleId} is null) = (${t.saleSoldAt} is null)`),
-    check("orders_cod_ck", sql`${t.codCollectedPaisa} >= 0`),
+    check("orders_cod_ck", sql`${t.codCollectedPaisa} >= 0 and ${t.codQrPaisa} >= 0`),
     check(
       "orders_cancel_ck",
       sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null and ${t.cancelReason} is not null)`,
@@ -881,5 +885,45 @@ export const orderSlaBreaches = pgTable(
   (t) => [
     unique("order_sla_breaches_stage_uq").on(t.orderId, t.stage),
     index("order_sla_breaches_branch_idx").on(t.branchId, t.dueAt),
+  ],
+);
+
+export const maskedCallDirection = pgEnum("masked_call_direction", MASKED_CALL_DIRECTIONS);
+export const maskedCallStatus = pgEnum("masked_call_status", MASKED_CALL_STATUSES);
+
+/**
+ * ONL-29 (D-210): calls between riders (or pickers) and customers through the shop's virtual
+ * number. The numbers themselves are never stored here.
+ */
+export const maskedCalls = pgTable(
+  "masked_calls",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    direction: maskedCallDirection().notNull(),
+    /** The staff member on the shop's side of the call. */
+    staffId: uuid().references(() => users.id, restrict),
+    status: maskedCallStatus().notNull().default("requested"),
+    virtualNumber: text(),
+    providerRef: text(),
+    durationSeconds: integer(),
+    failureReason: text(),
+    requestedAt: timestamptz().notNull(),
+    endedAt: timestamptz(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("masked_calls_order_idx").on(t.orderId, t.requestedAt),
+    index("masked_calls_branch_id_idx").on(t.branchId),
+    index("masked_calls_staff_idx").on(t.staffId, t.requestedAt),
+    check(
+      "masked_calls_duration_ck",
+      sql`${t.durationSeconds} is null or ${t.durationSeconds} >= 0`,
+    ),
   ],
 );

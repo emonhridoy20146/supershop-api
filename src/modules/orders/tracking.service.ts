@@ -12,6 +12,7 @@ import { readOrderToken } from "../online-payments/pay-links";
 import { findBranches } from "../org/branches.repository";
 import { findBusiness } from "../org/business.repository";
 import * as ordersRepository from "./orders.repository";
+import { riderCallNumber } from "./masked-calls.service";
 import { riderForCustomer } from "./rider.service";
 
 export async function trackingPage(
@@ -39,6 +40,7 @@ export async function trackingPage(
     deliveredAt: order.deliveredAt?.toISOString() ?? null,
     events: events.map((event) => ({ status: event.status, at: new Date(event.at).toISOString() })),
     rider: await riderForCustomer(order, now),
+    riderCallNumber: await riderCallNumber(order),
     courier: parcel
       ? {
           name: COURIER_PROVIDER_LABELS[parcel.courier],

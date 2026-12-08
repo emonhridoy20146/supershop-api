@@ -131,7 +131,7 @@ export const paymentIntents = pgTable(
     ),
     check(
       "payment_intents_purpose_ck",
-      sql`(${t.purpose} = 'pos_sale' and ${t.terminalId} is not null) or (${t.purpose} = 'online_order' and ${t.orderId} is not null) or (${t.purpose}::text = 'credit_repayment' and ${t.customerId} is not null and ${t.orderId} is null and ${t.terminalId} is null)`,
+      sql`(${t.purpose} = 'pos_sale' and ${t.terminalId} is not null) or (${t.purpose} = 'online_order' and ${t.orderId} is not null) or (${t.purpose}::text = 'order_cod' and ${t.orderId} is not null) or (${t.purpose}::text = 'credit_repayment' and ${t.customerId} is not null and ${t.orderId} is null and ${t.terminalId} is null)`,
     ),
   ],
 );

@@ -508,3 +508,18 @@ export async function reconciliation(database: DbOrTx, from: Date, to: Date, ove
     .groupBy(paymentSettlements.provider);
   return { paid, refunded, settled };
 }
+
+/** ONL-30 (D-210): an order's door QRs still waiting to be paid. */
+export function openOrderQrs(tx: Tx, orderId: string) {
+  return tx
+    .select()
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.orderId, orderId),
+        eq(paymentIntents.purpose, "order_cod"),
+        eq(paymentIntents.status, "pending"),
+      ),
+    )
+    .for("update");
+}

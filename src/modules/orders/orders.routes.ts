@@ -17,6 +17,11 @@ import {
   riderRouteBodySchema,
   riderRouteQuerySchema,
   sendOrderPayLinkBodySchema,
+  confirmQrIntentBodySchema,
+  createDoorQrBodySchema,
+  idSchema,
+  startMaskedCallBodySchema,
+  voiceWebhookBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
@@ -29,8 +34,14 @@ import {
   shareLinkLimiter,
   payLinkOrderLimiter,
   payLinkUserLimiter,
+  webhookLimiter,
 } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import express from "express";
+import { env } from "../../config/env";
+import { AppError } from "../../lib/errors";
+import * as maskedCalls from "./masked-calls.service";
 import * as ordersService from "./orders.service";
 import * as payLinks from "./pay-links.service";
 import * as riderService from "./rider.service";
@@ -312,6 +323,118 @@ ordersRouter.post(
     res.json({ data: await ordersService.takeBack(authedCtx(req), params.id, body) });
   },
 );
+
+// ONL-29 (D-210): calls to the customer through the shop's virtual number.
+const callSchemas = { params: idParamSchema, body: startMaskedCallBodySchema };
+ordersRouter.post(
+  "/:id/calls",
+  requireAuth(),
+  requireAnyPermission("order.deliver", "order.pick", "order.manage"),
+  validate(callSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, callSchemas);
+    res.status(201).json({ data: await maskedCalls.start(authedCtx(req), params.id, body.id) });
+  },
+);
+
+const orderIdSchemas = { params: idParamSchema };
+ordersRouter.get(
+  "/:id/calls",
+  requireAuth(),
+  requirePermission("order.view"),
+  validate(orderIdSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderIdSchemas);
+    res.json({ data: await maskedCalls.list(authedCtx(req), params.id) });
+  },
+);
+
+// ONL-30 (D-210): Bangla QR for the cash on delivery, shown by the rider at the door.
+const doorQrSchemas = { params: idParamSchema, body: createDoorQrBodySchema };
+ordersRouter.post(
+  "/:id/door-qr",
+  requireAuth(),
+  requireAnyPermission("order.deliver", "order.manage"),
+  validate(doorQrSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, doorQrSchemas);
+    const { intent, created } = await ordersService.createDoorQr(authedCtx(req), params.id, body);
+    res.status(created ? 201 : 200).json({ data: intent });
+  },
+);
+
+const doorQrParams = z.strictObject({ id: idSchema, intentId: idSchema });
+const doorQrViewSchemas = { params: doorQrParams };
+ordersRouter.get(
+  "/:id/door-qr/:intentId",
+  requireAuth(),
+  requireAnyPermission("order.deliver", "order.manage"),
+  validate(doorQrViewSchemas),
+  async (req, res) => {
+    const { params } = input(req, doorQrViewSchemas);
+    res.json({ data: await ordersService.doorQr(authedCtx(req), params.id, params.intentId) });
+  },
+);
+
+const doorQrConfirmSchemas = { params: doorQrParams, body: confirmQrIntentBodySchema };
+ordersRouter.post(
+  "/:id/door-qr/:intentId/confirm",
+  requireAuth(),
+  requireAnyPermission("order.deliver", "order.manage"),
+  validate(doorQrConfirmSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, doorQrConfirmSchemas);
+    res.json({
+      data: await ordersService.confirmDoorQr(
+        authedCtx(req),
+        params.id,
+        params.intentId,
+        body.transactionId,
+      ),
+    });
+  },
+);
+
+/**
+ * WEBHOOK /api/v1/webhooks/voice (ONL-29, D-210): the voice provider's status changes and
+ * inbound calls to the virtual number, signed with `VOICE_WEBHOOK_SECRET` (HMAC-SHA256 hex of
+ * the raw body in `X-Voice-Signature`). Mounted before the JSON parser.
+ */
+export function voiceSignatureValid(raw: Buffer, header: string | undefined): boolean {
+  const secret = env.VOICE_WEBHOOK_SECRET;
+  if (!secret || !header) return false;
+  const expected = createHmac("sha256", secret).update(raw).digest();
+  const given = Buffer.from(header, "hex");
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+export const voiceWebhookRouter: Router = Router();
+voiceWebhookRouter.use(webhookLimiter);
+voiceWebhookRouter.post(
+  "/",
+  express.raw({ type: "application/json", limit: "16kb" }),
+  async (req, res) => {
+    const raw: unknown = req.body;
+    if (!Buffer.isBuffer(raw) || !voiceSignatureValid(raw, req.get("x-voice-signature"))) {
+      throw new AppError("UNAUTHENTICATED", "Signature missing or wrong");
+    }
+    const parsed = voiceWebhookBodySchema.safeParse(parseJson(raw));
+    if (!parsed.success) {
+      throw new AppError("VALIDATION_FAILED", "Not a voice event", [
+        { path: "body", message: "Unexpected fields" },
+      ]);
+    }
+    res.json({ data: await maskedCalls.handleWebhook(parsed.data) });
+  },
+);
+
+function parseJson(raw: Buffer): unknown {
+  try {
+    return JSON.parse(raw.toString("utf8"));
+  } catch {
+    return null;
+  }
+}
 
 /**
  * PUBLIC /api/v1/public/order-tracking/:token (ONL-15, D-172): the signed tracking link from the

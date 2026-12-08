@@ -204,6 +204,7 @@ async function orderDto(order: OrderRow): Promise<OrderDto> {
     assignedTo: assigned ? { id: assigned.id, name: assigned.name } : null,
     codDuePaisa: await codDue(db, order),
     codCollectedPaisa: order.codCollectedPaisa,
+    codQrPaisa: order.codQrPaisa,
     codSettledAt: order.codSettledAt?.toISOString() ?? null,
     // ONL-15/16 (D-172): how the door was proven, where the rider is, the customer's link.
     deliveryProof:
@@ -271,7 +272,22 @@ async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<
 }
 
 export async function get(context: AuthedContext, id: string): Promise<OrderDto> {
-  return orderDto(await visible(context, id));
+  return forViewer(context, await orderDto(await visible(context, id)));
+}
+
+/** Staff who take orders or manage them see the customer's number; others may hide it. */
+export function seesCustomerPhone(context: AuthedContext): boolean {
+  const { actor } = context;
+  return (
+    actor.isOwner || actor.permissions.has("order.manage") || actor.permissions.has("order.create")
+  );
+}
+
+/** ONL-29 (D-210): riders and pickers see the number masked and call through the shop. */
+async function forViewer(context: AuthedContext, dto: OrderDto): Promise<OrderDto> {
+  if (seesCustomerPhone(context)) return dto;
+  if (!(await getSetting("online.maskCustomerPhone", dto.branch.id))) return dto;
+  return { ...dto, contactPhone: maskPhone(dto.contactPhone), phoneMasked: true };
 }
 
 export async function list(
@@ -303,7 +319,7 @@ export async function list(
   const rows: OrderDto[] = [];
   for (const id of ids) {
     const order = await ordersRepository.findOrder(db, id);
-    if (order) rows.push(await orderDto(order));
+    if (order) rows.push(await forViewer(context, await orderDto(order)));
   }
   return { rows, total };
 }
@@ -1025,6 +1041,7 @@ export async function deliver(
     otp?: string | undefined;
     proofFileId?: string | undefined;
     location?: GeoPoint | undefined;
+    codQrIntentId?: string | undefined;
   },
 ): Promise<OrderDto> {
   const proof = await deliveryProofOf(context, id, body);
@@ -1049,21 +1066,44 @@ export async function deliver(
       await refuseAtDoor(tx, context, current, body.rejected);
     }
     const due = await codDue(tx, current);
-    if (body.codCollectedPaisa !== due) {
-      throw ruleError(BUSINESS_RULES.COD_MISMATCH, `The cash to collect is ${smsMoney(due)}`, {
-        codDuePaisa: due,
+    // ONL-30 (D-210): a door QR the customer paid takes its part of the cash due.
+    const qr = body.codQrIntentId
+      ? await onlinePayments.useOrderQr(tx, {
+          intentId: body.codQrIntentId,
+          orderId: current.id,
+          maxPaisa: due,
+        })
+      : null;
+    const cashDue = Number(subtractPaisa(paisa(due), paisa(qr?.amountPaisa ?? 0)));
+    if (body.codCollectedPaisa !== cashDue) {
+      throw ruleError(BUSINESS_RULES.COD_MISMATCH, `The cash to collect is ${smsMoney(cashDue)}`, {
+        codDuePaisa: cashDue,
         codCollectedPaisa: body.codCollectedPaisa,
+        codQrPaisa: qr?.amountPaisa ?? 0,
       });
     }
+    const now = new Date();
+    if (qr) await doorQrReceived(tx, context, current, qr);
     await moved(
       tx,
       context,
       current,
       "delivered",
-      { deliveredAt: new Date(), codCollectedPaisa: body.codCollectedPaisa, ...proof },
+      {
+        deliveredAt: now,
+        codCollectedPaisa: body.codCollectedPaisa,
+        codQrPaisa: qr?.amountPaisa ?? 0,
+        // Nothing to hand in when the QR took all of it.
+        ...(qr && body.codCollectedPaisa === 0 && due > 0 ? { codSettledAt: now } : {}),
+        ...proof,
+      },
       body.note ?? null,
       "order.delivered",
-      { codCollectedPaisa: body.codCollectedPaisa, proof: proof.deliveryProof },
+      {
+        codCollectedPaisa: body.codCollectedPaisa,
+        codQrPaisa: qr?.amountPaisa ?? 0,
+        proof: proof.deliveryProof,
+      },
     );
     if (proof.deliveryProofFileId) {
       await attachToOwner(tx, proof.deliveryProofFileId, "order", current.id);
@@ -1072,6 +1112,104 @@ export async function deliver(
   });
   await tellCustomer(order, "order_delivered", { total: smsMoney(order.totalPaisa) });
   return get(context, id);
+}
+
+/**
+ * ONL-30 (D-210): the QR money reaches the acquirer, not the rider: the cash on delivery
+ * receivable is cleared against MFS and QR receipts (settled with the acquirer's payout).
+ */
+async function doorQrReceived(
+  tx: Tx,
+  context: AuthedContext,
+  order: OrderRow,
+  qr: { readonly amountPaisa: number; readonly transactionId: string },
+): Promise<void> {
+  await posting.post(tx, context, {
+    sourceType: "door_qr",
+    sourceId: order.id,
+    businessDate: businessDateOf(new Date()),
+    branchId: order.branchId,
+    memo: `Bangla QR at the door: order ${order.number} (${qr.transactionId})`,
+    lines: [
+      { account: "mfs_clearing", debitPaisa: qr.amountPaisa },
+      { account: "cod_receivable", creditPaisa: qr.amountPaisa },
+    ],
+  });
+  await audit.record(tx, context, {
+    action: "order.door_qr_paid",
+    entityType: "order",
+    entityId: order.id,
+    branchId: order.branchId,
+    after: { number: order.number, amountPaisa: qr.amountPaisa, transactionId: qr.transactionId },
+  });
+}
+
+/**
+ * ONL-30 (D-210): the rider shows a dynamic Bangla QR for the cash due (or part of it) while the
+ * order is out with them. The customer pays from any MFS or banking app.
+ */
+export async function createDoorQr(
+  context: AuthedContext,
+  id: string,
+  body: { id: string; amountPaisa?: number | undefined },
+) {
+  const order = await visible(context, id);
+  if (order.status !== "out_for_delivery") {
+    throw conflictError(CONFLICT_REASONS.INVALID_STATE, "The order is not out for delivery", {
+      status: order.status,
+    });
+  }
+  assertOwnDelivery(context, order);
+  if (!(await getSetting("online.doorBanglaQr", order.branchId))) {
+    throw ruleError(BUSINESS_RULES.FEATURE_DISABLED, "Bangla QR at the door is switched off here", {
+      feature: "online.doorBanglaQr",
+    });
+  }
+  const due = await codDue(db, order);
+  const amount = body.amountPaisa ?? due;
+  if (amount <= 0 || amount > due) {
+    throw ruleError(BUSINESS_RULES.COD_MISMATCH, `The cash to collect is ${smsMoney(due)}`, {
+      codDuePaisa: due,
+      amountPaisa: amount,
+    });
+  }
+  return onlinePayments.createOrderQr(context, {
+    id: body.id,
+    branchId: order.branchId,
+    orderId: order.id,
+    orderNumber: order.number,
+    amountPaisa: amount,
+  });
+}
+
+/** The order's own rider, or a manager. */
+export function assertOwnDelivery(context: AuthedContext, order: OrderRow): void {
+  const manager = context.actor.isOwner || context.actor.permissions.has("order.manage");
+  if (!manager && order.assignedTo !== context.actor.id) {
+    throw forbidden("Only the order's rider can do this");
+  }
+}
+
+/** ONL-30: the door QR's state, for the rider's screen to poll. */
+export async function doorQr(context: AuthedContext, id: string, intentId: string) {
+  const order = await visible(context, id);
+  assertOwnDelivery(context, order);
+  const intent = await onlinePaymentsRepository.findIntent(db, intentId);
+  if (!intent || intent.orderId !== order.id || intent.purpose !== "order_cod") {
+    throw notFound("QR payment");
+  }
+  return onlinePayments.get(context, intentId);
+}
+
+/** ONL-30: without the acquirer's callback, the rider confirms with the customer's transaction id. */
+export async function confirmDoorQr(
+  context: AuthedContext,
+  id: string,
+  intentId: string,
+  transactionId: string,
+) {
+  await doorQr(context, id, intentId);
+  return onlinePayments.confirmQr(context, intentId, transactionId);
 }
 
 /** Goods that cannot go back on the shelf. */

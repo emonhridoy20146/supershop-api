@@ -1350,6 +1350,115 @@ export async function createQr(
   return { intent: await get(context, body.id), created: true };
 }
 
+/**
+ * ONL-30 (D-210): a dynamic Bangla QR for an order's cash on delivery, shown by the rider at the
+ * door. The caller has checked the order and the amount; one open door QR per order at a time.
+ */
+export async function createOrderQr(
+  context: AuthedContext,
+  input: {
+    readonly id: string;
+    readonly branchId: string;
+    readonly orderId: string;
+    readonly orderNumber: string;
+    readonly amountPaisa: number;
+  },
+  now = new Date(),
+): Promise<{ intent: PaymentIntentDto; created: boolean }> {
+  const existing = await repository.findIntent(db, input.id);
+  if (existing) {
+    if (existing.orderId !== input.orderId || existing.purpose !== "order_cod") {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "This id was used for another QR");
+    }
+    return { intent: await get(context, input.id), created: false };
+  }
+  const merchant = await getSetting("payments.banglaQrMerchant", input.branchId);
+  if (!merchant) {
+    throw ruleError(
+      BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE,
+      "This branch has no dynamic Bangla QR merchant account",
+    );
+  }
+  const minutes = await getSetting("payments.qrIntentMinutes", input.branchId);
+  const reference = newReference();
+  const qrPayload = buildEmvQr({
+    ...qrMerchantFields(merchant),
+    amountPaisa: paisa(input.amountPaisa),
+    billNumber: input.orderNumber,
+    referenceLabel: reference,
+    terminalLabel: "DOOR",
+  });
+  await db.transaction(async (tx) => {
+    const open = await repository.openOrderQrs(tx, input.orderId);
+    await open.reduce<Promise<void>>(async (prev, intent) => {
+      await prev;
+      await repository.updateIntent(tx, intent.id, {
+        status: "cancelled",
+        closedAt: now,
+        failureReason: "A new QR was shown",
+      });
+    }, Promise.resolve());
+    await repository.insertIntent(tx, {
+      id: input.id,
+      provider: "bangla_qr",
+      purpose: "order_cod",
+      branchId: input.branchId,
+      orderId: input.orderId,
+      amountPaisa: input.amountPaisa,
+      status: "pending",
+      reference,
+      billRef: input.orderNumber,
+      qrPayload,
+      subMerchantId: merchant.subMerchantId,
+      expiresAt: new Date(now.getTime() + minutes * MS_PER_MINUTE),
+      createdBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "payment_intent.created",
+      entityType: "payment_intent",
+      entityId: input.id,
+      branchId: input.branchId,
+      after: {
+        provider: "bangla_qr",
+        purpose: "order_cod",
+        amountPaisa: input.amountPaisa,
+        reference,
+        order: input.orderNumber,
+      },
+    });
+  });
+  return { intent: await get(context, input.id), created: true };
+}
+
+/**
+ * ONL-30 (D-210): at delivery, the paid door QR is used for the order (once). Returns its amount
+ * and transaction id.
+ */
+export async function useOrderQr(
+  tx: Tx,
+  input: { readonly intentId: string; readonly orderId: string; readonly maxPaisa: number },
+): Promise<{ amountPaisa: number; transactionId: string }> {
+  const intent = await repository.lockIntent(tx, input.intentId);
+  const invalid = (message: string) =>
+    ruleError(BUSINESS_RULES.PAYMENT_INTENT_INVALID, message, { intentId: input.intentId });
+  if (!intent) throw invalid("This QR payment does not exist");
+  const problem = [
+    {
+      when: intent.purpose !== "order_cod" || intent.orderId !== input.orderId,
+      message: "This QR is for another order",
+    },
+    { when: intent.status !== "paid", message: "The customer has not paid this QR yet" },
+    { when: intent.appliedPaisa > 0, message: "This QR was used already" },
+    { when: intent.amountPaisa > input.maxPaisa, message: "The QR is for more than is due" },
+  ].find((check) => check.when);
+  if (problem) throw invalid(problem.message);
+  await repository.updateIntent(tx, intent.id, { appliedPaisa: intent.amountPaisa });
+  return {
+    amountPaisa: intent.amountPaisa,
+    transactionId: intent.transactionId ?? intent.reference,
+  };
+}
+
 async function lockVisibleIntent(tx: Tx, context: AuthedContext, id: string): Promise<IntentRow> {
   const intent = await repository.lockIntent(tx, id);
   if (!intent || !isBranchVisible(context, intent.branchId)) throw notFound("Payment");
