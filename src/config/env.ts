@@ -138,6 +138,12 @@ const schema = z.object({
   PAPERFLY_PASSWORD: blankIsUnset(z.string().min(1).optional()),
   PAPERFLY_KEY: blankIsUnset(z.string().min(1).optional()),
   PAPERFLY_MERCHANT_CODE: blankIsUnset(z.string().min(1).optional()),
+  ECOURIER_MODE: z.enum(GATEWAY_MODES).default("none"),
+  ECOURIER_USER_ID: blankIsUnset(z.string().min(1).optional()),
+  ECOURIER_API_KEY: blankIsUnset(z.string().min(1).optional()),
+  ECOURIER_API_SECRET: blankIsUnset(z.string().min(1).optional()),
+  /** The eCourier package (rate plan) code from the merchant panel. */
+  ECOURIER_PACKAGE_CODE: blankIsUnset(z.string().min(1).optional()),
   /**
    * The secret couriers send with status webhooks (Bearer, X-PATHAO-Signature or ?token). A
    * webhook only prompts us to ask the courier again; it is never trusted on its own. Unset:
@@ -166,6 +172,7 @@ const REQUIRED_FOR: readonly {
     | "PATHAO_MODE"
     | "REDX_MODE"
     | "PAPERFLY_MODE"
+    | "ECOURIER_MODE"
     | "MAPS_MODE";
   readonly value: string;
   readonly needs: readonly (keyof z.infer<typeof schema>)[];
@@ -249,6 +256,16 @@ const REQUIRED_FOR: readonly {
         "PAPERFLY_MERCHANT_CODE",
       ] as const,
     },
+    {
+      key: "ECOURIER_MODE" as const,
+      value,
+      needs: [
+        "ECOURIER_USER_ID",
+        "ECOURIER_API_KEY",
+        "ECOURIER_API_SECRET",
+        "ECOURIER_PACKAGE_CODE",
+      ] as const,
+    },
   ]),
   { key: "MAPS_MODE", value: "google", needs: ["GOOGLE_MAPS_API_KEY"] },
   { key: "MAPS_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
@@ -299,6 +316,7 @@ const checked = schema.superRefine((value, ctx) => {
       "PATHAO_MODE",
       "REDX_MODE",
       "PAPERFLY_MODE",
+      "ECOURIER_MODE",
       "MAPS_MODE",
     ] as const) {
       if (value[key] === "fake") {

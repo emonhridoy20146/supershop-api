@@ -26,7 +26,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, lt, type SQL } from "drizzle-
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { courierBookings } from "../../db/schema";
-import { conflictError, notFound, ruleError } from "../../lib/errors";
+import { conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import { pageWindow } from "../../lib/pagination";
@@ -41,6 +41,8 @@ import { courierFactsOf } from "../catalog/courier-safe";
 import { getSetting } from "../org/settings.service";
 import { sendServiceUpdate } from "../messaging/messaging.service";
 import * as repository from "./couriers.repository";
+import * as locations from "./locations.service";
+import * as branchesRepository from "../org/branches.repository";
 import type { BookingRow } from "./couriers.repository";
 
 const PAISA_PER_TAKA = 100;
@@ -107,6 +109,10 @@ function dto(row: Listed): CourierBookingDto {
       district: recipient.district,
     },
     error: booking.error,
+    riskCheck: row.riskCheck ? locations.riskCheckOf(row.riskCheck) : null,
+    riskAcceptedBy: booking.riskAcceptedBy
+      ? { id: booking.riskAcceptedBy, name: row.riskAcceptedByName ?? "" }
+      : null,
     remittanceId: booking.remittanceId,
     events: booking.events,
     bookedBy: booking.bookedBy ? { id: booking.bookedBy, name: row.bookedByName ?? "" } : null,
@@ -225,6 +231,7 @@ export async function book(
     }
     return { booking: await get(context, body.id), created: false };
   }
+  const risk = await phoneRiskOf(context, body.orderId);
   const order = await db.transaction(async (tx) => {
     const current = await ordersRepository.lockOrder(tx, body.orderId);
     if (!current || !isBranchVisible(context, current.branchId)) throw notFound("Order");
@@ -265,6 +272,37 @@ export async function book(
     const due = await codDueOf(tx, current);
     // The courier collects whole taka, never more than is due; the rest is written off on payout.
     const cod = Math.floor(due / PAISA_PER_TAKA) * PAISA_PER_TAKA;
+    // INT-14 (D-215): the courier's own city / zone / area ids for the address.
+    const place = addressOf(current);
+    const resolved = await locations.resolve(tx, body.courier, {
+      district: place.district ?? "",
+      upazila: place.upazila,
+      area: place.area,
+    });
+    if (resolved.missing.length > 0) {
+      throw ruleError(
+        BUSINESS_RULES.COURIER_LOCATION_UNMAPPED,
+        `Map ${[place.area, place.upazila, place.district].filter(Boolean).join(", ") || "this address"} to ${COURIER_PROVIDER_LABELS[body.courier]}'s locations first`,
+        {
+          missing: resolved.missing,
+          district: place.district,
+          upazila: place.upazila,
+          area: place.area,
+        },
+      );
+    }
+    // INT-13 (D-215): a high-risk phone on a COD parcel needs `acceptRisk` and the right to.
+    const highRisk = cod > 0 && risk?.level === "high";
+    if (highRisk && !body.acceptRisk) {
+      throw ruleError(
+        BUSINESS_RULES.COURIER_RISK_HIGH,
+        "The customer's courier record shows many refused parcels: take payment first, or accept the risk",
+        { riskCheck: await locations.riskCheckDto(risk.id) },
+      );
+    }
+    if (highRisk && !context.actor.permissions.has("courier.risk.override")) {
+      throw forbidden("Accepting a high-risk COD parcel needs the courier.risk.override right");
+    }
     await repository.insertBooking(tx, {
       id: body.id,
       orderId: current.id,
@@ -274,6 +312,8 @@ export async function book(
       roundingPaisa: due - cod,
       weightGrams: body.weightGrams,
       instructions: body.instructions,
+      riskCheckId: risk?.id ?? null,
+      riskAcceptedBy: highRisk ? context.actor.id : null,
       events: [event("requested", null, now)],
       bookedBy: context.actor.id,
     });
@@ -287,13 +327,16 @@ export async function book(
         courier: body.courier,
         codPaisa: cod,
         weightGrams: body.weightGrams,
+        riskCheckId: risk?.id ?? null,
+        riskAccepted: highRisk,
       },
     });
-    return { ...current, codPaisa: cod };
+    return { ...current, codPaisa: cod, location: resolved.places };
   });
   const adapter = courierOf(body.courier);
   const recipient = addressOf(order);
   const items = await ordersRepository.itemsOf(db, order.id);
+  const branch = await branchesRepository.findBranch(db, order.branchId);
   let outcome:
     { consignmentId: string; trackingCode: string; chargePaisa: number | null } | { error: string };
   try {
@@ -302,6 +345,12 @@ export async function book(
       reference: body.id,
       orderNumber: order.number,
       recipient: { name: order.contactName, phone: order.contactPhone, ...recipient },
+      location: order.location,
+      pickup: {
+        name: branch?.name ?? "",
+        phone: branch?.phone ?? null,
+        address: branch?.address ?? null,
+      },
       codPaisa: order.codPaisa,
       declaredValuePaisa: order.totalPaisa,
       weightGrams: body.weightGrams,
@@ -355,6 +404,28 @@ export async function book(
     });
   });
   return { booking: await get(context, body.id), created: true };
+}
+
+/**
+ * INT-13 (D-215): the order's phone check before booking, when the branch asks for one. The
+ * courier not answering never blocks a booking: it goes ahead unchecked (logged).
+ */
+async function phoneRiskOf(context: AuthedContext, orderId: string) {
+  const order = await ordersRepository.findOrder(db, orderId);
+  if (!order || !isBranchVisible(context, order.branchId)) return null;
+  const config = await getSetting("online.courierRiskCheck", order.branchId);
+  if (!config.enabled) return null;
+  try {
+    const checked = await locations.checkPhone(context, {
+      branchId: order.branchId,
+      phone: order.contactPhone,
+      fresh: false,
+    });
+    return checked?.row ?? null;
+  } catch {
+    logger.warn({ orderId }, "courier phone check did not answer; booking without it");
+    return null;
+  }
 }
 
 /** Cancels a booking the courier has not picked up (the courier is told first). */

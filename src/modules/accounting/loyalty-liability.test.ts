@@ -1,4 +1,4 @@
-import { measureLoyaltyDay } from "@supershop/shared";
+import { businessDateOf, measureLoyaltyDay } from "@supershop/shared";
 import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -122,7 +122,8 @@ describe("loyalty points liability (FIN-15, D-205)", () => {
       .set(owner.headers)
       .send({ through: SECOND_DAY });
     expect(again.body.data.measured).toBe(0);
-    const today = new Date().toISOString().slice(0, 10);
+    // The business day in Dhaka (after 18:00 UTC it is already tomorrow there).
+    const today = businessDateOf(new Date());
     const early = await request(app)
       .post("/api/v1/loyalty-liability/run")
       .set(owner.headers)

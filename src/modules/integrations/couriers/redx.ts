@@ -54,7 +54,11 @@ export function redxCourier(config: {
     name: "redx",
     mode: config.mode,
     async book(request) {
-      const area = await areaOf(request.recipient.postcode, request.recipient.district);
+      // INT-14 (D-215): the mapped RedX area; else looked up by postcode or district.
+      const mapped = request.location.area;
+      const area = mapped
+        ? { id: Number(mapped.id), name: mapped.name }
+        : await areaOf(request.recipient.postcode, request.recipient.district);
       const answer = await postJson(
         "RedX",
         `${base}/parcel`,

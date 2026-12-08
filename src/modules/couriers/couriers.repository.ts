@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, lte, notInArray, or, sql, type SQL } fr
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
+  courierRiskChecks,
   branches,
   cashAccounts,
   courierBookings,
@@ -19,6 +20,7 @@ export type BookingRow = typeof courierBookings.$inferSelect;
 export type RemittanceRow = typeof courierRemittances.$inferSelect;
 
 const booker = alias(users, "booker");
+const riskAcceptor = alias(users, "risk_acceptor");
 const creator = alias(users, "remittance_creator");
 const poster = alias(users, "remittance_poster");
 
@@ -134,11 +136,15 @@ export async function listBookings(
         branchCode: branches.code,
         branchName: branches.name,
         bookedByName: booker.name,
+        riskCheck: courierRiskChecks,
+        riskAcceptedByName: riskAcceptor.name,
       })
       .from(courierBookings)
       .innerJoin(orders, eq(orders.id, courierBookings.orderId))
       .innerJoin(branches, eq(branches.id, courierBookings.branchId))
       .leftJoin(booker, eq(booker.id, courierBookings.bookedBy))
+      .leftJoin(courierRiskChecks, eq(courierRiskChecks.id, courierBookings.riskCheckId))
+      .leftJoin(riskAcceptor, eq(riskAcceptor.id, courierBookings.riskAcceptedBy))
       .where(where)
       .orderBy(...orderBy, desc(courierBookings.id))
       .limit(window.limit)

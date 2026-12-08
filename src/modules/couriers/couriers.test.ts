@@ -15,7 +15,11 @@ import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildTerminal, systemRole } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
-import { refuseNextFakeParcel, setFakeParcel } from "../integrations/couriers/fake";
+import {
+  refuseNextFakeParcel,
+  setFakeParcel,
+  setFakePhoneRecord,
+} from "../integrations/couriers/fake";
 import { devOutbox } from "../sms/provider";
 import { onlineShop, shopper, type Headers } from "../store/test-support";
 import { trackDue } from "./bookings.service";
@@ -93,8 +97,8 @@ async function courierShop() {
   };
   const move = (headers: Headers, id: string, action: string, body: object = {}) =>
     request(app).post(`/api/v1/orders/${id}/${action}`).set(headers).send(body);
-  const packed = async () => {
-    const placed = await checkout();
+  const packed = async (address: object = DHAKA_ADDRESS) => {
+    const placed = await checkout(address);
     expect(placed.status, JSON.stringify(placed.body)).toBe(201);
     const id = placed.body.data.id as string;
     const confirmed = await move(owner.headers, id, "confirm");
@@ -121,6 +125,17 @@ async function enableCouriers(s: Awaited<ReturnType<typeof courierShop>>) {
   await setting(s.owner.headers, "online.couriers", ["steadfast", "pathao"], branchId);
   await setting(s.owner.headers, "online.courierHomeDistrict", "Bogura", branchId);
   await setting(s.owner.headers, "online.courierFeeOutsidePaisa", 13_050, branchId);
+  // INT-14 (D-215): Pathao is booked by its own city and zone ids.
+  await request(app)
+    .post("/api/v1/couriers/locations/sync")
+    .set(s.owner.headers)
+    .send({ courier: "pathao" })
+    .expect(200);
+  await request(app)
+    .put("/api/v1/couriers/location-maps")
+    .set(s.owner.headers)
+    .send({ courier: "pathao", district: "Dhaka", cityId: "1", zoneId: "12" })
+    .expect(200);
 }
 
 const webhook = (courier: string, body: object, secret = WEBHOOK_SECRET) =>
@@ -490,5 +505,159 @@ describe("map search and drawn zones (INT-11, ONL-03, D-171)", () => {
     );
     expect(matched.status, JSON.stringify(matched.body)).toBe(200);
     expect(matched.body.data).toMatchObject({ polygon: square, feePaisa: 3_000 });
+  });
+});
+
+describe("courier locations and the phone risk check (INT-13, INT-14, D-215)", () => {
+  const API = "/api/v1/couriers";
+
+  it("pulls and imports location lists and maps places to them, most specific first", async () => {
+    const { owner } = await onlineShop();
+    const synced = await request(app)
+      .post(`${API}/locations/sync`)
+      .set(owner.headers)
+      .send({ courier: "ecourier" });
+    expect(synced.status, JSON.stringify(synced.body)).toBe(200);
+    expect(synced.body.data).toMatchObject({ courier: "ecourier", deactivated: 0 });
+    const zones = await request(app)
+      .get(`${API}/locations?courier=ecourier&level=zone&parentId=1`)
+      .set(owner.headers);
+    expect(zones.body.data.map((zone: { name: string }) => zone.name)).toEqual([
+      "Gulshan",
+      "Mirpur",
+    ]);
+
+    const tag = newId().slice(-6);
+    const badNest = await request(app)
+      .put(`${API}/location-maps`)
+      .set(owner.headers)
+      .send({ courier: "ecourier", district: "Gazipur", cityId: "1", zoneId: "11", areaId: "121" });
+    expect(badNest.status).toBe(400);
+    expect(JSON.stringify(badNest.body)).toContain("not in the chosen zone");
+    const district = await request(app)
+      .put(`${API}/location-maps`)
+      .set(owner.headers)
+      .send({ courier: "ecourier", district: "Gazipur", cityId: "1" });
+    expect(district.status, JSON.stringify(district.body)).toBe(200);
+    const area = await request(app)
+      .put(`${API}/location-maps`)
+      .set(owner.headers)
+      .send({
+        courier: "ecourier",
+        district: "Gazipur",
+        upazila: `Tongi ${tag}`,
+        area: `Station Road ${tag}`,
+        zoneId: "12",
+        areaId: "121",
+      });
+    expect(area.status, JSON.stringify(area.body)).toBe(200);
+    expect(area.body.data).toMatchObject({
+      city: null,
+      zone: { id: "12", name: "Mirpur", isActive: true },
+      courierArea: { id: "121", name: "Mirpur 10" },
+    });
+    const resolved = await request(app)
+      .get(
+        `${API}/location-maps/resolve?courier=ecourier&district=Gazipur&upazila=${encodeURIComponent(`tongi ${tag}`)}&area=${encodeURIComponent(`  station road ${tag}`)}`,
+      )
+      .set(owner.headers);
+    expect(resolved.body.data).toMatchObject({
+      mapId: area.body.data.id,
+      cityId: "1",
+      zoneId: "12",
+      areaId: "121",
+      missing: [],
+    });
+    const upazilaOnly = await request(app)
+      .get(`${API}/location-maps/resolve?courier=ecourier&district=Gazipur&upazila=Kaliakair`)
+      .set(owner.headers);
+    expect(upazilaOnly.body.data).toMatchObject({ cityId: "1", missing: ["zone", "area"] });
+    await request(app)
+      .delete(`${API}/location-maps/${area.body.data.id}`)
+      .set(owner.headers)
+      .expect(204);
+
+    // A file for a courier with no list API: rows left out of the next file are switched off.
+    const rows = [
+      { level: "city", externalId: `C-${tag}`, name: `City ${tag}` },
+      { level: "zone", externalId: `Z-${tag}`, name: `Zone ${tag}`, parentId: `C-${tag}` },
+    ];
+    const first = await request(app)
+      .post(`${API}/locations/import`)
+      .set(owner.headers)
+      .send({ courier: "paperfly", rows });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data).toMatchObject({ added: 2, updated: 0 });
+    const second = await request(app)
+      .post(`${API}/locations/import`)
+      .set(owner.headers)
+      .send({ courier: "paperfly", rows: [{ ...rows[0], name: `Renamed ${tag}` }] });
+    expect(second.body.data).toMatchObject({ added: 0, updated: 1, deactivated: 1 });
+    const gaps = await request(app)
+      .get(`${API}/location-maps/gaps?courier=ecourier`)
+      .set(owner.headers);
+    expect(gaps.status).toBe(200);
+  });
+
+  it("holds a COD parcel for a high-risk phone until someone with the right accepts it", async () => {
+    const s = await courierShop();
+    await enableCouriers(s);
+    const packed = await s.packed();
+    const phone = (await s.order(packed.id)).contactPhone as string;
+    setFakePhoneRecord(phone, { parcels: 10, delivered: 3, returned: 7, note: null });
+    const check = await request(app)
+      .post(`${API}/risk-checks`)
+      .set(s.owner.headers)
+      .send({ branchId: s.shop.branch.id, phone, fresh: true });
+    expect(check.status, JSON.stringify(check.body)).toBe(200);
+    expect(check.body.data).toMatchObject({ level: "high", successBp: 3000, cached: false });
+    expect(check.body.data.phone).not.toBe(phone);
+
+    const held = await s.book(packed.id, "pathao");
+    expect(held.status).toBe(422);
+    expect(held.body.error.details).toMatchObject({
+      rule: "COURIER_RISK_HIGH",
+      riskCheck: { level: "high" },
+    });
+    const keeper = await actor(
+      { roles: ["warehouse"], branchIds: [s.shop.branch.id] },
+      s.shop.branch.id,
+    );
+    const refused = await request(app)
+      .post(`${API}/bookings`)
+      .set(keeper.headers)
+      .send({
+        id: newId(),
+        orderId: packed.id,
+        courier: "pathao",
+        weightGrams: 900,
+        acceptRisk: true,
+      });
+    expect(refused.status).toBe(403);
+    const accepted = await request(app)
+      .post(`${API}/bookings`)
+      .set(s.owner.headers)
+      .send({
+        id: newId(),
+        orderId: packed.id,
+        courier: "pathao",
+        weightGrams: 900,
+        acceptRisk: true,
+      });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+    expect(accepted.body.data).toMatchObject({
+      status: "booked",
+      riskCheck: { level: "high", cached: false },
+      riskAcceptedBy: { id: s.owner.id },
+    });
+
+    // An address the courier is not mapped for is refused before the courier is asked.
+    const far = await s.packed({ ...DHAKA_ADDRESS, district: "Khulna", area: "Sonadanga" });
+    const unmapped = await s.book(far.id, "pathao");
+    expect(unmapped.status).toBe(422);
+    expect(unmapped.body.error.details).toMatchObject({
+      rule: "COURIER_LOCATION_UNMAPPED",
+      missing: ["city", "zone"],
+    });
   });
 });

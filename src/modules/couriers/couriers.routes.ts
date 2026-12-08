@@ -2,6 +2,14 @@ import { timingSafeEqual } from "node:crypto";
 import {
   cancelCourierBookingBodySchema,
   COURIER_PROVIDERS,
+  courierLocationGapQuerySchema,
+  courierLocationListQuerySchema,
+  courierLocationMapBodySchema,
+  courierLocationMapListQuerySchema,
+  courierLocationResolveQuerySchema,
+  courierRiskCheckBodySchema,
+  importCourierLocationsBodySchema,
+  syncCourierLocationsBodySchema,
   courierBookingListQuerySchema,
   courierRemittanceListQuerySchema,
   createCourierBookingBodySchema,
@@ -24,6 +32,7 @@ import { storefrontLimiter, webhookLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as bookings from "./bookings.service";
 import { renderParcelLabel } from "./label-pdf";
+import * as locations from "./locations.service";
 import * as maps from "./maps.service";
 import * as remittances from "./remittances.service";
 
@@ -89,6 +98,87 @@ couriersRouter.post(
 );
 
 const remittanceListSchemas = { query: courierRemittanceListQuerySchema };
+// INT-14 (D-215): courier location lists and our places mapped to them.
+const manageIntegrations = requirePermission("integration.manage");
+const HTTP_NO_CONTENT = 204;
+
+const locationListSchemas = { query: courierLocationListQuerySchema };
+couriersRouter.get("/locations", viewCouriers, validate(locationListSchemas), async (req, res) => {
+  const { query } = input(req, locationListSchemas);
+  const { rows, total } = await locations.listLocations(query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+const syncSchemas = { body: syncCourierLocationsBodySchema };
+couriersRouter.post(
+  "/locations/sync",
+  manageIntegrations,
+  validate(syncSchemas),
+  async (req, res) => {
+    const { body } = input(req, syncSchemas);
+    res.json({ data: await locations.syncLocations(authedCtx(req), body.courier) });
+  },
+);
+
+const importSchemas = { body: importCourierLocationsBodySchema };
+couriersRouter.post(
+  "/locations/import",
+  manageIntegrations,
+  validate(importSchemas),
+  async (req, res) => {
+    const { body } = input(req, importSchemas);
+    res.json({ data: await locations.importLocations(authedCtx(req), body) });
+  },
+);
+
+const mapListSchemas = { query: courierLocationMapListQuerySchema };
+couriersRouter.get("/location-maps", viewCouriers, validate(mapListSchemas), async (req, res) => {
+  const { query } = input(req, mapListSchemas);
+  const { rows, total } = await locations.listMaps(query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+const mapSchemas = { body: courierLocationMapBodySchema };
+couriersRouter.put("/location-maps", manageIntegrations, validate(mapSchemas), async (req, res) => {
+  const { body } = input(req, mapSchemas);
+  res.json({ data: await locations.saveMap(authedCtx(req), body) });
+});
+
+const gapSchemas = { query: courierLocationGapQuerySchema };
+couriersRouter.get("/location-maps/gaps", viewCouriers, validate(gapSchemas), async (req, res) => {
+  const { query } = input(req, gapSchemas);
+  res.json({ data: await locations.gaps(query) });
+});
+
+const resolveSchemas = { query: courierLocationResolveQuerySchema };
+couriersRouter.get(
+  "/location-maps/resolve",
+  viewCouriers,
+  validate(resolveSchemas),
+  async (req, res) => {
+    const { query } = input(req, resolveSchemas);
+    res.json({ data: await locations.resolvePlace(query.courier, query) });
+  },
+);
+
+couriersRouter.delete(
+  "/location-maps/:id",
+  manageIntegrations,
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    await locations.deleteMap(authedCtx(req), params.id);
+    res.status(HTTP_NO_CONTENT).end();
+  },
+);
+
+// INT-13 (D-215): the customer's courier delivery record, on demand.
+const riskSchemas = { body: courierRiskCheckBodySchema };
+couriersRouter.post("/risk-checks", bookCouriers, validate(riskSchemas), async (req, res) => {
+  const { body } = input(req, riskSchemas);
+  res.json({ data: await locations.checkPhoneNow(authedCtx(req), body) });
+});
+
 couriersRouter.get("/remittances", reconcile, validate(remittanceListSchemas), async (req, res) => {
   const { query } = input(req, remittanceListSchemas);
   const { rows, total } = await remittances.list(query);

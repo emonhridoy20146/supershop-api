@@ -5,6 +5,7 @@
  */
 import type { CourierProvider } from "@supershop/shared";
 import { env } from "../../../config/env";
+import { ecourierCourier } from "./ecourier";
 import { fakeCourier } from "./fake";
 import { paperflyCourier } from "./paperfly";
 import { pathaoCourier } from "./pathao";
@@ -24,6 +25,7 @@ function build(): ReadonlyMap<CourierProvider, CourierAdapter> {
     pathao: env.PATHAO_MODE,
     redx: env.REDX_MODE,
     paperfly: env.PAPERFLY_MODE,
+    ecourier: env.ECOURIER_MODE,
   };
   for (const [name, mode] of Object.entries(modes) as [CourierProvider, string][]) {
     if (mode === "fake") couriers.set(name, fakeCourier(name));
@@ -70,6 +72,19 @@ function build(): ReadonlyMap<CourierProvider, CourierAdapter> {
       }),
     );
   }
+  const ecourier = env.ECOURIER_MODE;
+  if (isReal(ecourier)) {
+    couriers.set(
+      "ecourier",
+      ecourierCourier({
+        mode: ecourier,
+        userId: env.ECOURIER_USER_ID ?? "",
+        apiKey: env.ECOURIER_API_KEY ?? "",
+        apiSecret: env.ECOURIER_API_SECRET ?? "",
+        packageCode: env.ECOURIER_PACKAGE_CODE ?? "",
+      }),
+    );
+  }
   return couriers;
 }
 
@@ -83,6 +98,12 @@ function couriers(): ReadonlyMap<CourierProvider, CourierAdapter> {
 /** The courier, or null when this server is not set up for it. */
 export function courierOf(name: CourierProvider): CourierAdapter | null {
   return couriers().get(name) ?? null;
+}
+
+/** The courier whose phone check is used before COD parcels (INT-13): eCourier, when set up. */
+export function phoneRiskCourier(): CourierAdapter | null {
+  const adapter = courierOf("ecourier");
+  return adapter?.phoneRecord ? adapter : null;
 }
 
 /** Couriers this server can book parcels with. */

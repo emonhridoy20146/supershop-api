@@ -32,6 +32,7 @@ export default defineConfig({
       BANGLA_QR_CALLBACK_SECRET: "test-bangla-qr-callback-secret",
       STEADFAST_MODE: "fake",
       PATHAO_MODE: "fake",
+      ECOURIER_MODE: "fake",
       REDX_MODE: "fake",
       PAPERFLY_MODE: "fake",
       COURIER_WEBHOOK_SECRET: "test-courier-webhook-secret-0001",

@@ -1065,6 +1065,13 @@
       "when": 1796749795605,
       "tag": "0151_forecast_event_calendar",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1796752848135,
+      "tag": "0152_courier_locations_risk",
+      "breakpoints": true
     }
   ]
 }

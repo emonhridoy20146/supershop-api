@@ -88,6 +88,10 @@ export function pathaoCourier(config: {
           recipient_name: request.recipient.name,
           recipient_phone: request.recipient.phone,
           recipient_address: request.recipient.address,
+          // INT-14 (D-215): Pathao's own city, zone and area ids from the location mapping.
+          ...(request.location.city ? { recipient_city: Number(request.location.city.id) } : {}),
+          ...(request.location.zone ? { recipient_zone: Number(request.location.zone.id) } : {}),
+          ...(request.location.area ? { recipient_area: Number(request.location.area.id) } : {}),
           delivery_type: NORMAL_DELIVERY,
           item_type: ITEM_PARCEL,
           item_quantity: request.itemCount,
@@ -132,5 +136,35 @@ export function pathaoCourier(config: {
     },
     trackingUrl: (code) =>
       `https://merchant.pathao.com/tracking?consignment_id=${encodeURIComponent(code)}`,
+    /** INT-14: Pathao's cities and their zones (the ids a booking needs). */
+    async locations() {
+      const get = async (path: string) => {
+        const answer = await readJson("Pathao", `${base}/aladdin/api/v1/${path}`, {
+          method: "GET",
+          headers: { accept: "application/json", ...(await bearer()) },
+        });
+        const data = answer.data as Record<string, unknown> | undefined;
+        return Array.isArray(data?.data) ? (data.data as Record<string, unknown>[]) : [];
+      };
+      const cities = (await get("city-list")).map((city) => ({
+        level: "city" as const,
+        externalId: text(city.city_id),
+        name: text(city.city_name),
+        parentId: null,
+        postcode: null,
+      }));
+      const zones = await Promise.all(
+        cities.map(async (city) =>
+          (await get(`cities/${encodeURIComponent(city.externalId)}/zone-list`)).map((zone) => ({
+            level: "zone" as const,
+            externalId: text(zone.zone_id),
+            name: text(zone.zone_name),
+            parentId: city.externalId,
+            postcode: null,
+          })),
+        ),
+      );
+      return [...cities, ...zones.flat()].filter((row) => row.externalId !== "" && row.name !== "");
+    },
   };
 }

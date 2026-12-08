@@ -3,7 +3,17 @@
  * Every answer is read defensively; a courier that does not answer is `CourierUnavailableError`,
  * never a guessed status. Keys are never logged.
  */
-import type { CourierBookingStatus, CourierProvider } from "@supershop/shared";
+import type {
+  CourierBookingStatus,
+  CourierLocationLevel,
+  CourierProvider,
+} from "@supershop/shared";
+
+/** A courier location: its id and name (some couriers take ids, some names). */
+export interface CourierPlace {
+  readonly id: string;
+  readonly name: string;
+}
 
 export interface ParcelRequest {
   /** Our booking id: the courier's merchant order / invoice reference. */
@@ -18,6 +28,18 @@ export interface ParcelRequest {
     readonly upazila: string | null;
     readonly district: string | null;
     readonly postcode: string | null;
+  };
+  /** INT-14 (D-215): the courier's own ids for the address, from the location mapping. */
+  readonly location: {
+    readonly city: CourierPlace | null;
+    readonly zone: CourierPlace | null;
+    readonly area: CourierPlace | null;
+  };
+  /** The shop the parcel is picked up from. */
+  readonly pickup: {
+    readonly name: string;
+    readonly phone: string | null;
+    readonly address: string | null;
   };
   readonly codPaisa: number;
   readonly declaredValuePaisa: number;
@@ -40,6 +62,23 @@ export interface ParcelState {
   readonly note: string | null;
 }
 
+/** One row of a courier's location list (INT-14). */
+export interface CourierLocationRow {
+  readonly level: CourierLocationLevel;
+  readonly externalId: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly postcode: string | null;
+}
+
+/** A customer's delivery record with the courier network (INT-13). */
+export interface PhoneRecord {
+  readonly parcels: number;
+  readonly delivered: number;
+  readonly returned: number;
+  readonly note: string | null;
+}
+
 export interface CourierAdapter {
   readonly name: CourierProvider;
   readonly mode: "fake" | "sandbox" | "live";
@@ -47,6 +86,10 @@ export interface CourierAdapter {
   track(consignmentId: string): Promise<ParcelState>;
   cancel(consignmentId: string): Promise<void>;
   trackingUrl(trackingCode: string): string;
+  /** The courier's whole location list, when its API offers one (INT-14). */
+  locations?(): Promise<readonly CourierLocationRow[]>;
+  /** The phone's delivery record across the courier's merchants, when offered (INT-13). */
+  phoneRecord?(phone: string): Promise<PhoneRecord>;
 }
 
 export class CourierUnavailableError extends Error {
