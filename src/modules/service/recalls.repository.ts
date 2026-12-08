@@ -1,10 +1,11 @@
 /**
  * Product recalls (SVC-05; task 7.15, D-182): the recalled stock still on hand, the sales that took
- * it (from the stock ledger) and who bought it.
+ * it (from the stock ledger) and who bought it. SVC-08 (D-219): its notices to the authority and
+ * the public.
  */
 import { eq, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { recallItems, recallNotices, recalls } from "../../db/schema";
+import { recallDisclosures, recallItems, recallNotices, recalls } from "../../db/schema";
 import { inBranches, rowsOf, type SqlRow } from "../reports/report-kit";
 
 export type RecallRow = typeof recalls.$inferSelect;
@@ -265,4 +266,44 @@ export async function firstBranch(database: DbOrTx, branchIds: Branches): Promis
       order by b.code limit 1`,
   );
   return rows[0] ? String(rows[0].id) : null;
+}
+
+export async function insertDisclosure(
+  tx: Tx,
+  row: typeof recallDisclosures.$inferInsert,
+): Promise<void> {
+  await tx.insert(recallDisclosures).values(row);
+}
+
+export async function disclosureById(
+  database: DbOrTx,
+  id: string,
+): Promise<{ recallId: string } | undefined> {
+  const [row] = await database
+    .select({ recallId: recallDisclosures.recallId })
+    .from(recallDisclosures)
+    .where(eq(recallDisclosures.id, id));
+  return row;
+}
+
+export async function disclosuresOf(database: DbOrTx, recallId: string): Promise<SqlRow[]> {
+  return rowsOf(
+    database,
+    sql`select d.*, u.name as created_name from recall_disclosures d
+      join users u on u.id = d.created_by
+      where d.recall_id = ${recallId}::uuid order by d.made_at, d.created_at`,
+  );
+}
+
+/** SVC-08: open recalls past their authority-notice time with no authority notice, not yet alerted. */
+export async function authorityNoticeOverdue(database: DbOrTx, now: Date): Promise<SqlRow[]> {
+  return rowsOf(
+    database,
+    sql`select r.id::text, r.number, r.authority_notice_due_at from recalls r
+      where r.status = 'open' and r.authority_alerted_at is null
+        and r.authority_notice_due_at < ${now}
+        and not exists (select 1 from recall_disclosures d
+          where d.recall_id = r.id and d.kind = 'authority')
+      order by r.authority_notice_due_at`,
+  );
 }

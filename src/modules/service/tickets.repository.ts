@@ -60,6 +60,7 @@ export interface TicketFilter {
   readonly assignedTo?: string | undefined;
   readonly customerId?: string | undefined;
   readonly queue?: "mine" | "unassigned" | "overdue" | "open" | undefined;
+  readonly statutory?: "any" | "due" | "breached" | undefined;
   readonly actorId: string;
   readonly search?: string | undefined;
 }
@@ -75,6 +76,12 @@ function ticketWhere(filter: TicketFilter): SQL {
       or (t.first_responded_at is null and t.first_response_due_at < now()))`,
     open: live,
   };
+  const statutory: Record<NonNullable<TicketFilter["statutory"]>, SQL> = {
+    any: sql`t.statutory_due_at is not null`,
+    due: sql`t.statutory_due_at is not null and t.first_responded_at is null and ${live}`,
+    breached: sql`t.statutory_due_at is not null and (t.first_responded_at > t.statutory_due_at
+      or (t.first_responded_at is null and t.statutory_due_at < now()))`,
+  };
   return sql`${inBranches(sql`t.branch_id`, filter.branchIds)}
     and ${optional(filter.status, sql`t.status`, sql`ticket_status`)}
     and ${optional(filter.priority, sql`t.priority`, sql`ticket_priority`)}
@@ -83,6 +90,7 @@ function ticketWhere(filter: TicketFilter): SQL {
     and ${optional(filter.assignedTo, sql`t.assigned_to`, sql`uuid`)}
     and ${optional(filter.customerId, sql`t.customer_id`, sql`uuid`)}
     and ${filter.queue ? queues[filter.queue] : sql`true`}
+    and ${filter.statutory ? statutory[filter.statutory] : sql`true`}
     and ${
       filter.search
         ? sql`(t.number ilike ${filter.search} or t.subject ilike ${filter.search}
@@ -308,6 +316,68 @@ export async function markBreached(
       ...(which.resolution ? { resolutionBreachedAt: now } : {}),
     })
     .where(and(eq(tickets.id, id)));
+}
+
+/**
+ * SVC-06: live online complaints still unanswered whose warning time (`warnBy`: deadline within)
+ * or deadline has come and that were not yet told about it.
+ */
+export async function statutoryDue(database: DbOrTx, now: Date, warnBy: Date): Promise<SqlRow[]> {
+  return rowsOf(
+    database,
+    sql`select t.id::text, t.number, t.branch_id::text, t.assigned_to::text, t.subject,
+      t.statutory_due_at, (t.statutory_due_at < ${now}) as breached
+    from tickets t
+    where t.statutory_due_at is not null and t.first_responded_at is null
+      and t.status not in ('resolved', 'closed')
+      and ((t.statutory_due_at < ${now} and t.statutory_breached_at is null)
+        or (t.statutory_due_at >= ${now} and t.statutory_due_at < ${warnBy}
+          and t.statutory_warned_at is null))
+    order by t.statutory_due_at`,
+  );
+}
+
+export async function markStatutory(
+  database: DbOrTx,
+  id: string,
+  breached: boolean,
+  now: Date,
+): Promise<void> {
+  await database
+    .update(tickets)
+    .set(breached ? { statutoryBreachedAt: now } : { statutoryWarnedAt: now })
+    .where(eq(tickets.id, id));
+}
+
+/**
+ * SVC-06 report: online complaints received in the period (Dhaka dates), by branch, with a
+ * grand-total row (`branch_id` null).
+ */
+export async function statutoryCounts(
+  database: DbOrTx,
+  scope: { branchIds: Branches; from: string; to: string },
+  now: Date,
+): Promise<SqlRow[]> {
+  return rowsOf(
+    database,
+    sql`select t.branch_id::text, max(b.name) as branch_name,
+      count(*)::int as received,
+      count(*) filter (where t.first_responded_at <= t.statutory_due_at)::int as answered_in_time,
+      count(*) filter (where t.first_responded_at > t.statutory_due_at)::int as answered_late,
+      count(*) filter (where t.first_responded_at is null and t.statutory_due_at >= ${now})::int
+        as waiting,
+      count(*) filter (where t.first_responded_at is null and t.statutory_due_at < ${now})::int
+        as overdue,
+      percentile_cont(0.5) within group (order by extract(epoch from
+        (t.first_responded_at - t.created_at)) * 1000) as median_response_ms
+    from tickets t join branches b on b.id = t.branch_id
+    where t.statutory_due_at is not null
+      and ${inBranches(sql`t.branch_id`, scope.branchIds)}
+      and (t.created_at at time zone 'Asia/Dhaka')::date
+        between ${scope.from}::date and ${scope.to}::date
+    group by grouping sets ((t.branch_id), ())
+    order by max(b.name) nulls first`,
+  );
 }
 
 /** Where a customer's own ticket goes: their home branch, else the first active branch. */

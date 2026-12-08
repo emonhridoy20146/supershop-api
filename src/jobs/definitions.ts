@@ -3,7 +3,12 @@
  * Each job is idempotent — a retry, a second worker or a manual run never does the work twice.
  */
 import { geocodeDue } from "../modules/couriers/geocoding.service";
-import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets.service";
+import {
+  alertBreaches as alertTicketBreaches,
+  alertStatutory as alertStatutoryComplaints,
+} from "../modules/service/tickets.service";
+import { alertAuthorityNotices } from "../modules/service/recalls.service";
+import { remindDeadlines as remindConsumerCases } from "../modules/service/consumer-cases.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
@@ -460,10 +465,25 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     name: "ticket-sla",
     label: "Ticket response times",
     description:
-      "Every 15 minutes, tells the assignee (or the branch managers) once when a service ticket has had no reply in time or is past its resolution time (SVC-02).",
+      "Every 15 minutes, tells the assignee (or the branch managers) once when a service ticket has had no reply in time or is past its resolution time (SVC-02), and warns before and escalates after an online complaint's legal reply deadline (SVC-06).",
     schedule: "*/15 * * * *",
     retryLimit: 1,
-    run: async () => ({ breached: await alertTicketBreaches() }),
+    run: async () => ({
+      breached: await alertTicketBreaches(),
+      statutory: await alertStatutoryComplaints(),
+    }),
+  },
+  {
+    name: "service-deadlines",
+    label: "Consumer case and recall deadlines",
+    description:
+      "Every hour, reminds the case owner and branch managers of consumer-rights case reply dates and coming hearings (SVC-07), and alerts managers once when a recall's notice to the authority is late (SVC-08).",
+    schedule: "7 * * * *",
+    retryLimit: 1,
+    run: async () => ({
+      consumerCases: await remindConsumerCases(),
+      recallNotices: await alertAuthorityNotices(),
+    }),
   },
   {
     name: "webhook-deliver",

@@ -3,10 +3,21 @@
  * stock ledger at once — sales, repacks and production refuse them in every branch (returns to
  * the supplier, destruction, transfers and moves still take them) — finds the sales that took the
  * stock, and tells the buyers (transactional SMS, once each). Closing it lifts the block.
+ * SVC-08 (task 7.E18, D-219): the notice to the regulator is due within
+ * `sales.recallAuthorityNoticeHours` of opening (managers are alerted when late), and with
+ * `sales.recallCloseNeedsNotices` a recall closes only once the authority and public notices are
+ * recorded (append-only).
  */
 import {
+  BUSINESS_RULES,
   CONFLICT_REASONS,
   businessDateOf,
+  type RecallAuthority,
+  type RecallAuthorityMethod,
+  type RecallDisclosureDto,
+  type recallDisclosureBodySchema,
+  type RecallDisclosureKind,
+  type RecallPublicChannel,
   type closeRecallBodySchema,
   type createRecallBodySchema,
   type RecallDto,
@@ -20,35 +31,66 @@ import {
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db } from "../../db/client";
-import { conflictError, forbidden, notFound } from "../../lib/errors";
+import { conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { likePattern, pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { fieldError } from "../catalog/common";
 import { assertBranchInScope } from "../inventory/scope";
 import { sendMessage } from "../messaging/messaging.service";
 import { notify } from "../notifications/notify";
 import { issueNumber } from "../org/number-series.service";
+import { getSetting } from "../org/settings.service";
 import { listBranchScope } from "../purchasing/common";
 import { num, type SqlRow } from "../reports/report-kit";
 import * as repository from "./recalls.repository";
 
 /** Buyers told per call; the caller calls again while `remaining` is above zero. */
 const NOTICES_PER_CALL = 200;
+const HOUR_MS = 3_600_000;
 
 const text = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value);
 const itemKey = (variantId: unknown, batchNo: unknown) =>
   `${String(variantId)}|${batchNo === null ? "" : String(batchNo)}`;
 
+function disclosureDto(row: SqlRow): RecallDisclosureDto {
+  return {
+    id: String(row.id),
+    kind: String(row.kind) as RecallDisclosureKind,
+    authority: text(row.authority) as RecallAuthority | null,
+    method: text(row.method) as RecallAuthorityMethod | null,
+    channel: text(row.channel) as RecallPublicChannel | null,
+    recipient: String(row.recipient),
+    reference: text(row.reference),
+    madeAt: new Date(String(row.made_at)).toISOString(),
+    summary: String(row.summary),
+    fileIds: (row.file_ids as string[] | null) ?? [],
+    createdBy: { id: String(row.created_by), name: String(row.created_name) },
+    createdAt: new Date(String(row.created_at)).toISOString(),
+  };
+}
+
+/** When the authority must be told: stored at opening; older recalls use the current setting. */
+async function authorityDueAt(row: SqlRow): Promise<Date> {
+  if (row.authority_notice_due_at !== null && row.authority_notice_due_at !== undefined) {
+    return new Date(String(row.authority_notice_due_at));
+  }
+  const hours = await getSetting("sales.recallAuthorityNoticeHours");
+  return new Date(new Date(String(row.opened_at)).getTime() + hours * HOUR_MS);
+}
+
 async function dto(context: AuthedContext, row: SqlRow): Promise<RecallDto> {
   const id = String(row.id);
   const branchIds = listBranchScope(context, undefined);
-  const [items, stock, sold, counts] = await Promise.all([
+  const [items, stock, sold, counts, disclosures, dueAt] = await Promise.all([
     repository.itemsOf(db, [id]),
     repository.onHand(db, id, branchIds),
     repository.soldPerItem(db, id, branchIds),
     repository.affectedCounts(db, id, branchIds),
+    repository.disclosuresOf(db, id),
+    authorityDueAt(row),
   ]);
   return {
     id,
@@ -82,6 +124,10 @@ async function dto(context: AuthedContext, row: SqlRow): Promise<RecallDto> {
       row.closed_by === null ? null : { id: String(row.closed_by), name: String(row.closed_name) },
     closedAt: row.closed_at === null ? null : new Date(String(row.closed_at)).toISOString(),
     closeNote: text(row.close_note),
+    authorityNoticeDueAt: dueAt.toISOString(),
+    authorityNotified: disclosures.some((disclosure) => disclosure.kind === "authority"),
+    publicNoticeGiven: disclosures.some((disclosure) => disclosure.kind === "public"),
+    disclosures: disclosures.map(disclosureDto),
   };
 }
 
@@ -121,6 +167,8 @@ export async function create(
   const branchId =
     context.branchId ?? (await repository.firstBranch(db, listBranchScope(context, undefined)));
   if (!branchId) throw forbidden("You have no branch to open a recall from");
+  const noticeHours = await getSetting("sales.recallAuthorityNoticeHours");
+  const openedAt = new Date();
   await db.transaction(async (tx) => {
     const number = await issueNumber(tx, {
       branchId,
@@ -134,6 +182,8 @@ export async function create(
       severity: body.severity,
       customerAction: body.customerAction,
       openedBy: context.actor.id,
+      openedAt,
+      authorityNoticeDueAt: new Date(openedAt.getTime() + noticeHours * HOUR_MS),
     });
     await repository.insertItems(
       tx,
@@ -281,6 +331,17 @@ export async function close(
     if (recall.status !== "open") {
       throw conflictError(CONFLICT_REASONS.INVALID_STATE, "This recall is already closed");
     }
+    if (await getSetting("sales.recallCloseNeedsNotices")) {
+      const kinds = new Set((await repository.disclosuresOf(tx, id)).map((row) => row.kind));
+      const missing = (["authority", "public"] as const).filter((kind) => !kinds.has(kind));
+      if (missing.length > 0) {
+        throw ruleError(
+          BUSINESS_RULES.RECALL_NOTICES_MISSING,
+          "Record the notice to the authority and the public notice before closing the recall",
+          { missing },
+        );
+      }
+    }
     await repository.updateRecall(tx, id, {
       status: "closed",
       closedBy: context.actor.id,
@@ -297,4 +358,87 @@ export async function close(
     });
   });
   return get(context, id);
+}
+
+/** SVC-08: records a notice given to the authority or the public; idempotent by id. */
+export async function addDisclosure(
+  context: AuthedContext,
+  id: string,
+  body: z.output<typeof recallDisclosureBodySchema>,
+): Promise<RecallDto> {
+  const existing = await repository.disclosureById(db, body.id);
+  if (existing) {
+    if (existing.recallId !== id) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "That id belongs to another recall");
+    }
+    return get(context, id);
+  }
+  if (new Date(body.madeAt) > new Date()) {
+    throw fieldError("madeAt", "A notice cannot be in the future");
+  }
+  await db.transaction(async (tx) => {
+    const recall = await repository.lockRecall(tx, id);
+    if (!recall) throw notFound("Recall");
+    if (new Date(body.madeAt) < recall.openedAt) {
+      throw fieldError("madeAt", "The notice cannot be before the recall was opened");
+    }
+    await repository.insertDisclosure(tx, {
+      id: body.id,
+      recallId: id,
+      kind: body.kind,
+      authority: body.authority,
+      method: body.method,
+      channel: body.channel,
+      recipient: body.recipient,
+      reference: body.reference,
+      madeAt: new Date(body.madeAt),
+      summary: body.summary,
+      fileIds: body.fileIds,
+      createdBy: context.actor.id,
+    });
+    await repository.updateRecall(tx, id, {});
+    await audit.record(tx, context, {
+      action: "recall.disclosure_recorded",
+      entityType: "recall",
+      entityId: id,
+      branchId: null,
+      after: {
+        disclosureId: body.id,
+        kind: body.kind,
+        authority: body.authority,
+        channel: body.channel,
+        madeAt: body.madeAt,
+      },
+    });
+  });
+  return get(context, id);
+}
+
+/** Job `service-deadlines`: alerts managers once when a recall's authority notice is late. */
+export async function alertAuthorityNotices(now = new Date()): Promise<number> {
+  const rows = await repository.authorityNoticeOverdue(db, now);
+  await Promise.all(
+    rows.map(async (row) => {
+      const recallId = String(row.id);
+      await db.transaction(async (tx) => {
+        const holding = await repository.branchesHolding(tx, recallId);
+        const branches = holding.length > 0 ? holding : [null];
+        await Promise.all(
+          branches.map((branchId) =>
+            notify(tx, {
+              audience: { roleKey: "manager" },
+              branchId,
+              type: "recall.authority_overdue",
+              title: `Recall ${String(row.number)}: the authority has not been told yet`,
+              link: `/service/recalls/${recallId}`,
+              data: { recallId },
+              key: `recall.authority_overdue:${recallId}:${branchId ?? "all"}`,
+            }),
+          ),
+        );
+        await repository.updateRecall(tx, recallId, { authorityAlertedAt: now });
+      });
+    }),
+  );
+  return rows.length;
 }

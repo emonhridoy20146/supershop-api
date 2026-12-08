@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
-import { notifications, products, tickets } from "../../db/schema";
+import { notifications, products, recalls, tickets } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import {
@@ -18,6 +18,7 @@ import { actor, openStock } from "../inventory/doc-test-helpers";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { api, scene, type Headers } from "../purchasing/test-support";
 import { shopper } from "../store/test-support";
+import { alertAuthorityNotices } from "./recalls.service";
 import { alertBreaches } from "./tickets.service";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
@@ -346,6 +347,76 @@ describe("product recall (SVC-05)", () => {
     expect((await post(world.cashier.headers, `/recalls/${id}/close`, { note: "x" })).status).toBe(
       403,
     );
+
+    // SVC-08 (D-219): the regulator is due a notice within a day; managers hear once when late.
+    const opened = recall.body.data;
+    expect(opened).toMatchObject({
+      authorityNotified: false,
+      publicNoticeGiven: false,
+      disclosures: [],
+    });
+    expect(Date.parse(opened.authorityNoticeDueAt) - Date.parse(opened.openedAt)).toBe(
+      24 * 3_600_000,
+    );
+    // Test set-up only: the notice time has passed.
+    await db
+      .update(recalls)
+      .set({ authorityNoticeDueAt: new Date(Date.now() - 60_000) })
+      .where(eq(recalls.id, id));
+    expect(await alertAuthorityNotices()).toBeGreaterThanOrEqual(1);
+    await alertAuthorityNotices();
+    const late = await db
+      .select()
+      .from(notifications)
+      .where(
+        and(
+          eq(notifications.type, "recall.authority_overdue"),
+          sql`${notifications.data}->>'recallId' = ${id}`,
+        ),
+      );
+    expect(late).toHaveLength(1);
+
+    // A recall closes only once the authority and the public have been told.
+    const early = await post(world.owner.headers, `/recalls/${id}/close`, { note: "Done" });
+    expect(early.status).toBe(422);
+    expect(early.body.error.details).toMatchObject({
+      rule: "RECALL_NOTICES_MISSING",
+      missing: ["authority", "public"],
+    });
+    const authorityNotice = {
+      id: newId(),
+      kind: "authority",
+      authority: "bsti",
+      method: "letter",
+      recipient: "BSTI, Dhaka",
+      reference: `BSTI/${tag}`,
+      madeAt: new Date().toISOString(),
+      summary: "Batch recalled from all branches",
+    };
+    const told1 = await post(world.owner.headers, `/recalls/${id}/disclosures`, authorityNotice);
+    expect(told1.status, JSON.stringify(told1.body)).toBe(200);
+    expect(told1.body.data).toMatchObject({ authorityNotified: true, publicNoticeGiven: false });
+    // The same id again changes nothing.
+    await post(world.owner.headers, `/recalls/${id}/disclosures`, authorityNotice).expect(200);
+    expect(
+      (
+        await post(world.owner.headers, `/recalls/${id}/disclosures`, {
+          ...authorityNotice,
+          id: newId(),
+          madeAt: new Date(Date.now() + 3_600_000).toISOString(),
+        })
+      ).status,
+    ).toBe(400);
+    const told2 = await post(world.owner.headers, `/recalls/${id}/disclosures`, {
+      id: newId(),
+      kind: "public",
+      channel: "in_store",
+      recipient: "Notice boards of every branch",
+      madeAt: new Date().toISOString(),
+      summary: "Customers asked to return the batch",
+    });
+    expect(told2.body.data).toMatchObject({ authorityNotified: true, publicNoticeGiven: true });
+    expect(told2.body.data.disclosures).toHaveLength(2);
 
     // Closing lifts the block.
     await post(world.owner.headers, `/recalls/${id}/close`, {

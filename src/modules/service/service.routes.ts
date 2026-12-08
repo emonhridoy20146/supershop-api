@@ -1,12 +1,19 @@
 import {
   closeRecallBodySchema,
+  consumerCaseDecisionBodySchema,
+  consumerCaseEventBodySchema,
+  consumerCaseListQuerySchema,
+  consumerCasePaymentBodySchema,
+  createConsumerCaseBodySchema,
   createRecallBodySchema,
   createTicketBodySchema,
   createWarrantyServiceBodySchema,
   idParamSchema,
   recallListQuerySchema,
+  recallDisclosureBodySchema,
   recallNotifyBodySchema,
   recallSalesQuerySchema,
+  statutoryComplaintReportQuerySchema,
   storeTicketBodySchema,
   storeTicketListQuerySchema,
   storeTicketMessageBodySchema,
@@ -14,6 +21,7 @@ import {
   ticketListQuerySchema,
   ticketMessageBodySchema,
   ticketStatusBodySchema,
+  updateConsumerCaseBodySchema,
   updateTicketBodySchema,
   warrantyCheckQuerySchema,
   warrantyServiceListQuerySchema,
@@ -26,6 +34,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth";
 import { storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import { customerOf } from "../store/checkout.service";
+import * as consumerCases from "./consumer-cases.service";
 import * as recalls from "./recalls.service";
 import * as tickets from "./tickets.service";
 import * as warranty from "./warranty.service";
@@ -60,6 +69,18 @@ ticketsRouter.post(
     const { body } = input(req, createTicketSchemas);
     const result = await tickets.create(authedCtx(req), body);
     res.status(created(result.created)).json({ data: result.ticket });
+  },
+);
+
+/** SVC-06 (D-219): how online complaints met the statutory reply deadline. */
+const statutoryReportSchemas = { query: statutoryComplaintReportQuerySchema };
+ticketsRouter.get(
+  "/statutory-report",
+  requirePermission("ticket.view"),
+  validate(statutoryReportSchemas),
+  async (req, res) => {
+    const { query } = input(req, statutoryReportSchemas);
+    res.json({ data: await tickets.statutoryReport(authedCtx(req), query) });
   },
 );
 
@@ -238,6 +259,18 @@ recallsRouter.post(
   },
 );
 
+/** SVC-08 (D-219): a notice given to the authority or the public. */
+const disclosureSchemas = { params: idParamSchema, body: recallDisclosureBodySchema };
+recallsRouter.post(
+  "/:id/disclosures",
+  requirePermission("recall.manage"),
+  validate(disclosureSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, disclosureSchemas);
+    res.json({ data: await recalls.addDisclosure(authedCtx(req), params.id, body) });
+  },
+);
+
 const closeSchemas = { params: idParamSchema, body: closeRecallBodySchema };
 recallsRouter.post(
   "/:id/close",
@@ -281,3 +314,85 @@ storeTicketsRouter.post("/:id/messages", validate(storeReplySchemas), async (req
     data: await tickets.storeReply(context, await customerOf(context), params.id, body),
   });
 });
+
+/** /api/v1/consumer-cases — consumer-rights complaints against the business (SVC-07, D-219). */
+export const consumerCasesRouter: Router = Router();
+consumerCasesRouter.use(requireAuth());
+
+const caseListSchemas = { query: consumerCaseListQuerySchema };
+consumerCasesRouter.get(
+  "/",
+  requirePermission("consumer_case.view"),
+  validate(caseListSchemas),
+  async (req, res) => {
+    const { query } = input(req, caseListSchemas);
+    const { rows, total } = await consumerCases.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const createCaseSchemas = { body: createConsumerCaseBodySchema };
+consumerCasesRouter.post(
+  "/",
+  requirePermission("consumer_case.manage"),
+  validate(createCaseSchemas),
+  async (req, res) => {
+    const { body } = input(req, createCaseSchemas);
+    const result = await consumerCases.create(authedCtx(req), body);
+    res.status(created(result.created)).json({ data: result.consumerCase });
+  },
+);
+
+consumerCasesRouter.get(
+  "/:id",
+  requirePermission("consumer_case.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await consumerCases.get(authedCtx(req), params.id) });
+  },
+);
+
+const updateCaseSchemas = { params: idParamSchema, body: updateConsumerCaseBodySchema };
+consumerCasesRouter.patch(
+  "/:id",
+  requirePermission("consumer_case.manage"),
+  validate(updateCaseSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateCaseSchemas);
+    res.json({ data: await consumerCases.update(authedCtx(req), params.id, body) });
+  },
+);
+
+const caseEventSchemas = { params: idParamSchema, body: consumerCaseEventBodySchema };
+consumerCasesRouter.post(
+  "/:id/events",
+  requirePermission("consumer_case.manage"),
+  validate(caseEventSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, caseEventSchemas);
+    res.json({ data: await consumerCases.addEvent(authedCtx(req), params.id, body) });
+  },
+);
+
+const decisionSchemas = { params: idParamSchema, body: consumerCaseDecisionBodySchema };
+consumerCasesRouter.post(
+  "/:id/decision",
+  requirePermission("consumer_case.manage"),
+  validate(decisionSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, decisionSchemas);
+    res.json({ data: await consumerCases.decide(authedCtx(req), params.id, body) });
+  },
+);
+
+const paymentSchemas = { params: idParamSchema, body: consumerCasePaymentBodySchema };
+consumerCasesRouter.post(
+  "/:id/payment",
+  requirePermission("consumer_case.manage"),
+  validate(paymentSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, paymentSchemas);
+    res.json({ data: await consumerCases.pay(authedCtx(req), params.id, body) });
+  },
+);

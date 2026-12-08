@@ -45,6 +45,7 @@ export * from "./platform";
 export * from "./shelf";
 export * from "./label-scales";
 export * from "./shelf-cameras";
+export * from "./consumer-cases";
 export * from "./fiscal";
 export * from "./vat-rate-changes";
 export * from "./open-to-buy";

@@ -3,7 +3,9 @@
  * SMS, e-mail, WhatsApp) or by the customer (web shop, app); first-reply and resolution timers
  * from `sales.ticketSlaHours` (the resolution clock stops while waiting for the customer),
  * internal notes and replies, resolution codes, and linked actions (refund, replacement, wallet
- * credit, supplier claim).
+ * credit, supplier claim). SVC-06 (task 7.E18, D-219): an online complaint also carries the
+ * statutory reply deadline (`sales.onlineComplaintResponseHours`, never paused), cannot be
+ * resolved before the customer has a reply, and is warned about and escalated by `ticket-sla`.
  */
 import {
   BUSINESS_RULES,
@@ -11,7 +13,12 @@ import {
   TICKET_STATUS_LABELS,
   TICKET_TRANSITIONS,
   businessDateOf,
+  divRoundHalfUp,
+  isOnlineComplaint,
   type createTicketBodySchema,
+  type StatutoryComplaintCountsDto,
+  type StatutoryComplaintReportDto,
+  type statutoryComplaintReportQuerySchema,
   type StoreTicketDto,
   type storeTicketBodySchema,
   type storeTicketListQuerySchema,
@@ -32,6 +39,7 @@ import {
   type TicketResolution,
   type TicketStatus,
   type ticketStatusBodySchema,
+  type TicketStatutoryDto,
   type updateTicketBodySchema,
   type WarrantyServiceStatus,
 } from "@supershop/shared";
@@ -55,6 +63,8 @@ import { num, type SqlRow } from "../reports/report-kit";
 import * as repository from "./tickets.repository";
 
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+const BASIS_POINTS = 10_000;
 const LIVE: readonly TicketStatus[] = ["open", "in_progress", "waiting_customer"];
 
 const text = (value: unknown): string | null =>
@@ -67,6 +77,29 @@ const named = (id: unknown, name: unknown) =>
 async function slaHours(branchId: string, priority: TicketPriority) {
   const sla = await getSetting("sales.ticketSlaHours", branchId);
   return { firstResponse: sla.firstResponse[priority], resolution: sla.resolution[priority] };
+}
+
+/** SVC-06: the statutory clock of an online complaint, or null for any other ticket. */
+function statutoryDto(row: SqlRow, now: Date): TicketStatutoryDto | null {
+  if (row.statutory_due_at === null || row.statutory_due_at === undefined) return null;
+  const dueAt = new Date(String(row.statutory_due_at));
+  const respondedAt = iso(row.first_responded_at);
+  return {
+    dueAt: dueAt.toISOString(),
+    respondedAt,
+    breached: respondedAt === null ? dueAt < now : new Date(respondedAt) > dueAt,
+    warnedAt: iso(row.statutory_warned_at),
+  };
+}
+
+/** The statutory reply deadline of a new ticket, when it is an online complaint. */
+async function statutoryDueAt(
+  ticket: { readonly channel: TicketChannel; readonly orderId: string | null },
+  from: Date,
+): Promise<Date | null> {
+  if (!isOnlineComplaint(ticket)) return null;
+  const hours = await getSetting("sales.onlineComplaintResponseHours");
+  return new Date(from.getTime() + hours * HOUR_MS);
 }
 
 function ticketDto(row: SqlRow, now = new Date()): TicketDto {
@@ -127,6 +160,7 @@ function ticketDto(row: SqlRow, now = new Date()): TicketDto {
           ? live && row.sla_paused_at === null && resolutionDue < now
           : new Date(String(row.resolved_at)) > resolutionDue,
     },
+    statutory: statutoryDto(row, now),
     resolutionCode: (text(row.resolution_code) as TicketResolution | null) ?? null,
     resolutionNote: text(row.resolution_note),
     resolvedAt: iso(row.resolved_at),
@@ -205,6 +239,7 @@ export async function list(
       assignedTo: query.assignedTo,
       customerId: query.customerId,
       queue: query.queue,
+      statutory: query.statutory,
       actorId: context.actor.id,
       search: query.q ? likePattern(query.q) : undefined,
     },
@@ -280,6 +315,7 @@ export async function create(
   const { serialId } = await checkLinks(body);
   const now = new Date();
   const due = await dueTimes(body.branchId, body.priority, now);
+  const statutory = await statutoryDueAt(body, now);
   await db.transaction(async (tx) => {
     const number = await issueNumber(tx, {
       branchId: body.branchId,
@@ -306,6 +342,7 @@ export async function create(
       assignedTo: body.assignedTo,
       fileIds: body.fileIds,
       ...due,
+      statutoryDueAt: statutory,
       createdBy: context.actor.id,
       createdAt: now,
       updatedAt: now,
@@ -315,7 +352,13 @@ export async function create(
       entityType: "ticket",
       entityId: body.id,
       branchId: body.branchId,
-      after: { number, channel: body.channel, category: body.category, priority: body.priority },
+      after: {
+        number,
+        channel: body.channel,
+        category: body.category,
+        priority: body.priority,
+        statutoryDueAt: statutory?.toISOString() ?? null,
+      },
     });
     if (body.assignedTo && body.assignedTo !== context.actor.id) {
       await tellAssignee(
@@ -470,6 +513,13 @@ export async function changeStatus(
   await db.transaction(async (tx) => {
     const ticket = await lockLive(tx, context, id);
     assertMove(ticket.status, body.status);
+    if (body.status === "resolved" && ticket.statutoryDueAt && !ticket.firstRespondedAt) {
+      throw ruleError(
+        BUSINESS_RULES.TICKET_REPLY_REQUIRED,
+        "This is an online complaint: send the customer a reply before resolving it",
+        { statutoryDueAt: ticket.statutoryDueAt.toISOString() },
+      );
+    }
     const now = new Date();
     await repository.updateTicket(
       tx,
@@ -728,6 +778,7 @@ export async function storeCreate(
   if (!branchId) throw new AppError("INTERNAL", "no branch takes customer requests");
   const now = new Date();
   const due = await dueTimes(branchId, "normal", now);
+  const statutory = await statutoryDueAt(body, now);
   await db.transaction(async (tx) => {
     const number = await issueNumber(tx, {
       branchId,
@@ -746,6 +797,7 @@ export async function storeCreate(
       orderId: body.orderId,
       fileIds: body.fileIds,
       ...due,
+      statutoryDueAt: statutory,
       createdAt: now,
       updatedAt: now,
     });
@@ -754,7 +806,13 @@ export async function storeCreate(
       entityType: "ticket",
       entityId: body.id,
       branchId,
-      after: { number, channel: body.channel, category: body.category, byCustomer: true },
+      after: {
+        number,
+        channel: body.channel,
+        category: body.category,
+        byCustomer: true,
+        statutoryDueAt: statutory?.toISOString() ?? null,
+      },
     });
     await notify(tx, {
       audience: { roleKey: "call_centre_agent" },
@@ -844,4 +902,109 @@ export async function alertBreaches(now = new Date()): Promise<number> {
     }),
   );
   return rows.length;
+}
+
+/**
+ * SVC-06: warns before an online complaint's statutory reply deadline and escalates to the
+ * branch's managers when it passes unanswered — once each.
+ */
+export async function alertStatutory(now = new Date()): Promise<number> {
+  const warnHours = await getSetting("sales.onlineComplaintWarnHours");
+  const rows = await repository.statutoryDue(
+    db,
+    now,
+    new Date(now.getTime() + warnHours * HOUR_MS),
+  );
+  await Promise.all(
+    rows.map(async (row) => {
+      const breached = row.breached === true;
+      const ticketId = String(row.id);
+      const link = `/service/tickets/${ticketId}`;
+      const due = new Date(String(row.statutory_due_at));
+      const subject = `${String(row.number)} — ${String(row.subject)}`;
+      await db.transaction(async (tx) => {
+        const assignee =
+          row.assigned_to === null
+            ? { roleKey: "call_centre_agent" as const }
+            : { userId: String(row.assigned_to) };
+        await notify(tx, {
+          audience: assignee,
+          branchId: String(row.branch_id),
+          type: "ticket.statutory",
+          title: breached
+            ? `Legal reply deadline missed: ${subject}`
+            : `Reply needed by law before ${due.toISOString()}: ${subject}`,
+          link,
+          data: { ticketId, breached, dueAt: due.toISOString() },
+          key: `ticket.statutory:${ticketId}:${breached ? "breach" : "warn"}`,
+        });
+        if (breached) {
+          await notify(tx, {
+            audience: { roleKey: "manager" },
+            branchId: String(row.branch_id),
+            type: "ticket.statutory",
+            title: `Online complaint unanswered past the legal deadline: ${subject}`,
+            link,
+            data: { ticketId, breached, dueAt: due.toISOString() },
+            key: `ticket.statutory:${ticketId}:breach:manager`,
+          });
+        }
+        await repository.markStatutory(tx, ticketId, breached, now);
+      });
+    }),
+  );
+  return rows.length;
+}
+
+// Statutory complaint report (SVC-06) ------------------------------------------------------------
+
+function counts(row: SqlRow | undefined): StatutoryComplaintCountsDto {
+  const answeredInTime = num(row?.answered_in_time);
+  const answeredLate = num(row?.answered_late);
+  const overdue = num(row?.overdue);
+  const judged = answeredInTime + answeredLate + overdue;
+  const median = row?.median_response_ms;
+  return {
+    received: num(row?.received),
+    answeredInTime,
+    answeredLate,
+    waiting: num(row?.waiting),
+    overdue,
+    complianceBp:
+      judged === 0
+        ? null
+        : Number(divRoundHalfUp(BigInt(answeredInTime * BASIS_POINTS), BigInt(judged))),
+    medianResponseMinutes:
+      median === null || median === undefined ? null : Math.round(Number(median) / MINUTE_MS),
+  };
+}
+
+/** How the business met the statutory reply deadline for online complaints, per branch. */
+export async function statutoryReport(
+  context: AuthedContext,
+  query: z.output<typeof statutoryComplaintReportQuerySchema>,
+): Promise<StatutoryComplaintReportDto> {
+  if (query.branchId) assertBranchInScope(context, query.branchId);
+  const scope = {
+    branchIds: listBranchScope(context, query.branchId),
+    from: query.from,
+    to: query.to,
+  };
+  const [rows, responseHours] = await Promise.all([
+    repository.statutoryCounts(db, scope, new Date()),
+    getSetting("sales.onlineComplaintResponseHours"),
+  ]);
+  const total = rows.find((row) => row.branch_id === null);
+  return {
+    from: query.from,
+    to: query.to,
+    responseHours,
+    ...counts(total),
+    branches: rows
+      .filter((row) => row.branch_id !== null)
+      .map((row) => ({
+        branch: { id: String(row.branch_id), name: String(row.branch_name) },
+        ...counts(row),
+      })),
+  };
 }

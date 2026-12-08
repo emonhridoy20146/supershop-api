@@ -3,8 +3,14 @@
  * warranty service jobs for serialised units, and product recalls. `ticket_messages`,
  * `ticket_actions`, `warranty_service_events` and `recall_notices` are append-only (trigger).
  * An open recall blocks its batches in the stock ledger (read through `recall_items`).
+ * SVC-06 (D-219): online complaints carry the statutory reply deadline; SVC-08: a recall keeps
+ * its notices to the authority and the public in `recall_disclosures` (append-only).
  */
 import {
+  RECALL_AUTHORITIES,
+  RECALL_AUTHORITY_METHODS,
+  RECALL_DISCLOSURE_KINDS,
+  RECALL_PUBLIC_CHANNELS,
   RECALL_SEVERITIES,
   RECALL_STATUSES,
   TICKET_ACTION_REF_TYPES,
@@ -50,6 +56,10 @@ export const ticketActionRefType = pgEnum("ticket_action_ref_type", TICKET_ACTIO
 export const warrantyServiceStatus = pgEnum("warranty_service_status", WARRANTY_SERVICE_STATUSES);
 export const recallStatus = pgEnum("recall_status", RECALL_STATUSES);
 export const recallSeverity = pgEnum("recall_severity", RECALL_SEVERITIES);
+export const recallDisclosureKind = pgEnum("recall_disclosure_kind", RECALL_DISCLOSURE_KINDS);
+export const recallAuthority = pgEnum("recall_authority", RECALL_AUTHORITIES);
+export const recallAuthorityMethod = pgEnum("recall_authority_method", RECALL_AUTHORITY_METHODS);
+export const recallPublicChannel = pgEnum("recall_public_channel", RECALL_PUBLIC_CHANNELS);
 
 export const tickets = pgTable(
   "tickets",
@@ -83,6 +93,10 @@ export const tickets = pgTable(
     slaPausedAt: timestamptz(),
     firstResponseBreachedAt: timestamptz(),
     resolutionBreachedAt: timestamptz(),
+    /** SVC-06 (D-219): an online complaint's legal reply deadline (null: not an online complaint). */
+    statutoryDueAt: timestamptz(),
+    statutoryWarnedAt: timestamptz(),
+    statutoryBreachedAt: timestamptz(),
     resolutionCode: ticketResolution(),
     resolutionNote: text(),
     resolvedAt: timestamptz(),
@@ -102,6 +116,9 @@ export const tickets = pgTable(
     index("tickets_variant_idx").on(t.variantId),
     index("tickets_serial_idx").on(t.serialId),
     index("tickets_created_by_idx").on(t.createdBy),
+    index("tickets_statutory_due_idx")
+      .on(t.statutoryDueAt)
+      .where(sql`${t.statutoryDueAt} is not null and ${t.firstRespondedAt} is null`),
     index("tickets_resolution_due_idx")
       .on(t.resolutionDueAt)
       .where(sql`${t.status} not in ('resolved', 'closed')`),
@@ -257,6 +274,10 @@ export const recalls = pgTable(
     closedBy: uuid().references(() => users.id, restrict),
     closedAt: timestamptz(),
     closeNote: text(),
+    /** SVC-08 (D-219): when the regulator must have been told; set at opening. */
+    authorityNoticeDueAt: timestamptz(),
+    /** When managers were alerted that the authority notice is late (once). */
+    authorityAlertedAt: timestamptz(),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -314,5 +335,36 @@ export const recallNotices = pgTable(
     index("recall_notices_recall_idx").on(t.recallId, t.customerId),
     index("recall_notices_customer_idx").on(t.customerId),
     index("recall_notices_created_by_idx").on(t.createdBy),
+  ],
+);
+
+export const recallDisclosures = pgTable(
+  "recall_disclosures",
+  {
+    id: id(),
+    recallId: uuid()
+      .notNull()
+      .references(() => recalls.id, restrict),
+    kind: recallDisclosureKind().notNull(),
+    authority: recallAuthority(),
+    method: recallAuthorityMethod(),
+    channel: recallPublicChannel(),
+    recipient: text().notNull(),
+    reference: text(),
+    madeAt: timestamptz().notNull(),
+    summary: text().notNull(),
+    fileIds: jsonb().$type<string[]>().notNull().default([]),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("recall_disclosures_recall_idx").on(t.recallId, t.kind),
+    index("recall_disclosures_created_by_idx").on(t.createdBy),
+    check(
+      "recall_disclosures_kind_ck",
+      sql`(${t.kind} = 'authority' and ${t.authority} is not null and ${t.method} is not null and ${t.channel} is null) or (${t.kind} = 'public' and ${t.channel} is not null and ${t.authority} is null and ${t.method} is null)`,
+    ),
   ],
 );
