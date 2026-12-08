@@ -94,11 +94,15 @@ export async function applyMarkdown(
     readonly reason?: string | undefined;
   },
 ) {
-  return priceChanges.create(context, {
-    id: body.id,
-    variantId: body.variantId,
-    branchId: body.branchId,
-    newPricePaisa: body.pricePaisa,
-    reason: body.reason ?? "Near-expiry markdown",
-  });
+  return priceChanges.create(
+    context,
+    {
+      id: body.id,
+      variantId: body.variantId,
+      branchId: body.branchId,
+      newPricePaisa: body.pricePaisa,
+      reason: body.reason ?? "Near-expiry markdown",
+    },
+    { isMarkdown: true },
+  );
 }

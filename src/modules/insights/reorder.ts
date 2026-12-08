@@ -25,10 +25,31 @@ function roundUpTo(value: bigint, step: bigint): bigint {
   return ((value + step - 1n) / step) * step;
 }
 
+/** A suggestion with what an order proposal also needs (PUR-14, D-193). */
+export interface ReorderCandidate extends ReorderSuggestionDto {
+  readonly historyDailyMilli: number;
+  readonly safetyStockMilli: number;
+  readonly minOrderMilli: number | null;
+  readonly packId: string | null;
+}
+
 export async function reorderSuggestions(
   branchId: string,
   options: { supplierId?: string | undefined } = {},
 ): Promise<ReorderSuggestionDto[]> {
+  const candidates = await reorderCandidates(branchId, { ...options, safetyDays: 0 });
+  return candidates.map(
+    ({ historyDailyMilli: _h, safetyStockMilli: _s, minOrderMilli: _m, packId: _p, ...dto }) => dto,
+  );
+}
+
+/**
+ * The reorder rule with `safetyDays` of extra sales on the reorder point and the cover (PUR-14).
+ */
+export async function reorderCandidates(
+  branchId: string,
+  options: { supplierId?: string | undefined; safetyDays: number },
+): Promise<ReorderCandidate[]> {
   const [historyDays, coverDays] = await Promise.all([
     getSetting("purchasing.reorderVelocityDays", branchId),
     getSetting("purchasing.reorderCoverDays", branchId),
@@ -45,7 +66,7 @@ export async function reorderSuggestions(
       coalesce(sold.qty, 0)::text as sold,
       vb.min_qty_milli::text as min_qty, vb.max_qty_milli::text as max_qty, vb.reorder_qty_milli::text as reorder_qty,
       s.id as supplier_id, s.code as supplier_code, s.name as supplier_name,
-      sp.lead_time_days, sp.min_order_milli::text as min_order, vp.factor_milli::text as pack,
+      sp.lead_time_days, sp.min_order_milli::text as min_order, vp.factor_milli::text as pack, sp.pack_id,
       coalesce(sp.last_cost_paisa, vc.last_cost_paisa)::text as last_cost
     from variant_branch vb
     join variants v on v.id = vb.variant_id
@@ -73,7 +94,8 @@ export async function reorderSuggestions(
   );
   // BIZ-03 (D-175): the demand forecast over lead time + cover replaces the plain average.
   const forecast = await forecastDaily(db, branchId);
-  const out: ReorderSuggestionDto[] = [];
+  const out: ReorderCandidate[] = [];
+  const safetyDays = BigInt(options.safetyDays);
   for (const row of rows) {
     const onHand = BigInt(num(row.on_hand));
     const onOrder = BigInt(num(row.on_order));
@@ -85,10 +107,11 @@ export async function reorderSuggestions(
     const min = row.min_qty === null ? null : BigInt(num(row.min_qty));
     const max = row.max_qty === null ? null : BigInt(num(row.max_qty));
     const available = onHand + onOrder;
-    const reorderPoint = [min ?? 0n, daily * lead].reduce((a, b) => (a > b ? a : b));
+    const safety = daily * safetyDays;
+    const reorderPoint = [min ?? 0n, daily * lead + safety].reduce((a, b) => (a > b ? a : b));
     if (daily === 0n && min === null) continue;
     if (available > reorderPoint && onHand > 0n) continue;
-    const coverTarget = daily * (lead + BigInt(coverDays));
+    const coverTarget = daily * (lead + BigInt(coverDays)) + safety;
     const target = max !== null && max > coverTarget ? max : coverTarget;
     let qty = row.reorder_qty !== null ? BigInt(num(row.reorder_qty)) : target - available;
     if (qty <= 0n) continue;
@@ -118,6 +141,10 @@ export async function reorderSuggestions(
       lastCostPaisa: lastCost,
       estimatedCostPaisa:
         lastCost === null ? null : lineAmount(paisa(lastCost), milliQty(Number(qty))),
+      historyDailyMilli: Number(divRoundHalfUp(sold, BigInt(historyDays))),
+      safetyStockMilli: Number(safety),
+      minOrderMilli: row.min_order === null ? null : Number(minOrder),
+      packId: row.pack_id === null ? null : String(row.pack_id),
       reason:
         onHand <= 0n
           ? "out_of_stock"

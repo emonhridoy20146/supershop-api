@@ -441,7 +441,9 @@ describe("purchase order PDF (PUR-03)", () => {
       .get(`${URL}/${body.id}/pdf`)
       .set(owner.headers)
       .buffer(true);
-    const text = pdfText(response.body as Buffer);
+    // A long SKU may wrap at its hyphen in the narrow SKU column: "T19-" / "ED3DD32A".
+    const unwrap = (value: string) => value.replace(/-\n/g, "-");
+    const text = unwrap(pdfText(response.body as Buffer));
     expect(text).not.toContain("DRAFT");
     for (const expected of [
       "Test Shop",
@@ -466,7 +468,7 @@ describe("purchase order PDF (PUR-03)", () => {
     // Without cost.view the document carries quantities only.
     const buyer = await staff(branch.id, ["po.view"]);
     const plain = await request(app).get(`${URL}/${body.id}/pdf`).set(buyer.headers).buffer(true);
-    const plainText = pdfText(plain.body as Buffer);
+    const plainText = unwrap(pdfText(plain.body as Buffer));
     expect(plainText).toContain(rice.sku);
     expect(plainText).not.toContain("৳");
   });

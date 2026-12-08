@@ -251,6 +251,8 @@ async function writeChange(
     path: string;
     /** AUTH-16: the change waits for a second person (`sales.priceChangeApproval`). */
     needsApproval: boolean;
+    /** PUR-14 (D-193): a near-expiry markdown. */
+    isMarkdown?: boolean;
   },
 ): Promise<boolean> {
   const variant = await variantsRepository.lockVariant(tx, line.variantId);
@@ -302,6 +304,7 @@ async function writeChange(
     priceGroupId: groupOf(line),
     newPricePaisa: line.newPricePaisa,
     reason: options.reason,
+    isMarkdown: options.isMarkdown ?? false,
     createdAt: options.now,
     updatedAt: options.now,
     createdBy: context.actor.id,
@@ -418,6 +421,7 @@ function scheduleOf(effectiveAt: string | undefined, now: Date): Date | null {
 export async function create(
   context: AuthedContext,
   body: PriceChangeLine & { effectiveAt?: string | undefined; reason: string | null },
+  options: { readonly isMarkdown?: boolean } = {},
 ): Promise<{ change: PriceChangeDto; created: boolean }> {
   await assertBranches(context, [body.branchId]);
   const now = new Date();
@@ -428,6 +432,7 @@ export async function create(
       now,
       path: "",
       needsApproval: await getSetting("sales.priceChangeApproval", undefined, tx),
+      isMarkdown: options.isMarkdown ?? false,
     }),
   );
   const [change] = await dtosOf([body.id]);

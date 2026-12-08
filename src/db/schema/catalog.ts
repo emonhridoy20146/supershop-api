@@ -494,6 +494,8 @@ export const priceChanges = pgTable(
     status: priceChangeStatus().notNull(),
     appliedAt: timestamptz(),
     reason: text(),
+    /** PUR-14 (D-193): a near-expiry markdown (PRC-09); order proposals learn from it. */
+    isMarkdown: boolean().notNull().default(false),
     failureReason: text(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

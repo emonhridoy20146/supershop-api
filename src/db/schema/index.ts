@@ -10,6 +10,7 @@ export * from "./inventory";
 export * from "./org";
 export * from "./promotions";
 export * from "./funder-claims";
+export * from "./order-proposals";
 export * from "./purchasing";
 export * from "./sales";
 export * from "./saved-views";
