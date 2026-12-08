@@ -115,6 +115,7 @@ describe("buyer workbench (PUR-14, D-193)", () => {
       );
     // Rice: 10 sold over 30 days = 0.333 a day; lead 2 + cover 7 + safety 2 days less the 1 held.
     expect(byVariant(rice.variant.id)).toMatchObject({
+      variant: { id: rice.variant.id, saleType: "piece" },
       dailySalesMilli: 333,
       safetyStockMilli: 666,
       suggestedQtyMilli: 2663,

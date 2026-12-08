@@ -129,7 +129,9 @@ describe("report a problem with a delivered order (ONL-24, D-207)", () => {
       deliveredQtyMilli: 2_000,
       reportableQtyMilli: 2_000,
       fresh: false,
+      substitute: null,
     });
+    expect(view.deliveredAt).not.toBeNull();
     expect(Date.parse(view.problemWindow.freshEndsAt)).toBeLessThan(
       Date.parse(view.problemWindow.endsAt),
     );

@@ -180,6 +180,11 @@ describe("allocation plans (PUR-15, D-194)", () => {
     const released = await request(app).post(`${PLANS}/${id}/release`).set(owner.headers);
     expect(released.status, JSON.stringify(released.body)).toBe(200);
     expect(released.body.data.status).toBe("released");
+    expect(released.body.data.lines[0].variant).toMatchObject({
+      id: soap.variantId,
+      unitCode: expect.any(String),
+      saleType: expect.any(String),
+    });
     const transferIds = released.body.data.lines.map(
       (line: { transfer: { id: string; number: string } | null }) => line.transfer?.id,
     );

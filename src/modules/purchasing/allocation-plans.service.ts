@@ -28,7 +28,7 @@ import * as audit from "../audit/audit.service";
 import { invalidState } from "../inventory/doc-support";
 import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/scope";
 import * as transfers from "../inventory/transfers.service";
-import { assertNotStale, fieldError, lineError, userRefs, variantRefs } from "./common";
+import { assertNotStale, fieldError, lineError, userRefs, variantUnitRefs } from "./common";
 import * as repository from "./allocation-plans.repository";
 import type { PlanLineInsert, PlanRow } from "./allocation-plans.repository";
 
@@ -53,7 +53,7 @@ async function dtos(database: DbOrTx, rows: readonly PlanRow[]): Promise<Allocat
       ...rows.map((row) => row.sourceBranchId),
       ...lines.map((line) => line.toBranchId),
     ]),
-    variantRefs(database, [...new Set(lines.map((line) => line.variantId))]),
+    variantUnitRefs(database, [...new Set(lines.map((line) => line.variantId))]),
     userRefs(
       database,
       rows.flatMap((row) => [row.createdBy, row.releasedBy]),
@@ -80,7 +80,13 @@ async function dtos(database: DbOrTx, rows: readonly PlanRow[]): Promise<Allocat
       releasedBy: people(row.releasedBy),
       lines: own.map((line) => ({
         lineNo: line.lineNo,
-        variant: variants.get(line.variantId) ?? { id: line.variantId, sku: "", name: "" },
+        variant: variants.get(line.variantId) ?? {
+          id: line.variantId,
+          sku: "",
+          name: "",
+          unitCode: "",
+          saleType: "piece" as const,
+        },
         toBranch: branchOf(line.toBranchId),
         qtyMilli: line.qtyMilli,
         transfer: line.transferId

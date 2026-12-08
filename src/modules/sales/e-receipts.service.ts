@@ -120,7 +120,7 @@ export async function createCapture(
   await db.transaction((tx) => repository.insertCapture(tx, row));
   const stored = await repository.findCapture(db, id);
   if (!stored) throw notFound("Receipt capture");
-  return { capture: { ...toDto(stored), token, path: `/c/${token}` }, created: true };
+  return { capture: { ...toDto(stored), token, path: `/rc/${token}` }, created: true };
 }
 
 export async function getCapture(context: AuthedContext, id: string): Promise<ReceiptCaptureDto> {

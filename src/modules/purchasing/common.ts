@@ -17,10 +17,11 @@ import {
   type RestrictedClass,
   type SupplierRefDto,
   type UserRefDto,
+  type SaleType,
 } from "@supershop/shared";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
-import { bundleComponents, products, suppliers, users, variants } from "../../db/schema";
+import { bundleComponents, products, suppliers, units, users, variants } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 
@@ -254,6 +255,29 @@ export function listBranchScope(
   if (branchId) return [branchId];
   const scope = context.actor.branchIds;
   return scope === "all" ? "all" : [...scope];
+}
+
+/** As `variantRefs`, with the base unit and sale type (whole or fractional quantities). */
+export async function variantUnitRefs(database: DbOrTx, ids: readonly string[]) {
+  if (ids.length === 0) {
+    return new Map<
+      string,
+      { id: string; sku: string; name: string; unitCode: string; saleType: SaleType }
+    >();
+  }
+  const rows = await database
+    .select({
+      id: variants.id,
+      sku: variants.sku,
+      name: sql<string>`${products.name} || case when ${variants.name} = 'Standard' then '' else ' — ' || ${variants.name} end`,
+      unitCode: units.code,
+      saleType: products.saleType,
+    })
+    .from(variants)
+    .innerJoin(products, eq(products.id, variants.productId))
+    .innerJoin(units, eq(units.id, products.baseUnitId))
+    .where(inArray(variants.id, [...ids]));
+  return new Map(rows.map((row) => [row.id, row]));
 }
 
 /** SKU and display name ("Product — Variant") of each variant. */

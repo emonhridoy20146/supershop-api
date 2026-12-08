@@ -7,9 +7,13 @@
  *
  *   pnpm db:seed:history --branch MAIN --days 56 [--skus SKU1,SKU2] [--per-day 2]
  *
- * It sells as a dedicated "History seed" cashier on its own counter (code `HIST`) of the branch,
+ * It sells as a dedicated "History seed" cashier (one per branch) on its own counter (code `HIST`) of the branch,
  * so no real counter or person is touched; that counter's shift stays open. Each run adds sales.
  * Afterwards it rebuilds the reporting store for the range and runs the branch's demand forecast.
+ *
+ * `--credit-customer <phone|id> [--credit-bills 3]` (CRD-23 e2e): the first bill of each of the
+ * first few seeded days in the previous calendar month goes on that customer's credit account
+ * (it must have an active one), so a monthly consolidated invoice can be issued for that month.
  */
 import { pathToFileURL } from "node:url";
 import {
@@ -27,15 +31,26 @@ import type { AuthedContext } from "../lib/request-context";
 import { systemContext } from "../lib/request-context";
 import { rebuildRange } from "../modules/analytics/analytics.service";
 import { runForecasts } from "../modules/forecasting/forecasting.service";
-import { catalog as posCatalog } from "../modules/pos/pos.service";
+import { customer as posCustomer, catalog as posCatalog } from "../modules/pos/pos.service";
 import { create as createSale } from "../modules/sales/sales.service";
 import { open as openShift } from "../modules/shifts/shifts.service";
 import { loadAccess } from "../modules/users/access.service";
 import { db } from "./client";
 import { PARTITIONED_TABLES } from "./partitioned-tables";
-import { branches, roles, shifts, terminals, userBranches, userRoles, users } from "./schema";
+import {
+  branches,
+  creditAccounts,
+  customers,
+  roles,
+  shifts,
+  terminals,
+  userBranches,
+  userRoles,
+  users,
+} from "./schema";
 import { seedNumberSeries } from "./seed";
 
+/** One seed cashier per branch: a cashier holds one open shift at a time. */
 const SEED_USERNAME = "history-seed";
 const SEED_TERMINAL = "HIST";
 const MAX_DAYS = 400;
@@ -51,6 +66,8 @@ const UNIT_MILLI = 1000;
 /** Quantity follows the weekday (busier towards the weekend), so forecasts see a pattern. */
 const WEEKDAY_UNITS = [3, 1, 1, 2, 2, 3, 4] as const;
 const WEEK = WEEKDAY_UNITS.length;
+const DEFAULT_CREDIT_BILLS = 3;
+const YEAR_MONTH_LENGTH = 7;
 
 export interface HistoryOptions {
   readonly branch: string;
@@ -58,6 +75,10 @@ export interface HistoryOptions {
   readonly skus?: readonly string[];
   readonly perDay?: number;
   readonly now?: Date;
+  /** A customer (id or phone) with an active credit account: bills of last month on credit. */
+  readonly creditCustomer?: string;
+  /** How many credit bills (default 3). */
+  readonly creditBills?: number;
 }
 
 export interface HistoryResult {
@@ -65,6 +86,8 @@ export interface HistoryResult {
   readonly from: string;
   readonly to: string;
   readonly sales: number;
+  /** Bills put on the credit customer's account, all in the previous month. */
+  readonly creditSales: number;
   readonly variants: number;
   readonly forecastVariants: number;
 }
@@ -80,17 +103,18 @@ async function findBranch(codeOrId: string) {
 }
 
 /** The seed cashier and its counter in the branch, created once. */
-async function seedCashier(branchId: string) {
+async function seedCashier(branchId: string, branchCode: string) {
+  const username = `${SEED_USERNAME}-${branchCode.toLowerCase()}`;
   return db.transaction(async (tx) => {
     const [cashierRole] = await tx.select().from(roles).where(eq(roles.key, "cashier"));
     if (!cashierRole) throw new Error("Run pnpm db:seed first (no cashier role)");
-    const [existing] = await tx.select().from(users).where(eq(users.username, SEED_USERNAME));
+    const [existing] = await tx.select().from(users).where(eq(users.username, username));
     const user =
       existing ??
       (
         await tx
           .insert(users)
-          .values({ id: newId(), type: "staff", name: "History seed", username: SEED_USERNAME })
+          .values({ id: newId(), type: "staff", name: "History seed", username })
           .returning()
       )[0];
     if (!user) throw new Error("Could not create the seed cashier");
@@ -160,6 +184,24 @@ async function ensureShift(context: AuthedContext, terminalId: string): Promise<
   });
 }
 
+/** The credit customer (merged customers resolve to the survivor); it needs an active account. */
+async function creditCustomerId(idOrPhone: string): Promise<string> {
+  const isId = /^[0-9a-f-]{36}$/i.test(idOrPhone); // a UUID, else a phone number
+  const [row] = await db
+    .select({ id: customers.id, mergedIntoId: customers.mergedIntoId })
+    .from(customers)
+    .where(isId ? eq(customers.id, idOrPhone) : eq(customers.phone, idOrPhone));
+  const id = row?.mergedIntoId ?? row?.id;
+  if (!id) throw new Error(`No customer ${idOrPhone}`);
+  const [account] = await db
+    .select({ status: creditAccounts.status })
+    .from(creditAccounts)
+    .where(eq(creditAccounts.customerId, id));
+  if (account?.status !== "active")
+    throw new Error("The credit customer has no active credit account");
+  return id;
+}
+
 /** The variants to sell: the SKUs asked for, else the first few sellable ones of the shop. */
 function pickItems(items: PosCatalogDto["items"], skus: readonly string[] | undefined) {
   if (skus && skus.length > 0) {
@@ -195,7 +237,7 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
       ),
     Promise.resolve(),
   );
-  const { user, terminal } = await seedCashier(branch.id);
+  const { user, terminal } = await seedCashier(branch.id, branch.code);
   const context = await contextFor(user, branch.id, terminal.id);
   await ensureShift(context, terminal.id);
   const shop = await posCatalog(context);
@@ -203,6 +245,23 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
   if (items.length === 0) throw new Error("The branch has nothing to sell");
 
   const days = Array.from({ length: options.days }, (_, index) => addBusinessDays(from, index));
+  const creditCustomer = options.creditCustomer
+    ? await creditCustomerId(options.creditCustomer)
+    : null;
+  const lastMonth = addBusinessDays(`${today.slice(0, YEAR_MONTH_LENGTH)}-01`, -1).slice(
+    0,
+    YEAR_MONTH_LENGTH,
+  );
+  const creditDays = new Set(
+    creditCustomer
+      ? days
+          .filter((day) => day.startsWith(lastMonth))
+          .slice(0, options.creditBills ?? DEFAULT_CREDIT_BILLS)
+      : [],
+  );
+  if (creditCustomer && creditDays.size === 0) {
+    throw new Error("No seeded day falls in the previous month: seed more --days");
+  }
   const sold = await days.reduce<Promise<number>>(async (counted, day) => {
     const total = await counted;
     const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
@@ -215,24 +274,30 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
         variantId: item.variantId,
         qtyMilli: (WEEKDAY_UNITS[weekday % WEEK] ?? 1) * UNIT_MILLI,
       }));
+      const onCredit = bill === 0 && creditDays.has(day) ? creditCustomer : null;
       const priced = priceCart(
         {
           branchId: branch.id,
           channel: "pos",
           at: soldAt.toISOString(),
-          customerId: null,
+          customerId: onCredit,
           lines,
           payments: [],
           couponCodes: [],
         },
-        { items: shop.items, promotions: shop.promotions, coupons: [], customer: null },
+        {
+          items: shop.items,
+          promotions: shop.promotions,
+          coupons: [],
+          customer: onCredit ? await posCustomer(context, onCredit) : null,
+        },
         shop.rules,
       );
       const body = createSaleBodySchema.parse({
         id: newId(),
-        customerId: null,
+        customerId: onCredit,
         lines,
-        payments: [{ method: "cash", amountPaisa: priced.totals.totalPaisa }],
+        payments: [{ method: onCredit ? "credit" : "cash", amountPaisa: priced.totals.totalPaisa }],
         couponCodes: [],
         expectedTotalPaisa: priced.totals.totalPaisa,
       });
@@ -249,6 +314,7 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
     from,
     to,
     sales: sold,
+    creditSales: creditDays.size,
     variants: items.length,
     forecastVariants: forecast.variants,
   };
@@ -265,7 +331,7 @@ if (invokedDirectly) {
   const branch = argument("branch");
   if (!branch) {
     console.error(
-      "Usage: pnpm db:seed:history --branch <code|id> [--days 56] [--skus A,B] [--per-day 2]",
+      "Usage: pnpm db:seed:history --branch <code|id> [--days 56] [--skus A,B] [--per-day 2] [--credit-customer <phone|id>] [--credit-bills 3]",
     );
     process.exit(1);
   }
@@ -278,6 +344,8 @@ if (invokedDirectly) {
     days: Number(argument("days") ?? DEFAULT_DAYS),
     perDay: Number(argument("per-day") ?? DEFAULT_PER_DAY),
     ...(skus ? { skus } : {}),
+    ...(argument("credit-customer") ? { creditCustomer: argument("credit-customer") ?? "" } : {}),
+    ...(argument("credit-bills") ? { creditBills: Number(argument("credit-bills")) } : {}),
   }).then(
     (result) => {
       console.warn(JSON.stringify(result));

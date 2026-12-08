@@ -528,6 +528,9 @@ function orderDto(
       unitPricePaisa: item.unitPricePaisa,
       lineTotalPaisa: item.lineTotalPaisa,
       substitution: item.substitution ?? order.substitutionPreference,
+      substitute: item.substituteVariantId
+        ? { variantId: item.substituteVariantId, name: names.get(item.substituteVariantId) ?? "" }
+        : null,
       deliveredQtyMilli: problems?.lines.get(item.id)?.delivered ?? null,
       reportableQtyMilli: problems?.lines.get(item.id)?.reportable ?? 0,
       fresh: problems?.lines.get(item.id)?.fresh ?? false,
@@ -547,6 +550,7 @@ function orderDto(
     trackingUrl: trackUrl(order.id),
     scheduleId: order.scheduleId,
     problemWindow: problems?.window ?? null,
+    deliveredAt: order.deliveredAt?.toISOString() ?? null,
   };
 }
 
@@ -557,10 +561,13 @@ export async function orderOf(customerId: string, orderId: string): Promise<Stor
   const [branch] = (await storeRepository.activeBranches(db)).filter(
     (row) => row.id === found.order.branchId,
   );
-  const facts = await storeRepository.variantFacts(
-    db,
-    found.items.map((item) => item.variantId),
-  );
+  const facts = await storeRepository.variantFacts(db, [
+    ...new Set(
+      found.items.flatMap((item) =>
+        item.substituteVariantId ? [item.variantId, item.substituteVariantId] : [item.variantId],
+      ),
+    ),
+  ]);
   const slotRow = found.order.slotId
     ? await storeRepository.findSlot(db, found.order.slotId)
     : undefined;
@@ -765,10 +772,13 @@ export async function reorder(context: AuthedContext, orderId: string): Promise<
   const customerId = await customerOf(context);
   const found = await storeRepository.findOrder(db, orderId);
   if (!found || found.order.customerId !== customerId) throw notFound("Order");
-  const facts = await storeRepository.variantFacts(
-    db,
-    found.items.map((item) => item.variantId),
-  );
+  const facts = await storeRepository.variantFacts(db, [
+    ...new Set(
+      found.items.flatMap((item) =>
+        item.substituteVariantId ? [item.variantId, item.substituteVariantId] : [item.variantId],
+      ),
+    ),
+  ]);
   const lines = new Map<string, number>();
   for (const item of found.items) {
     if (!facts.get(item.variantId)?.isOnline) continue;

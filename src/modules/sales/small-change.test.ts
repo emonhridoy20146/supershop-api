@@ -247,7 +247,7 @@ describe("e-receipts (POS-33, D-195)", () => {
     expect(opened.status, JSON.stringify(opened.body)).toBe(201);
     expect(opened.body.data).toMatchObject({
       status: "open",
-      path: expect.stringMatching(/^\/c\//),
+      path: expect.stringMatching(/^\/rc\//),
     });
     const token = opened.body.data.token as string;
     const [stored] = await db

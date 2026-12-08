@@ -36,7 +36,7 @@ import {
 } from "../inventory/scope";
 import { reorderCandidates } from "../insights/reorder";
 import { getSetting } from "../org/settings.service";
-import { supplierRefs, userRefs, variantRefs } from "./common";
+import { supplierRefs, userRefs, variantUnitRefs } from "./common";
 import * as repository from "./order-proposals.repository";
 import { proposeLine, type ProposalSettings } from "./proposal-math";
 import * as orders from "./purchase-orders.service";
@@ -120,7 +120,7 @@ async function dtos(
       ...lines.map((line) => line.decidedBy),
     ]),
     withLines
-      ? variantRefs(database, [...new Set(lines.map((line) => line.variantId))])
+      ? variantUnitRefs(database, [...new Set(lines.map((line) => line.variantId))])
       : new Map(),
     repository.orderNumbers(
       database,
@@ -152,7 +152,13 @@ async function dtos(
       lines: withLines
         ? shown.map((line) => ({
             lineNo: line.lineNo,
-            variant: refs.get(line.variantId) ?? { id: line.variantId, sku: "", name: "" },
+            variant: refs.get(line.variantId) ?? {
+              id: line.variantId,
+              sku: "",
+              name: "",
+              unitCode: "",
+              saleType: "piece" as const,
+            },
             supplier: line.supplierId ? (suppliers.get(line.supplierId) ?? null) : null,
             onHandMilli: line.onHandMilli,
             onOrderMilli: line.onOrderMilli,
