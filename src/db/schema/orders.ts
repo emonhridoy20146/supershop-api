@@ -13,6 +13,9 @@ import {
   ORDER_SCHEDULE_FREQUENCIES,
   ORDER_SCHEDULE_RUN_OUTCOMES,
   ORDER_SCHEDULE_STATUSES,
+  ORDER_PROBLEM_KINDS,
+  ORDER_PROBLEM_REMEDIES,
+  ORDER_PROBLEM_STATUSES,
   type GeoPoint,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
@@ -273,6 +276,12 @@ export const orders = pgTable(
     onlinePayBy: timestamptz(),
     /** Staff who keyed a phone, WhatsApp or Facebook order (ONL-12). */
     enteredBy: uuid().references(() => users.id, restrict),
+    /**
+     * ONL-24 (D-207): a replacement for an order problem — the original order, and the store
+     * credit (given back by the problem's return) the replacement's sale spends first.
+     */
+    replacementOfId: uuid().references((): AnyPgColumn => orders.id, restrict),
+    replacementCreditPaisa: paisaColumn().notNull().default(0),
     /** ONL-15 (D-172): HMAC of the customer's delivery code, and wrong tries so far. */
     deliveryOtpHash: text(),
     deliveryOtpAttempts: smallint().notNull().default(0),
@@ -620,5 +629,77 @@ export const productAffinities = pgTable(
     primaryKey({ columns: [t.productId, t.relatedProductId] }),
     index("product_affinities_related_idx").on(t.relatedProductId),
     check("product_affinities_pair_ck", sql`${t.productId} <> ${t.relatedProductId}`),
+  ],
+);
+
+export const orderProblemKind = pgEnum("order_problem_kind", ORDER_PROBLEM_KINDS);
+export const orderProblemRemedy = pgEnum("order_problem_remedy", ORDER_PROBLEM_REMEDIES);
+export const orderProblemStatus = pgEnum("order_problem_status", ORDER_PROBLEM_STATUSES);
+
+/**
+ * ONL-24 (D-207): a customer's "report a problem" on a delivered order. Approval takes the
+ * goods back through a sale return (refund, wallet credit, or store credit spent by a
+ * replacement order).
+ */
+export const orderProblems = pgTable(
+  "order_problems",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    customerId: uuid()
+      .notNull()
+      .references(() => customers.id, restrict),
+    status: orderProblemStatus().notNull().default("open"),
+    requestedRemedy: orderProblemRemedy().notNull(),
+    remedy: orderProblemRemedy(),
+    note: text().notNull(),
+    fresh: boolean().notNull(),
+    windowEndsAt: timestamptz().notNull(),
+    saleReturnId: uuid(),
+    replacementOrderId: uuid().references((): AnyPgColumn => orders.id, restrict),
+    resolutionNote: text(),
+    resolvedAt: timestamptz(),
+    resolvedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("order_problems_order_id_idx").on(t.orderId),
+    index("order_problems_branch_status_idx").on(t.branchId, t.status, t.createdAt),
+    index("order_problems_customer_id_idx").on(t.customerId),
+    index("order_problems_replacement_order_id_idx").on(t.replacementOrderId),
+    index("order_problems_resolved_by_idx").on(t.resolvedBy),
+    check(
+      "order_problems_resolution_ck",
+      sql`(${t.status} = 'open') = (${t.resolvedAt} is null) and (${t.status} = 'approved') = (${t.remedy} is not null)`,
+    ),
+  ],
+);
+
+export const orderProblemLines = pgTable(
+  "order_problem_lines",
+  {
+    problemId: uuid()
+      .notNull()
+      .references(() => orderProblems.id, restrict),
+    itemId: uuid()
+      .notNull()
+      .references(() => orderItems.id, restrict),
+    kind: orderProblemKind().notNull(),
+    qtyMilli: milliColumn().notNull(),
+    approvedQtyMilli: milliColumn(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.problemId, t.itemId] }),
+    index("order_problem_lines_item_id_idx").on(t.itemId),
+    check(
+      "order_problem_lines_qty_ck",
+      sql`${t.qtyMilli} > 0 and (${t.approvedQtyMilli} is null or ${t.approvedQtyMilli} between 0 and ${t.qtyMilli})`,
+    ),
   ],
 );

@@ -603,7 +603,11 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
     }
   };
   const first = price(points);
-  const due = first.totals.balanceDuePaisa;
+  // ONL-24 (D-207): a replacement spends the store credit its problem's return gave first.
+  const replacementCredit = Math.min(first.totals.balanceDuePaisa, order.replacementCreditPaisa);
+  const credits: CartPayment[] =
+    replacementCredit > 0 ? [{ method: "store_credit", amountPaisa: replacementCredit }] : [];
+  const due = subtractPaisa(paisa(first.totals.balanceDuePaisa), paisa(replacementCredit));
   // ONL-14 (D-170): what was paid online pays first; anything more is cash on delivery.
   const prepaid =
     order.paymentMethod === "online"
@@ -612,6 +616,7 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
   const rest = subtractPaisa(paisa(due), paisa(prepaid));
   const payments: CartPayment[] = [
     ...points,
+    ...credits,
     ...(prepaid > 0 ? [{ method: "online" as const, amountPaisa: prepaid }] : []),
     ...(rest > 0
       ? [
@@ -1658,6 +1663,80 @@ export async function createStaffOrder(
     await payLinks.deliver(order, {}, now);
   }
   return { order: await orderDto(order), created: true };
+}
+
+/**
+ * ONL-24 (D-207): a replacement for an approved order problem, placed in the caller's
+ * transaction — same customer, branch, address and way of fulfilment, no delivery fee or zone
+ * minimum. Its sale spends `creditPaisa` of the store credit the problem's return gave first;
+ * anything more is cash on delivery.
+ */
+export async function placeReplacement(
+  tx: Tx,
+  context: AuthedContext,
+  input: {
+    readonly original: OrderRow;
+    readonly lines: readonly { readonly variantId: string; readonly qtyMilli: number }[];
+    readonly slotId?: string | undefined;
+    readonly slotDate?: string | undefined;
+    readonly creditPaisa: number;
+  },
+): Promise<{ id: string; number: string }> {
+  const { original } = input;
+  const now = new Date();
+  if (input.slotId) await storeRepository.lockSlot(tx, input.slotId);
+  const customer = await customerForStaffOrder(tx, context, { customerId: original.customerId });
+  const body: CheckoutInput = {
+    branchId: original.branchId,
+    fulfilment: original.fulfilment,
+    address: (original.address as StoreAddress | null) ?? undefined,
+    slotId: input.slotId,
+    slotDate: input.slotDate,
+    paymentMethod: "cod",
+    couponCodes: [],
+    pointsToRedeem: 0,
+    note: `Replacement for order ${original.number}`,
+    contactName: original.contactName,
+    lines: input.lines,
+    replacement: true,
+  };
+  const { quote, priced, zone, slot } = await evaluate(tx, context, customer.id, body, now);
+  if (!quote.canPlace || !priced) {
+    throw ruleError(BUSINESS_RULES.CHECKOUT_BLOCKED, "The replacement cannot be placed as it is", {
+      problems: quote.problems,
+    });
+  }
+  const id = newId();
+  const number = await issueNumber(tx, {
+    branchId: original.branchId,
+    docType: "online_order",
+    businessDate: businessDateOf(now),
+  });
+  await placeOrder(tx, {
+    id,
+    number,
+    input: body,
+    customer,
+    priced,
+    quote,
+    zone,
+    slot,
+    now,
+    enteredBy: context.actor.id,
+    source: original.source,
+  });
+  await ordersRepository.updateOrder(tx, id, {
+    replacementOfId: original.id,
+    replacementCreditPaisa: input.creditPaisa,
+  });
+  await audit.record(tx, context, {
+    action: "order.placed",
+    entityType: "order",
+    entityId: id,
+    branchId: original.branchId,
+    after: { number, totalPaisa: quote.totalPaisa, replacementOf: original.number },
+  });
+  return { id, number };
 }
 
 // ---------------------------------------------------------------------------------------------

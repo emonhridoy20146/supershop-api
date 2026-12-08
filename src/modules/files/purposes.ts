@@ -59,6 +59,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["store.account"],
     image: { maxWidth: 2400, maxHeight: 2400 },
   },
+  // ONL-24 (D-207): a customer's photo of a problem with a delivered order, from the app.
+  order_problem_photo: {
+    maxBytes: FILE_PURPOSE_LIMITS.order_problem_photo.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.order_problem_photo.visibility,
+    accepts: ["jpeg", "png", "webp"],
+    uploadAnyOf: ["store.order"],
+    image: { maxWidth: 1600, maxHeight: 1600 },
+  },
   // PAY-11 (D-203): what accounts send the acquirer to answer a payment dispute.
   dispute_evidence: {
     maxBytes: FILE_PURPOSE_LIMITS.dispute_evidence.maxBytes,
@@ -137,4 +145,6 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   credit_transfer_claim: "credit.transfer.verify",
   // PAY-11 (D-203): dispute evidence, for staff who see online payments.
   payment_dispute: "payment_gateway.view",
+  // ONL-24 (D-207): problem photos, for staff who see orders.
+  order_problem: "order.view",
 };

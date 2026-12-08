@@ -272,6 +272,11 @@ export async function writeReturn(
     readonly counter: ReturnCounter;
     /** Cash on delivery of the sale not yet collected (online orders). */
     readonly codDuePaisa: number;
+    /**
+     * ONL-24 (D-207): an approved order problem report — staff approval stands for the return
+     * window and refund-channel approvals; `allToStoreCredit` sends the money to the wallet.
+     */
+    readonly problem?: { readonly allToStoreCredit: boolean };
   },
 ): Promise<void> {
   const { branchId, saleId, body } = input;
@@ -289,7 +294,7 @@ export async function writeReturn(
     today,
     windowDays: await getSetting("sales.returnWindowDays", branchId, tx),
   });
-  if (window.needsApproval) {
+  if (window.needsApproval && !input.problem) {
     if (!body.approvalId) {
       throw ruleError(BUSINESS_RULES.RETURN_WINDOW, "This sale is past the return window", {
         daysSinceSale: window.daysSinceSale,
@@ -420,11 +425,13 @@ export async function writeReturn(
     creditBalancePaisa: account ? account.balancePaisa : null,
     codDuePaisa: input.codDuePaisa,
     nonCashRefundTo: refundChannel,
+    allToStoreCredit: input.problem?.allToStoreCredit ?? false,
     cashRoundingStepPaisa: await getSetting("sales.cashRoundingStepPaisa", branchId, tx),
   });
   // D-159 (Q-PR6): MFS, card and bank money goes back the branch's way unless a manager approves
   // another (the same approval may also cover the return window).
   if (
+    !input.problem &&
     refundChannel !== defaultChannel &&
     plan.refunds.some((refund) => ELECTRONIC_METHODS.has(refund.againstMethod))
   ) {

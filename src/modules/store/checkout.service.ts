@@ -188,6 +188,8 @@ export interface CheckoutInput {
   readonly substitutionPreference?: SubstitutionPreference | undefined;
   /** ONL-21 (default scheduled) */
   readonly speed?: DeliverySpeed | undefined;
+  /** ONL-24 (D-207): a replacement for an order problem — no delivery fee, no zone minimum. */
+  readonly replacement?: boolean;
 }
 
 interface Evaluation {
@@ -389,8 +391,10 @@ export async function evaluate(
     // Orders take no manual discounts, whoever keys them.
     userId: context.actor.type === "customer" ? context.actor.id : null,
   });
-  const charges = zone ? [await deliveryCharge(zone.id, feePaisa, database)] : [];
-  if (courierFee !== null) {
+  if (input.replacement) feePaisa = 0;
+  const charges =
+    zone && !input.replacement ? [await deliveryCharge(zone.id, feePaisa, database)] : [];
+  if (courierFee !== null && !input.replacement) {
     charges.push(await deliveryCharge(input.branchId, courierFee, database, COURIER_CHARGE_NAME));
   }
   const priceWith = (payments: CartPayment[]): PricingResult =>
@@ -438,7 +442,7 @@ export async function evaluate(
     );
   }
   const itemsNet = subtractPaisa(paisa(priced.totals.netPaisa), paisa(priced.totals.chargesPaisa));
-  if (zone && itemsNet < zone.minOrderPaisa) {
+  if (zone && !input.replacement && itemsNet < zone.minOrderPaisa) {
     add("below_minimum", `Orders to ${zone.name} must be at least the zone's minimum`);
   }
 

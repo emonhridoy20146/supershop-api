@@ -254,6 +254,7 @@ import {
   featuredProductsRouter,
 } from "./modules/store/storefront.routes";
 import { ordersRouter, publicOrderTrackingRouter } from "./modules/orders/orders.routes";
+import { orderProblemsRouter } from "./modules/orders/order-problems.routes";
 import {
   creditAccountsRouter,
   creditProvisionsRouter,
@@ -421,6 +422,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/fiscal", fiscalRouter);
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
+  app.use("/api/v1/order-problems", orderProblemsRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);
   app.use("/api/v1/delivery-slots", deliverySlotsRouter);
   app.use("/api/v1/banners", bannersRouter);

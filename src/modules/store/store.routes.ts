@@ -1,4 +1,5 @@
 import {
+  reportOrderProblemBodySchema,
   cancelCreditMandateBodySchema,
   createCreditMandateBodySchema,
   createCreditTransferClaimBodySchema,
@@ -28,6 +29,7 @@ import { storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
+import * as orderProblems from "../orders/order-problems.service";
 import { storeTiers } from "../crm/tiers.service";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
@@ -295,6 +297,34 @@ storeRouter.post(
     const customerId = await checkout.customerOf(context);
     await cancelByCustomer(context, customerId, params.id);
     res.json({ data: await checkout.orderOf(customerId, params.id) });
+  },
+);
+
+// ONL-24 (D-207): "Report a problem" with a delivered order, and where each report stands.
+storeRouter.get(
+  "/orders/:id/problems",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(orderSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderSchemas);
+    const customerId = await checkout.customerOf(authedCtx(req));
+    res.json({ data: await orderProblems.ofOrder(customerId, params.id) });
+  },
+);
+
+const reportProblemSchemas = { params: idParamSchema, body: reportOrderProblemBodySchema };
+storeRouter.post(
+  "/orders/:id/problems",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(reportProblemSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, reportProblemSchemas);
+    const context = authedCtx(req);
+    const customerId = await checkout.customerOf(context);
+    const result = await orderProblems.report(context, customerId, params.id, body);
+    res.status(result.created ? 201 : 200).json({ data: result.problem });
   },
 );
 
