@@ -9,6 +9,7 @@ import {
 } from "../modules/service/tickets.service";
 import { alertAuthorityNotices } from "../modules/service/recalls.service";
 import { remindDeadlines as remindConsumerCases } from "../modules/service/consumer-cases.service";
+import { chargeRent as chargeInvestorRent } from "../modules/franchise/investors.service";
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
@@ -472,6 +473,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       breached: await alertTicketBreaches(),
       statutory: await alertStatutoryComplaints(),
     }),
+  },
+  {
+    name: "investor-rent",
+    label: "Investor store rent",
+    description:
+      "Every day, charges each investor store agreement's monthly rent to the investor once per month, prorated for the days the agreement runs that month (FRN-04).",
+    schedule: "20 1 * * *",
+    retryLimit: 2,
+    run: async () => ({ charged: await chargeInvestorRent() }),
   },
   {
     name: "service-deadlines",

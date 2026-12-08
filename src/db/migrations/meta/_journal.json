@@ -1100,6 +1100,13 @@
       "when": 1796761187063,
       "tag": "0156_svc_statutory_cases",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1796763295750,
+      "tag": "0157_investor_stores",
+      "breakpoints": true
     }
   ]
 }

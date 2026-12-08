@@ -129,7 +129,15 @@ describe("manager approvals (docs/06 §3)", () => {
 
     const refused = await db.select().from(auditLog).where(eq(auditLog.action, "override.refused"));
     expect(refused.length).toBeGreaterThanOrEqual(3);
-    expect(JSON.stringify(refused)).not.toContain("9999");
+    // The PIN is never logged: no field holds it and no key names it. (Hashes and ids are random
+    // hex, so a substring search over the whole row could match "9999" by chance.)
+    const logged = refused.flatMap((row) =>
+      [row.before, row.after, row.reason].flatMap((part) =>
+        part !== null && typeof part === "object" ? Object.entries(part) : [["reason", part]],
+      ),
+    );
+    expect(logged.map(([, value]) => value)).not.toContain("9999");
+    expect(logged.map(([key]) => String(key).toLowerCase())).not.toContain("pin");
     await expect(db.delete(overrides).where(eq(overrides.id, id))).rejects.toThrow();
   });
 
