@@ -124,7 +124,7 @@ import {
   displayPlaysRouter,
   signageScreensRouter,
 } from "./modules/display/display-ads.routes";
-import { adBookingsRouter } from "./modules/display/ad-bookings.routes";
+import { adBillsRouter, adBookingsRouter } from "./modules/display/ad-bookings.routes";
 import { allocationPlansRouter } from "./modules/purchasing/allocation-plans.routes";
 import { promotionFundersRouter } from "./modules/promotions/promotion-funders.routes";
 import { customerGroupsRouter, customersRouter } from "./modules/customers/customers.routes";
@@ -421,6 +421,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/display-playlists", displayPlaylistsRouter);
   app.use("/api/v1/display-plays", displayPlaysRouter);
   app.use("/api/v1/ad-bookings", adBookingsRouter);
+  app.use("/api/v1/ad-bills", adBillsRouter);
   app.use("/api/v1/signage-screens", signageScreensRouter);
   app.use("/api/v1/credit-month-invoices", creditMonthInvoicesRouter);
   app.use("/api/v1/credit-transfer-claims", creditTransferClaimsRouter);

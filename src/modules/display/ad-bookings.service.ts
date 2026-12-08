@@ -166,6 +166,15 @@ async function visible(
   return row;
 }
 
+/** ADS-02: a booking the caller may see (404 otherwise), for its proof of play and bills. */
+export async function findVisible(
+  context: AuthedContext,
+  database: DbOrTx,
+  id: string,
+): Promise<BookingRow> {
+  return visible(context, database, await repository.findBooking(database, id));
+}
+
 export async function get(context: AuthedContext, id: string): Promise<AdBookingDto> {
   const row = await repository.findListRow(db, id);
   await visible(context, db, row);

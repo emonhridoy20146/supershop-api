@@ -33,6 +33,9 @@ import {
   portalPromotionResultsQuerySchema,
   portalScorecardQuerySchema,
   portalSellThroughQuerySchema,
+  adBillListQuerySchema,
+  adPerformanceQuerySchema,
+  supplierAdBookingListQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
@@ -42,6 +45,7 @@ import { sendStoredFile } from "../../lib/send-file";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import * as ads from "./ads.service";
 import * as portalBills from "./bills.service";
 import * as collaboration from "./collaboration.service";
 import * as deductions from "./deductions.service";
@@ -770,4 +774,40 @@ supplierPortalRouter.get(
 
 supplierPortalRouter.get("/order-plan", insightAccess, async (req, res) => {
   res.json({ data: await insights.orderPlan(authedCtx(req)) });
+});
+
+// ADS-02 (D-225): the supplier's ad bookings, their proof of play and bills.
+const adListSchemas = { query: supplierAdBookingListQuerySchema };
+supplierPortalRouter.get("/ad-bookings", validate(adListSchemas), async (req, res) => {
+  const { query } = input(req, adListSchemas);
+  const { rows, total } = await ads.bookings(authedCtx(req), query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+supplierPortalRouter.get("/ad-bookings/:id", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  res.json({ data: await ads.booking(authedCtx(req), params.id) });
+});
+
+const adPerformanceSchemas = { params: idParamSchema, query: adPerformanceQuerySchema };
+supplierPortalRouter.get(
+  "/ad-bookings/:id/performance",
+  validate(adPerformanceSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, adPerformanceSchemas);
+    res.json({ data: await ads.performance(authedCtx(req), params.id, query) });
+  },
+);
+
+const adBillSchemas = { query: adBillListQuerySchema };
+supplierPortalRouter.get("/ad-bills", validate(adBillSchemas), async (req, res) => {
+  const { query } = input(req, adBillSchemas);
+  const { rows, total } = await ads.billList(authedCtx(req), query);
+  res.json({ data: rows, meta: listMeta(query, total) });
+});
+
+supplierPortalRouter.get("/ad-bills/:id/pdf", validate(idSchemas), async (req, res) => {
+  const { params } = input(req, idSchemas);
+  const pdf = await ads.billPdf(authedCtx(req), params.id);
+  sendPdf(res, pdf.bytes, pdf.fileName);
 });

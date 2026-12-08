@@ -1,4 +1,8 @@
 import {
+  adBillListQuerySchema,
+  adPerformanceQuerySchema,
+  cancelAdBillBodySchema,
+  createAdBillBodySchema,
   adBookingListQuerySchema,
   cancelAdBookingBodySchema,
   confirmAdBookingBodySchema,
@@ -8,9 +12,11 @@ import {
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
+import { sendPdf } from "../../lib/pdf";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { input, validate } from "../../middleware/validate";
+import * as adBills from "./ad-bills.service";
 import * as adBookings from "./ad-bookings.service";
 
 const HTTP_OK = 200;
@@ -85,5 +91,78 @@ adBookingsRouter.post(
   async (req, res) => {
     const { params, body } = input(req, cancelSchemas);
     res.json({ data: await adBookings.cancel(authedCtx(req), params.id, body) });
+  },
+);
+
+/** ADS-02 (D-225): proof of play of a booking, by day and branch, against its promise. */
+const performanceSchemas = { params: idParamSchema, query: adPerformanceQuerySchema };
+adBookingsRouter.get(
+  "/:id/performance",
+  requirePermission("ad_booking.view"),
+  validate(performanceSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, performanceSchemas);
+    res.json({ data: await adBills.performance(authedCtx(req), params.id, query) });
+  },
+);
+
+/** ADS-02 (D-225): bill what the booking delivered so far (a tax invoice to the supplier). */
+const billSchemas = { params: idParamSchema, body: createAdBillBodySchema };
+adBookingsRouter.post(
+  "/:id/bills",
+  requirePermission("ad_booking.bill"),
+  validate(billSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, billSchemas);
+    const { bill, created } = await adBills.createBill(authedCtx(req), params.id, body);
+    res.status(created ? HTTP_CREATED : HTTP_OK).json({ data: bill });
+  },
+);
+
+/** /api/v1/ad-bills — ad bills to suppliers (ADS-02, D-225). */
+export const adBillsRouter: Router = Router();
+adBillsRouter.use(requireAuth());
+
+const billListSchemas = { query: adBillListQuerySchema };
+adBillsRouter.get(
+  "/",
+  requirePermission("ad_booking.view"),
+  validate(billListSchemas),
+  async (req, res) => {
+    const { query } = input(req, billListSchemas);
+    const result = await adBills.listBills(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
+
+adBillsRouter.get(
+  "/:id",
+  requirePermission("ad_booking.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await adBills.getBill(authedCtx(req), params.id) });
+  },
+);
+
+adBillsRouter.get(
+  "/:id/pdf",
+  requirePermission("ad_booking.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    const pdf = await adBills.billPdf(authedCtx(req), params.id);
+    sendPdf(res, pdf.bytes, pdf.fileName);
+  },
+);
+
+const cancelBillSchemas = { params: idParamSchema, body: cancelAdBillBodySchema };
+adBillsRouter.post(
+  "/:id/cancel",
+  requirePermission("ad_booking.bill"),
+  validate(cancelBillSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, cancelBillSchemas);
+    res.json({ data: await adBills.cancelBill(authedCtx(req), params.id, body) });
   },
 );

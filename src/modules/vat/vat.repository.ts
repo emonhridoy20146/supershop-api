@@ -34,6 +34,7 @@ function salesRegisterSql(scope: VatScope): SQL {
   const saleBranch = branchFilter(sql`s.branch_id`, scope.branchIds);
   const returnBranch = branchFilter(sql`r.branch_id`, scope.branchIds);
   const transferBranch = branchFilter(sql`t.from_branch_id`, scope.branchIds);
+  const adBillBranch = branchFilter(sql`ab.branch_id`, scope.branchIds);
   return sql`
     select 'sale' as kind, s.id as document_id, s.invoice_no as document_number,
       null::text as original_invoice_no, s.business_date::text as business_date, s.branch_id,
@@ -74,7 +75,24 @@ function salesRegisterSql(scope: VatScope): SQL {
     where t.invoice_no is not null
       and t.dispatch_date between ${scope.from}::date and ${scope.to}::date and ${transferBranch}
     group by t.id, t.invoice_no, t.dispatch_date, t.from_branch_id, be.is_default, be.name, be.bin,
-      bz.name, bz.bin, ti.vat_rate_bp`;
+      bz.name, bz.bin, ti.vat_rate_bp
+    union all
+    -- ADS-02 (D-225): advertising service billed to suppliers (Mushak-6.3), and cancellations.
+    select 'sale', ab.id, ab.number, null::text, ab.business_date::text, ab.branch_id,
+      sp.name, sp.bin, ab.vat_rate_bp, false,
+      ab.net_paisa::bigint, ab.vat_paisa::bigint, ab.total_paisa::bigint
+    from ad_booking_bills ab
+    join suppliers sp on sp.id = ab.supplier_id
+    where ab.business_date between ${scope.from}::date and ${scope.to}::date and ${adBillBranch}
+    union all
+    select 'return', ab.id, ab.number, ab.number, ab.cancel_business_date::text, ab.branch_id,
+      sp.name, sp.bin, ab.vat_rate_bp, false,
+      -ab.net_paisa::bigint, -ab.vat_paisa::bigint, -ab.total_paisa::bigint
+    from ad_booking_bills ab
+    join suppliers sp on sp.id = ab.supplier_id
+    where ab.status = 'cancelled'
+      and ab.cancel_business_date between ${scope.from}::date and ${scope.to}::date
+      and ${adBillBranch}`;
 }
 
 /** Posted receipts positive, posted purchase returns negative. */

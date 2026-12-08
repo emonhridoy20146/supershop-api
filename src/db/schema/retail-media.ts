@@ -6,6 +6,7 @@
  * trigger).
  */
 import {
+  AD_BILL_STATUSES,
   AD_BOOKING_STATUSES,
   AD_EVENT_KINDS,
   AD_PLACEMENTS,
@@ -29,6 +30,7 @@ import {
 import { products } from "./catalog";
 import { createdAt, id, paisaColumn, restrict, timestamptz, updatedAt } from "./columns";
 import { displayPlaylists } from "./display-ads";
+import { journalEntries } from "./accounting";
 import { files } from "./files";
 import { branches } from "./org";
 import { suppliers } from "./suppliers";
@@ -42,6 +44,7 @@ export const adBookingStatus = pgEnum("ad_booking_status", AD_BOOKING_STATUSES);
 export const adPricing = pgEnum("ad_pricing", AD_PRICING);
 export const sponsoredSlot = pgEnum("sponsored_slot", SPONSORED_SLOTS);
 export const adEventKind = pgEnum("ad_event_kind", AD_EVENT_KINDS);
+export const adBillStatus = pgEnum("ad_bill_status", AD_BILL_STATUSES);
 
 export const adBookings = pgTable(
   "ad_bookings",
@@ -213,5 +216,72 @@ export const adEvents = pgTable(
     index("ad_events_product_idx").on(t.productId),
     uniqueIndex("ad_events_click_uq").on(t.impressionId),
     check("ad_events_click_ck", sql`(${t.kind}::text = 'click') = (${t.impressionId} is not null)`),
+  ],
+);
+
+/**
+ * ADS-02 (D-225): a tax invoice (Mushak-6.3) to the supplier for an ad, set against what the shop
+ * owes it: net to supplier income plus output VAT. Bills of a booking follow one another
+ * (`units_from` is the last bill's `units_to`); only the latest may be cancelled, which reverses
+ * its journal and supplier-ledger rows and shows in the VAT sales register as a return.
+ */
+export const adBookingBills = pgTable(
+  "ad_booking_bills",
+  {
+    id: id(),
+    number: text().notNull(),
+    bookingId: uuid()
+      .notNull()
+      .references(() => adBookings.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    supplierId: uuid()
+      .notNull()
+      .references(() => suppliers.id, restrict),
+    businessDate: date({ mode: "string" }).notNull(),
+    throughDate: date({ mode: "string" }).notNull(),
+    unitsFrom: integer().notNull(),
+    unitsTo: integer().notNull(),
+    netPaisa: paisaColumn().notNull(),
+    vatRateBp: integer().notNull(),
+    vatPaisa: paisaColumn().notNull(),
+    totalPaisa: paisaColumn().notNull(),
+    status: adBillStatus().notNull().default("posted"),
+    note: text(),
+    journalEntryId: uuid()
+      .notNull()
+      .references(() => journalEntries.id, restrict),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    createdAt: createdAt(),
+    cancelledBy: uuid().references(() => users.id, restrict),
+    cancelledAt: timestamptz(),
+    cancelBusinessDate: date({ mode: "string" }),
+    cancelReason: text(),
+  },
+  (t) => [
+    uniqueIndex("ad_booking_bills_number_uq").on(t.number),
+    index("ad_booking_bills_booking_idx").on(t.bookingId, t.throughDate),
+    index("ad_booking_bills_supplier_idx").on(t.supplierId, t.businessDate),
+    index("ad_booking_bills_branch_idx").on(t.branchId, t.businessDate),
+    index("ad_booking_bills_cancel_date_idx").on(t.cancelBusinessDate),
+    index("ad_booking_bills_journal_entry_id_idx").on(t.journalEntryId),
+    index("ad_booking_bills_created_by_idx").on(t.createdBy),
+    index("ad_booking_bills_cancelled_by_idx").on(t.cancelledBy),
+    check(
+      "ad_booking_bills_amounts_ck",
+      sql`${t.netPaisa} > 0 and ${t.vatPaisa} >= 0
+        and ${t.totalPaisa} = ${t.netPaisa} + ${t.vatPaisa}`,
+    ),
+    check("ad_booking_bills_units_ck", sql`${t.unitsFrom} >= 0 and ${t.unitsTo} >= ${t.unitsFrom}`),
+    check(
+      "ad_booking_bills_status_ck",
+      sql`(${t.status}::text = 'posted' and ${t.cancelledAt} is null)
+        or (${t.status}::text = 'cancelled' and ${t.cancelledAt} is not null
+          and ${t.cancelledBy} is not null and ${t.cancelBusinessDate} is not null
+          and ${t.cancelReason} is not null)`,
+    ),
   ],
 );

@@ -41,6 +41,9 @@ export const SUPPLIER_LEDGER_REF_TYPES = [
   "lease_month",
   "lease_change",
   "advance_tax",
+  // ADS-02 (D-225): an ad bill to the supplier, and its cancellation.
+  "ad_bill",
+  "ad_bill_cancel",
 ] as const;
 export type SupplierLedgerRefType = (typeof SUPPLIER_LEDGER_REF_TYPES)[number];
 
