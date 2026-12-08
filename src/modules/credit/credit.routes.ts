@@ -1,4 +1,5 @@
 import {
+  creditLimitReviewQuerySchema,
   changeCreditLimitBodySchema,
   changeCreditStatusBodySchema,
   creditAccountListQuerySchema,
@@ -32,6 +33,7 @@ import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
 import * as reportsService from "./credit-reports.service";
+import * as limitReview from "./limit-review.service";
 import * as provisionsService from "./provisions.service";
 import { renderStatementPdf, statementFileName } from "./statement-pdf";
 
@@ -78,6 +80,18 @@ creditAccountsRouter.get(
   async (req, res) => {
     const { params } = input(req, idSchemas);
     res.json({ data: await accountsService.get(authedCtx(req), params.id) });
+  },
+);
+
+/** CRD-21 (D-198): this account's limit review suggestion. */
+creditAccountsRouter.get(
+  "/:id/limit-review",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await limitReview.forAccount(authedCtx(req), params.id) });
   },
 );
 
@@ -269,6 +283,20 @@ creditReportsRouter.get(
     const { query } = input(req, overdueSchemas);
     const { rows, total, outstandingPaisa } = await reportsService.overdue(authedCtx(req), query);
     res.json({ data: rows, meta: { ...listMeta(query, total), outstandingPaisa } });
+  },
+);
+
+const limitReviewSchemas = { query: creditLimitReviewQuerySchema };
+/** CRD-21 (D-198): accounts whose limit should be raised or lowered, with the reasons. */
+creditReportsRouter.get(
+  "/limit-review",
+  requireAuth(),
+  requirePermission("credit.view"),
+  validate(limitReviewSchemas),
+  async (req, res) => {
+    const { query } = input(req, limitReviewSchemas);
+    const { rows, total } = await limitReview.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
   },
 );
 
