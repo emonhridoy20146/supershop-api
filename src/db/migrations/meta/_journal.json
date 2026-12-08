@@ -897,6 +897,13 @@
       "when": 1796689766628,
       "tag": "0127_vat_rate_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1796695924206,
+      "tag": "0128_courier_safe",
+      "breakpoints": true
     }
   ]
 }

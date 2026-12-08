@@ -9,6 +9,8 @@
  * The order becomes a sale when it is packed (5.5).
  */
 import {
+  COURIER_BLOCK_REASON_LABELS,
+  courierBlockReasons,
   commerceDeadlines,
   type SubstitutionPreference,
   type DeliverySpeed,
@@ -35,6 +37,7 @@ import {
   type OrderFulfilment,
   type OrderPaymentMethod,
 } from "@supershop/shared";
+import { courierFactsOf } from "../catalog/courier-safe";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { findSession } from "../auth/session.repository";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
@@ -311,6 +314,22 @@ export async function evaluate(
     if (!zone) add("zone_not_served", "This branch does not deliver to that area");
   } else if (input.fulfilment === "courier") {
     courierFee = await courierFeeOf(database, input, add);
+    // CAT-23 (D-190): no liquid, glass, chilled or frozen items by courier, unless allowed.
+    const allowed = await getSetting("online.courierAllowedHazards", input.branchId, database);
+    lines.forEach((line) => {
+      const fact = facts.get(line.variantId);
+      if (!fact) return;
+      const reasons = courierBlockReasons(courierFactsOf(fact), allowed);
+      if (reasons.length > 0) {
+        add(
+          "courier_unsafe",
+          `${fact.productName} cannot go by courier (${reasons
+            .map((reason) => COURIER_BLOCK_REASON_LABELS[reason].toLowerCase())
+            .join(", ")}); choose delivery or pickup, or remove it`,
+          line.variantId,
+        );
+      }
+    });
   } else if (!(await getSetting("online.pickupEnabled", input.branchId, database))) {
     add("pickup_unavailable", "This branch does not offer pickup");
   }

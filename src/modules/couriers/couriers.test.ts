@@ -387,6 +387,61 @@ describe("courier parcels for out-of-area orders (ONL-18, INT-03, D-171)", () =>
   });
 });
 
+describe("courier-safe items (CAT-23, D-190)", () => {
+  it("keeps liquid, glass, chilled and frozen items out of courier parcels unless allowed", async () => {
+    const s = await courierShop();
+    await enableCouriers(s);
+    const branchId = s.shop.branch.id;
+    // Packed while the oil was not yet marked: the booking still checks the items.
+    const packed = await s.packed();
+    const productId = s.shop.oil.product.id;
+    const marked = await request(app)
+      .patch(`/api/v1/products/${productId}`)
+      .set(s.owner.headers)
+      .send({ courierHazards: ["liquid"] });
+    expect(marked.status, JSON.stringify(marked.body)).toBe(200);
+    expect(marked.body.data).toMatchObject({
+      courierSafe: true,
+      courierHazards: ["liquid"],
+      courierBlockedBy: ["liquid"],
+    });
+
+    const refusedBooking = await s.book(packed.id);
+    expect(refusedBooking.status).toBe(422);
+    expect(refusedBooking.body.error.details).toMatchObject({
+      rule: "COURIER_UNSAFE_ITEMS",
+      items: [{ reasons: ["liquid"] }],
+    });
+    const refusedCheckout = await s.checkout();
+    expect(refusedCheckout.status).toBe(422);
+    expect(JSON.stringify(refusedCheckout.body)).toContain("courier_unsafe");
+
+    // A shop with sturdy packing allows liquids; the manual flag can never be allowed.
+    const flagged = await request(app)
+      .put("/api/v1/settings/online.courierAllowedHazards")
+      .set(s.owner.headers)
+      .send({ value: ["flagged"], branchId });
+    expect(flagged.status).toBe(400);
+    await setting(s.owner.headers, "online.courierAllowedHazards", ["liquid"], branchId);
+    const booked = await s.book(packed.id);
+    expect(booked.status, JSON.stringify(booked.body)).toBe(201);
+    expect((await s.checkout()).status).toBe(201);
+
+    // Marked not courier-safe: refused whatever the setting allows.
+    await request(app)
+      .patch(`/api/v1/products/${productId}`)
+      .set(s.owner.headers)
+      .send({ courierSafe: false })
+      .expect(200);
+    const blocked = await s.checkout();
+    expect(blocked.status).toBe(422);
+    expect(JSON.stringify(blocked.body)).toContain("courier_unsafe");
+    // Delivery by the shop's own riders and pickup are not affected.
+    const pickup = await s.checkout(DHAKA_ADDRESS, "pickup");
+    expect(JSON.stringify(pickup.body)).not.toContain("courier_unsafe");
+  });
+});
+
 describe("map search and drawn zones (INT-11, ONL-03, D-171)", () => {
   it("finds places through the server and routes a pinned address to the zone drawn around it", async () => {
     const suggestions = await request(app).get("/api/v1/maps/autocomplete?q=satm");

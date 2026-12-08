@@ -7,6 +7,7 @@
  * The tracking job asks about every parcel still out; courier webhooks only prompt that question.
  */
 import {
+  courierBlockReasons,
   BUSINESS_RULES,
   CONFLICT_REASONS,
   COURIER_BOOKING_STATUS_LABELS,
@@ -36,6 +37,7 @@ import { courierOf, configuredCouriers, type ParcelState } from "../integrations
 import { notify } from "../notifications/notify";
 import * as ordersRepository from "../orders/orders.repository";
 import type { OrderRow } from "../orders/orders.repository";
+import { courierFactsOf } from "../catalog/courier-safe";
 import { getSetting } from "../org/settings.service";
 import { sendSms } from "../sms/sms.service";
 import * as repository from "./couriers.repository";
@@ -243,6 +245,21 @@ export async function book(
       throw ruleError(
         BUSINESS_RULES.COURIER_UNAVAILABLE,
         `${COURIER_PROVIDER_LABELS[body.courier]} does not ship for this branch`,
+      );
+    }
+    // CAT-23 (D-190): liquid, glass, chilled and frozen items stay off courier shipments.
+    const allowed = await getSetting("online.courierAllowedHazards", current.branchId, tx);
+    const unsafe = (await repository.courierFactsOfOrder(tx, current.id))
+      .map((row) => ({
+        product: row.productName,
+        reasons: courierBlockReasons(courierFactsOf(row), allowed),
+      }))
+      .filter((row) => row.reasons.length > 0);
+    if (unsafe.length > 0) {
+      throw ruleError(
+        BUSINESS_RULES.COURIER_UNSAFE_ITEMS,
+        `${unsafe.map((row) => row.product).join(", ")} cannot go by courier; deliver the order or take the items off it`,
+        { items: unsafe },
       );
     }
     const due = await codDueOf(tx, current);

@@ -1,5 +1,8 @@
 import {
   BUSINESS_RULES,
+  COURIER_HAZARDS,
+  courierBlockReasons,
+  type CourierHazard,
   CONFLICT_REASONS,
   MAX_VARIANTS_PER_PRODUCT,
   variantListIssues,
@@ -112,12 +115,23 @@ async function toDto(
     nameBn: row.nameBn,
     promotionExcluded: row.promotionExcluded,
     vatExempt: row.vatExempt,
+    courierSafe: row.courierSafe,
+    courierHazards: courierHazardsOf(row),
+    courierBlockedBy: courierBlockReasons(
+      { ...row, courierHazards: courierHazardsOf(row) },
+      await getSetting("online.courierAllowedHazards", context.branchId ?? undefined, database),
+    ),
     searchAliases: aliases.get(row.id) ?? [],
     variants: await variantDtos(context, variantRows, database),
     images: images.map(imageDto),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/** CAT-23: the stored hazards, keeping only known values. */
+export function courierHazardsOf(row: { courierHazards: readonly string[] }): CourierHazard[] {
+  return COURIER_HAZARDS.filter((hazard) => row.courierHazards.includes(hazard));
 }
 
 /** 7.X1: the product's medicine details, or null for other goods. */
@@ -179,6 +193,8 @@ function snapshot(row: ProductRow) {
     drug: drugOf(row),
     nameBn: row.nameBn,
     promotionExcluded: row.promotionExcluded,
+    courierSafe: row.courierSafe,
+    courierHazards: row.courierHazards,
   };
 }
 
@@ -313,6 +329,9 @@ export interface CreateProductInput {
   nameBn?: string | null | undefined;
   promotionExcluded: boolean;
   vatExempt: boolean;
+  /** CAT-23; imports leave them out (safe, no hazards). */
+  courierSafe?: boolean | undefined;
+  courierHazards?: CourierHazard[] | undefined;
   searchAliases: string[];
   variants: VariantInput[];
 }

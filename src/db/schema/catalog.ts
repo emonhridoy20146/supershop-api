@@ -179,6 +179,10 @@ export const products = pgTable(
     promotionExcluded: boolean().notNull().default(false),
     /** VAT-17: exempt supply, distinct from a 0 % rate. */
     vatExempt: boolean().notNull().default(false),
+    /** CAT-23 (D-190): false = never shipped by courier. */
+    courierSafe: boolean().notNull().default(true),
+    /** CAT-23: liquid / glass packaging (`COURIER_HAZARDS`). */
+    courierHazards: text().array().notNull().default(sql`'{}'::text[]`),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -195,6 +199,10 @@ export const products = pgTable(
     index("products_updated_by_idx").on(t.updatedBy),
     check("products_slug_ck", sql`${t.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
     check("products_vat_rate_ck", sql`${t.vatRateBp} between 0 and 10000`),
+    check(
+      "products_courier_hazards_ck",
+      sql`${t.courierHazards} <@ array['liquid', 'glass']::text[]`,
+    ),
     check("products_hs_code_ck", sql`${t.hsCode} ~ '^[0-9]{4,10}$'`),
     check("products_shelf_life_ck", sql`${t.shelfLifeDays} between 1 and 3650`),
     check("products_warranty_ck", sql`${t.warrantyMonths} between 1 and 120`),

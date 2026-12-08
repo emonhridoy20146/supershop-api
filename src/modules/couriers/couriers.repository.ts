@@ -7,8 +7,11 @@ import {
   courierBookings,
   courierRemittanceLines,
   courierRemittances,
+  orderItems,
   orders,
+  products,
   users,
+  variants,
 } from "../../db/schema";
 import type { CourierProvider } from "@supershop/shared";
 
@@ -257,4 +260,19 @@ export async function listRemittances(
       .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
+}
+
+/** CAT-23: the courier facts of each product on an order. */
+export async function courierFactsOfOrder(database: DbOrTx, orderId: string) {
+  return database
+    .selectDistinct({
+      productName: products.name,
+      courierSafe: products.courierSafe,
+      courierHazards: products.courierHazards,
+      storageCondition: products.storageCondition,
+    })
+    .from(orderItems)
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(eq(orderItems.orderId, orderId));
 }
