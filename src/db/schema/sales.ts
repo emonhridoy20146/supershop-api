@@ -471,6 +471,27 @@ export const saleReturnItems = pgTable(
 );
 
 /** How a return was paid back (docs/07 §9.4): per method. */
+/** PRC-19 (D-192): the funded share each promotion gave back with a return. */
+export const saleReturnPromotions = pgTable(
+  "sale_return_promotions",
+  {
+    id: id(),
+    saleReturnId: uuid()
+      .notNull()
+      .references(() => saleReturns.id, restrict),
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, restrict),
+    fundedPaisa: paisaColumn().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("sale_return_promotions_uq").on(t.saleReturnId, t.promotionId),
+    index("sale_return_promotions_promotion_id_idx").on(t.promotionId),
+    check("sale_return_promotions_funded_ck", sql`${t.fundedPaisa} > 0`),
+  ],
+);
+
 export const saleReturnRefunds = pgTable(
   "sale_return_refunds",
   {

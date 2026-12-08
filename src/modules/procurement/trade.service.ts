@@ -24,6 +24,7 @@ import {
   type DebitNoteDto,
   type RebateAccrualDto,
   type SupplierClaimDto,
+  type SupplierClaimType,
   type SupplierTermDto,
   type SupplierTermType,
   type TermPeriod,
@@ -57,6 +58,7 @@ import { issueNumber } from "../org/number-series.service";
 import { supplierRefs, userRefs } from "../purchasing/common";
 import * as supplierLedger from "../suppliers/supplier-ledger.service";
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
+import * as funderClaims from "../promotions/funder-claims.service";
 import * as repository from "./trade.repository";
 import type { AccrualRow, ClaimRow, DebitNoteRow, TermRow } from "./trade.repository";
 
@@ -456,7 +458,7 @@ async function postDebitNote(
     reason: string;
     claimId?: string | null;
     rebateAccrualId?: string | null;
-    credit: "supplier_income" | "rebates_receivable" | "purchase_rebates";
+    credit: "supplier_income" | "rebates_receivable" | "purchase_rebates" | "funder_receivable";
     /** Input VAT given back with a price allowance on a VAT-invoiced purchase (Mushak-6.8). */
     vatPaisa?: number;
   },
@@ -800,8 +802,26 @@ export async function decideClaim(
       },
       reason: accepted ? decision.accept.note : decision.reject,
     });
+    // PRC-19 (D-192): a rejected bill-back writes the funder's share off.
+    if (!accepted && row.type === "promotion_funding") {
+      await funderClaims.onBillBackDecided(tx, context, id, {
+        receivedPaisa: 0,
+        reason: `Rejected by the supplier: ${decision.reject}`,
+      });
+    }
   });
   return supplierId === undefined ? claimDto(id) : null;
+}
+
+/** What a settled claim's debit note credits: the cost, the funder receivable, or income. */
+function settlementCredit(
+  type: SupplierClaimType,
+): "purchase_rebates" | "funder_receivable" | "supplier_income" {
+  const credits: Partial<Record<SupplierClaimType, "purchase_rebates" | "funder_receivable">> = {
+    price_difference: "purchase_rebates",
+    promotion_funding: "funder_receivable",
+  };
+  return credits[type] ?? "supplier_income";
 }
 
 /** Settles an accepted claim with a debit note for the accepted amount. */
@@ -842,8 +862,16 @@ export async function settleClaim(
         500,
       ),
       claimId: row.id,
-      credit: priceDifference ? "purchase_rebates" : "supplier_income",
+      credit: settlementCredit(row.type),
     });
+    // PRC-19 (D-192): a bill-back's accepted amount settles the funder receivable; the rest is
+    // written off on the funder claim.
+    if (row.type === "promotion_funding") {
+      await funderClaims.onBillBackDecided(tx, context, id, {
+        receivedPaisa: row.acceptedPaisa,
+        reason: "Accepted for less by the supplier",
+      });
+    }
     await repository.updateClaim(tx, id, {
       vatPaisa: vatPaisa > 0 ? vatPaisa : null,
       status: "settled",

@@ -12,11 +12,13 @@ import {
   salePromotions,
   saleReturnItems,
   saleReturnRefunds,
+  saleReturnPromotions,
   saleReturns,
   sales,
   stockMovements,
   users,
 } from "../../db/schema";
+import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
 
 export async function lockSale(tx: Tx, id: string, soldAt: Date) {
@@ -323,15 +325,47 @@ export async function previousRewardDeductions(
   return total;
 }
 
-/** PRC-19 (D-191): the promotion funders' share of a sale's discounts. */
+/** PRC-19 (D-191, D-192): each promotion's funded share of a sale, and what returns gave back. */
 export async function fundedOfSale(
   database: DbOrTx,
   saleId: string,
   soldAt: Date,
-): Promise<number> {
-  const [row] = await database
-    .select({ funded: sql<string>`coalesce(sum(${salePromotions.fundedPaisa}), 0)::text` })
-    .from(salePromotions)
-    .where(and(eq(salePromotions.saleId, saleId), eq(salePromotions.saleSoldAt, soldAt)));
-  return Number(row?.funded ?? 0);
+): Promise<{ promotionId: string; fundedPaisa: number; givenBackPaisa: number }[]> {
+  const [funded, givenBack] = await Promise.all([
+    database
+      .select({ promotionId: salePromotions.promotionId, funded: salePromotions.fundedPaisa })
+      .from(salePromotions)
+      .where(
+        and(
+          eq(salePromotions.saleId, saleId),
+          eq(salePromotions.saleSoldAt, soldAt),
+          eq(salePromotions.isCounted, true),
+          sql`${salePromotions.fundedPaisa} > 0`,
+        ),
+      )
+      .orderBy(asc(salePromotions.promotionId)),
+    database
+      .select({
+        promotionId: saleReturnPromotions.promotionId,
+        back: sql<string>`sum(${saleReturnPromotions.fundedPaisa})::text`,
+      })
+      .from(saleReturnPromotions)
+      .innerJoin(saleReturns, eq(saleReturns.id, saleReturnPromotions.saleReturnId))
+      .where(eq(saleReturns.originalSaleId, saleId))
+      .groupBy(saleReturnPromotions.promotionId),
+  ]);
+  const back = new Map(givenBack.map((row) => [row.promotionId, Number(row.back)]));
+  return funded.map((row) => ({
+    promotionId: row.promotionId,
+    fundedPaisa: row.funded,
+    givenBackPaisa: back.get(row.promotionId) ?? 0,
+  }));
+}
+
+export async function insertReturnPromotions(
+  tx: Tx,
+  rows: readonly { saleReturnId: string; promotionId: string; fundedPaisa: number }[],
+): Promise<void> {
+  if (rows.length > 0)
+    await tx.insert(saleReturnPromotions).values(rows.map((row) => ({ id: newId(), ...row })));
 }

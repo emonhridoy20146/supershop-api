@@ -224,8 +224,9 @@ const ELECTRONIC_METHODS: ReadonlySet<PaymentMethod> = new Set([
  * journal entry and its audit row.
  */
 /**
- * PRC-19 (D-191): the funders' share given back with a return, in proportion to what comes back;
- * the last return of a sale gives back whatever is left, so the shares add up exactly.
+ * PRC-19 (D-191, D-192): each promotion's funded share given back with a return, in proportion
+ * to what comes back; the last return of a sale gives back whatever is left, so the shares add
+ * up exactly.
  */
 async function fundedBack(
   tx: Tx,
@@ -234,20 +235,20 @@ async function fundedBack(
     soldAt: Date;
     saleTotalPaisa: number;
     returnedBeforePaisa: number;
-    fundedBeforePaisa: number;
     amountPaisa: number;
   },
-): Promise<number> {
-  const saleFunded = await returnsRepository.fundedOfSale(tx, input.saleId, input.soldAt);
-  const left = subtractPaisa(paisa(saleFunded), paisa(input.fundedBeforePaisa));
-  if (left <= 0) return 0;
+): Promise<{ promotionId: string; fundedPaisa: number }[]> {
+  const funded = await returnsRepository.fundedOfSale(tx, input.saleId, input.soldAt);
   const returnedAfter = addPaisa(paisa(input.returnedBeforePaisa), paisa(input.amountPaisa));
-  if (returnedAfter >= input.saleTotalPaisa) return left;
-  const [share = paisa(0)] = allocate(paisa(saleFunded), [
-    input.amountPaisa,
-    Math.max(0, subtractPaisa(paisa(input.saleTotalPaisa), paisa(input.amountPaisa))),
-  ]);
-  return Math.min(share, left);
+  const last = returnedAfter >= input.saleTotalPaisa;
+  const kept = Math.max(0, subtractPaisa(paisa(input.saleTotalPaisa), paisa(input.amountPaisa)));
+  return funded
+    .map((row) => {
+      const left = subtractPaisa(paisa(row.fundedPaisa), paisa(row.givenBackPaisa));
+      const [share = paisa(0)] = allocate(paisa(row.fundedPaisa), [input.amountPaisa, kept]);
+      return { promotionId: row.promotionId, fundedPaisa: last ? left : Math.min(share, left) };
+    })
+    .filter((row) => row.fundedPaisa > 0);
 }
 
 export async function writeReturn(
@@ -615,14 +616,14 @@ export async function writeReturn(
     lines: lines.map(({ line, item }) => ({ variantId: item.variantId, qtyMilli: line.qtyMilli })),
   });
   const number = await issueNumber(tx, { branchId, docType: "sale_return", businessDate: today });
-  const fundedPaisa = await fundedBack(tx, {
+  const givenBack = await fundedBack(tx, {
     saleId,
     soldAt: anchor.soldAt,
     saleTotalPaisa: sale.totalPaisa,
     returnedBeforePaisa: Number(previous.totals?.amount ?? 0),
-    fundedBeforePaisa: Number(previous.totals?.funded ?? 0),
     amountPaisa: amount,
   });
+  const fundedPaisa = addPaisa(paisa(0), ...givenBack.map((row) => paisa(row.fundedPaisa)));
   await returnsRepository.insertReturn(tx, {
     id: body.id,
     branchId,
@@ -654,6 +655,10 @@ export async function writeReturn(
     createdBy: context.actor.id,
   });
   await returnsRepository.insertReturnItems(tx, itemRows);
+  await returnsRepository.insertReturnPromotions(
+    tx,
+    givenBack.map((row) => ({ saleReturnId: body.id, ...row })),
+  );
   // VAT-18 (D-187): the credit note's fiscal receipt, with the return.
   await fiscal.enqueue(tx, context, {
     docType: "return",
