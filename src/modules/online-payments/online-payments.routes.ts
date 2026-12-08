@@ -33,6 +33,7 @@ import { shareLinkLimiter, webhookLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import { resolveBranchId } from "../inventory/scope";
 import { gatewayOf } from "../integrations/payments";
+import { acquirerRouter } from "./acquirer.routes";
 import * as intents from "./intents.service";
 import * as refunds from "./refunds.service";
 import * as settlements from "./settlements.service";
@@ -208,6 +209,9 @@ onlinePaymentsRouter.post(
     res.json({ data: await settlements.cancel(authedCtx(req), params.id) });
   },
 );
+
+// PAY-11 (D-203): Bangla QR outlet set-up, settlement file import, disputes.
+onlinePaymentsRouter.use(acquirerRouter);
 
 const reconciliationSchemas = { query: gatewayReconciliationQuerySchema };
 onlinePaymentsRouter.get(

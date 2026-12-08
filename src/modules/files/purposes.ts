@@ -59,6 +59,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["store.account"],
     image: { maxWidth: 2400, maxHeight: 2400 },
   },
+  // PAY-11 (D-203): what accounts send the acquirer to answer a payment dispute.
+  dispute_evidence: {
+    maxBytes: FILE_PURPOSE_LIMITS.dispute_evidence.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.dispute_evidence.visibility,
+    accepts: ["pdf", "jpeg", "png", "webp"],
+    uploadAnyOf: ["payment_gateway.dispute"],
+    image: { maxWidth: 2400, maxHeight: 2400 },
+  },
   // Product photos and category pictures (CAT-07).
   catalog_image: {
     maxBytes: FILE_PURPOSE_LIMITS.catalog_image.maxBytes,
@@ -127,4 +135,6 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   order: "order.view",
   // CRD-19 (D-201): transfer receipts, for staff who verify the claims.
   credit_transfer_claim: "credit.transfer.verify",
+  // PAY-11 (D-203): dispute evidence, for staff who see online payments.
+  payment_dispute: "payment_gateway.view",
 };

@@ -66,6 +66,20 @@ export async function requireFileFor(
 }
 
 /** Links an uploaded file to the entity that uses it (inside that entity's transaction). */
+/** The files attached to an entity, with their names and links. */
+export async function filesOwnedBy(
+  ownerType: string,
+  ownerId: string,
+  database: DbOrTx = db,
+): Promise<{ id: string; name: string; url: string }[]> {
+  const rows = await filesRepository.ownedBy(database, ownerType, ownerId);
+  return rows.map((file) => ({
+    id: file.id,
+    name: file.originalName ?? "File",
+    url: fileUrl(file),
+  }));
+}
+
 export function attachToOwner(
   tx: Tx,
   fileId: string,

@@ -21,6 +21,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { fileRef, requireFileFor } from "../files/files.service";
 import { loadVisible as loadVisibleBranch } from "./branches.service";
+import * as cashAccountsRepository from "../payments/cash-accounts.repository";
 import * as settingsRepository from "./settings.repository";
 import type { SettingRow } from "./settings.repository";
 
@@ -86,6 +87,17 @@ export async function getSetting<K extends SettingKey>(
   const row = branchRow ?? (await settingsRepository.findSetting(database, key, null));
   const parsed = definition.schema.safeParse(row ? row.value : definition.defaultValue);
   return (parsed.success ? parsed.data : definition.defaultValue) as SettingValue<K>;
+}
+
+/** PAY-11 (D-203): the central Bangla QR settlement account must be an active bank account. */
+async function assertSettingAccounts(key: SettingKey, value: unknown): Promise<void> {
+  if (key !== "payments.banglaQrSettlementAccountId" || typeof value !== "string") return;
+  const account = await cashAccountsRepository.findAccount(db, value);
+  if (!account || account.type !== "bank" || !account.isActive) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: "value", message: "Choose an active bank account" },
+    ]);
+  }
 }
 
 /** Settings that name uploaded pictures must name files of the right kind (CFD-02, CFD-04). */
@@ -218,6 +230,7 @@ export async function update(
     );
   }
   await assertSettingFiles(key, parsed.data);
+  await assertSettingAccounts(key, parsed.data);
   const current = await settingsRepository.findSetting(db, key, branchId);
   if (
     current &&

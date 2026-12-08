@@ -19,6 +19,7 @@ import {
   addPaisa,
   BUSINESS_RULES,
   buildEmvQr,
+  type BanglaQrMerchant,
   businessDateOf,
   CONFLICT_REASONS,
   PAYMENT_GATEWAY_LABELS,
@@ -64,6 +65,7 @@ import type { OrderRow } from "../orders/orders.repository";
 import * as terminalsRepository from "../org/terminals.repository";
 import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { shopName } from "../sms/sms.service";
+import * as disputesRepository from "./disputes.repository";
 import * as repository from "./online-payments.repository";
 import type { IntentRow, RefundRow } from "./online-payments.repository";
 import { notifyUrl, payUrl, readPayToken, repaymentResultUrl, returnUrl } from "./pay-links";
@@ -272,6 +274,16 @@ export async function requestRefund(
       BUSINESS_RULES.PAYMENT_REFUND_EXCEEDS,
       `At most ${formatBDT(paisa(unappliedOf(intent)))} of this payment can be refunded`,
       { unappliedPaisa: unappliedOf(intent) },
+    );
+  }
+  // PAY-11 (D-203): what a payer disputes (open, or lost) cannot also be refunded.
+  const disputed = await disputesRepository.heldOn(tx, intent.id);
+  const left = intent.amountPaisa - intent.refundedPaisa - disputed;
+  if (disputed > 0 && input.amountPaisa > left) {
+    throw ruleError(
+      BUSINESS_RULES.PAYMENT_REFUND_EXCEEDS,
+      `${formatBDT(paisa(disputed))} of this payment is under dispute; at most ${formatBDT(paisa(Math.max(left, 0)))} can be refunded`,
+      { disputedPaisa: disputed },
     );
   }
   const refunded = addPaisa(paisa(intent.refundedPaisa), paisa(input.amountPaisa));
@@ -871,21 +883,38 @@ function sameRepayment(intent: IntentRow, start: RepaymentStart): boolean {
   );
 }
 
+/** PAY-11 (D-203): the merchant account fields of a QR, naming the outlet when it has an id. */
+function qrMerchantFields(merchant: BanglaQrMerchant) {
+  return {
+    account: {
+      tag: merchant.tag,
+      guid: merchant.guid,
+      merchantId: merchant.merchantId,
+      subMerchantId: merchant.subMerchantId,
+    },
+    mcc: merchant.mcc,
+    merchantName: merchant.merchantName,
+    city: merchant.city,
+    storeLabel: merchant.subMerchantId,
+  };
+}
+
 /** The QR of a repayment: the branch's merchant account must be set. */
-async function repaymentQr(start: RepaymentStart, reference: string): Promise<string> {
+async function repaymentQr(
+  start: RepaymentStart,
+  reference: string,
+): Promise<{ payload: string; subMerchantId: string | null }> {
   const merchant = await getSetting("payments.banglaQrMerchant", start.branchId);
   if (!merchant) {
     throw ruleError(BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE, "Bangla QR is not offered here");
   }
-  return buildEmvQr({
-    account: { tag: merchant.tag, guid: merchant.guid, merchantId: merchant.merchantId },
-    mcc: merchant.mcc,
-    merchantName: merchant.merchantName,
-    city: merchant.city,
+  const payload = buildEmvQr({
+    ...qrMerchantFields(merchant),
     amountPaisa: paisa(start.amountPaisa),
     billNumber: reference,
     referenceLabel: reference,
   });
+  return { payload, subMerchantId: merchant.subMerchantId };
 }
 
 /** The providers a customer of this branch can repay with: its gateways, and QR when set up. */
@@ -920,7 +949,7 @@ export async function startCreditRepayment(
   }
   const reference = newReference();
   const isQr = start.provider === "bangla_qr";
-  const qrPayload = isQr ? await repaymentQr(start, reference) : null;
+  const qr = isQr ? await repaymentQr(start, reference) : null;
   const minutes = await getSetting("payments.qrIntentMinutes", start.branchId);
   const context = systemContext(`credit-repay:${start.customerId}`);
   await db.transaction(async (tx) => {
@@ -943,7 +972,8 @@ export async function startCreditRepayment(
       amountPaisa: start.amountPaisa,
       status: isQr ? "pending" : "created",
       reference,
-      qrPayload,
+      qrPayload: qr?.payload ?? null,
+      subMerchantId: qr?.subMerchantId ?? null,
       expiresAt: new Date(now.getTime() + (isQr ? minutes : DEFAULT_PAY_MINUTES) * MS_PER_MINUTE),
     });
     await audit.record(tx, context, {
@@ -1167,10 +1197,7 @@ export async function createQr(
   const minutes = await getSetting("payments.qrIntentMinutes", branchId);
   const reference = newReference();
   const qrPayload = buildEmvQr({
-    account: { tag: merchant.tag, guid: merchant.guid, merchantId: merchant.merchantId },
-    mcc: merchant.mcc,
-    merchantName: merchant.merchantName,
-    city: merchant.city,
+    ...qrMerchantFields(merchant),
     amountPaisa: paisa(body.amountPaisa),
     billNumber: body.billRef ?? reference,
     referenceLabel: reference,
@@ -1188,6 +1215,7 @@ export async function createQr(
       reference,
       billRef: body.billRef,
       qrPayload,
+      subMerchantId: merchant.subMerchantId,
       expiresAt: new Date(now.getTime() + minutes * MS_PER_MINUTE),
       createdBy: context.actor.id,
     });

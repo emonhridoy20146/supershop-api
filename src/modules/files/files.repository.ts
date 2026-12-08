@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { files } from "../../db/schema";
 
@@ -15,6 +15,19 @@ export async function findPublicByKey(database: DbOrTx, key: string): Promise<Fi
     .from(files)
     .where(and(eq(files.storageKey, key), eq(files.visibility, "public")));
   return row;
+}
+
+/** The files attached to an entity, oldest first. */
+export async function ownedBy(
+  database: DbOrTx,
+  ownerType: string,
+  ownerId: string,
+): Promise<FileRow[]> {
+  return database
+    .select()
+    .from(files)
+    .where(and(eq(files.ownerType, ownerType), eq(files.ownerId, ownerId)))
+    .orderBy(asc(files.createdAt), asc(files.id));
 }
 
 export async function insertFile(tx: Tx, row: typeof files.$inferInsert): Promise<FileRow> {

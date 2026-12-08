@@ -981,6 +981,13 @@
       "when": 1796718664498,
       "tag": "0139_credit_mandates",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1796720339120,
+      "tag": "0140_bangla_qr_acquirer",
+      "breakpoints": true
     }
   ]
 }

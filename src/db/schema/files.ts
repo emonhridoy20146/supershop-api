@@ -15,6 +15,7 @@ export const filePurpose = pgEnum("file_purpose", [
   "employee_document",
   "delivery_proof",
   "transfer_slip",
+  "dispute_evidence",
 ]);
 export const fileVisibility = pgEnum("file_visibility", ["public", "private"]);
 

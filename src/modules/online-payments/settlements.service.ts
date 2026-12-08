@@ -39,6 +39,8 @@ import { getSetting } from "../org/settings.service";
 import * as cashAccountsRepository from "../payments/cash-accounts.repository";
 import * as repository from "./online-payments.repository";
 import type { IntentRow, RefundRow } from "./online-payments.repository";
+import * as disputesRepository from "./disputes.repository";
+import type { DisputeRow } from "./disputes.repository";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -47,22 +49,43 @@ function clearingOf(provider: PaymentIntentProvider): SystemAccountKey {
   return provider === "bangla_qr" ? "mfs_clearing" : "gateway_clearing";
 }
 
-interface MatchedLine {
+interface LineInput {
   readonly transactionId: string;
   readonly amountPaisa: number;
   readonly feePaisa: number;
+  readonly subMerchantId: string | null;
+}
+
+interface MatchedLine extends LineInput {
   readonly match: SettlementLineMatch;
   readonly intent: IntentRow | null;
   readonly refund: RefundRow | null;
+  readonly dispute: DisputeRow | null;
   readonly expectedPaisa: number | null;
   readonly branchId: string | null;
 }
 
-function paymentMatch(line: { amountPaisa: number }, intent: IntentRow | undefined) {
+/** PAY-11 (D-203): the acquirer credited another outlet than the QR was made for. */
+function otherOutlet(line: LineInput, intent: IntentRow): boolean {
+  return (
+    line.subMerchantId !== null &&
+    intent.subMerchantId !== null &&
+    line.subMerchantId.toUpperCase() !== intent.subMerchantId.toUpperCase()
+  );
+}
+
+function paymentMatch(line: LineInput, intent: IntentRow | undefined) {
   if (!intent || intent.paidAt === null) return "unmatched" as const;
   if (intent.settlementId !== null) return "duplicate" as const;
-  return intent.amountPaisa === line.amountPaisa
-    ? ("payment" as const)
+  if (intent.amountPaisa !== line.amountPaisa) return "amount_mismatch" as const;
+  return otherOutlet(line, intent) ? ("outlet_mismatch" as const) : ("payment" as const);
+}
+
+/** PAY-11 (D-203): the acquirer's debit for a lost dispute, by its case reference. */
+function disputeMatch(line: { amountPaisa: number }, dispute: DisputeRow) {
+  if (dispute.settlementId !== null) return "duplicate" as const;
+  return dispute.lostPaisa === -line.amountPaisa
+    ? ("dispute" as const)
     : ("amount_mismatch" as const);
 }
 
@@ -76,13 +99,15 @@ function refundMatch(line: { amountPaisa: number }, refund: RefundRow | undefine
 
 async function matchLines(
   provider: PaymentIntentProvider,
-  lines: readonly { transactionId: string; amountPaisa: number; feePaisa: number }[],
+  lines: readonly LineInput[],
 ): Promise<MatchedLine[]> {
   const ids = lines.map((line) => line.transactionId.toUpperCase());
-  const [intents, refunds] = await Promise.all([
+  const [intents, refunds, disputes] = await Promise.all([
     repository.intentsByTransaction(db, provider, ids),
     repository.refundsByProviderRef(db, provider, ids),
+    disputesRepository.lostByCase(db, provider, ids),
   ]);
+  const disputeOf = new Map(disputes.map((row) => [row.caseReference.toUpperCase(), row]));
   const intentOf = new Map(intents.map((row) => [(row.transactionId ?? "").toUpperCase(), row]));
   const refundOf = new Map(
     refunds.map((row) => [(row.refund.providerRef ?? "").toUpperCase(), row.refund]),
@@ -98,11 +123,26 @@ async function matchLines(
         match,
         intent: intent ?? null,
         refund: null,
+        dispute: null,
         expectedPaisa: match === "amount_mismatch" && intent ? intent.amountPaisa : null,
         branchId: intent?.branchId ?? null,
       };
     }
     const refund = refundOf.get(key);
+    const dispute = disputeOf.get(key);
+    if (!refund && dispute) {
+      const match = disputeMatch(line, dispute);
+      return {
+        ...line,
+        transactionId: key,
+        match,
+        intent: null,
+        refund: null,
+        dispute,
+        expectedPaisa: match === "amount_mismatch" ? -(dispute.lostPaisa ?? 0) : null,
+        branchId: dispute.branchId,
+      };
+    }
     const match = refundMatch(line, refund);
     return {
       ...line,
@@ -110,6 +150,7 @@ async function matchLines(
       match,
       intent: null,
       refund: refund ?? null,
+      dispute: null,
       expectedPaisa: match === "amount_mismatch" && refund ? -refund.amountPaisa : null,
       branchId: refund?.branchId ?? null,
     };
@@ -117,7 +158,7 @@ async function matchLines(
 }
 
 const isMatched = (line: { match: SettlementLineMatch }) =>
-  line.match === "payment" || line.match === "refund";
+  line.match === "payment" || line.match === "refund" || line.match === "dispute";
 
 export async function get(id: string): Promise<GatewaySettlementDto> {
   const { rows } = await repository.listSettlements(db, eq(paymentSettlements.id, id), [], {
@@ -158,6 +199,8 @@ export async function get(id: string): Promise<GatewaySettlementDto> {
       intentId: line.intentId,
       refundId: line.refundId,
       expectedPaisa: line.expectedPaisa,
+      subMerchantId: line.subMerchantId,
+      disputeId: line.disputeId,
       branch: line.branchId
         ? { id: line.branchId, code: branchCode ?? "", name: branchName ?? "" }
         : null,
@@ -215,6 +258,14 @@ export async function create(
       cashAccountId: body.cashAccountId,
     });
   }
+  const central = await getSetting("payments.banglaQrSettlementAccountId");
+  if (body.provider === "bangla_qr" && central !== null && central !== body.cashAccountId) {
+    throw ruleError(
+      BUSINESS_RULES.SETTLEMENT_MISMATCH,
+      "Bangla QR takings are settled into the central settlement account",
+      { cashAccountId: body.cashAccountId, settlementAccountId: central },
+    );
+  }
   const gross = addPaisa(...body.lines.map((line) => paisa(line.amountPaisa)));
   const fee = addPaisa(...body.lines.map((line) => paisa(line.feePaisa)));
   if (gross - fee !== body.netPaisa) {
@@ -255,6 +306,8 @@ export async function create(
         refundId: line.refund?.id ?? null,
         expectedPaisa: line.expectedPaisa,
         branchId: line.branchId,
+        subMerchantId: line.subMerchantId,
+        disputeId: line.dispute?.id ?? null,
       })),
     );
     await audit.record(tx, context, {
@@ -345,6 +398,11 @@ export async function post(
       id,
       lines.filter((line) => line.match === "payment").flatMap((line) => line.intent?.id ?? []),
       lines.filter((line) => line.match === "refund").flatMap((line) => line.refund?.id ?? []),
+    );
+    await disputesRepository.markSettled(
+      tx,
+      id,
+      lines.filter((line) => line.match === "dispute").flatMap((line) => line.dispute?.id ?? []),
     );
     await repository.updateSettlement(tx, id, {
       status: "posted",

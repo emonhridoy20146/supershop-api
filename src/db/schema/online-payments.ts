@@ -1,5 +1,7 @@
 import {
   PAYMENT_CONFIRMATIONS,
+  PAYMENT_DISPUTE_REASONS,
+  PAYMENT_DISPUTE_STATUSES,
   PAYMENT_INTENT_PROVIDERS,
   PAYMENT_INTENT_PURPOSES,
   PAYMENT_INTENT_STATUSES,
@@ -72,6 +74,8 @@ export const paymentIntents = pgTable(
     reference: text().notNull().unique("payment_intents_reference_uq"),
     billRef: text(),
     qrPayload: text(),
+    /** PAY-11 (D-203): the acquirer's outlet (sub-merchant) id the QR was made for. */
+    subMerchantId: text(),
     redirectUrl: text(),
     /** The gateway's id of the checkout (bKash paymentID, Nagad payment reference, SSL session). */
     providerPaymentId: text(),
@@ -220,12 +224,75 @@ export const paymentSettlementLines = pgTable(
     refundId: uuid().references(() => paymentRefunds.id, restrict),
     expectedPaisa: paisaColumn(),
     branchId: uuid().references(() => branches.id, restrict),
+    /** PAY-11 (D-203): the outlet the acquirer named, and the lost dispute a debit matched. */
+    subMerchantId: text(),
+    disputeId: uuid().references((): AnyPgColumn => paymentDisputes.id, restrict),
   },
   (t) => [
     uniqueIndex("payment_settlement_lines_no_uq").on(t.settlementId, t.lineNo),
     index("payment_settlement_lines_intent_id_idx").on(t.intentId),
     index("payment_settlement_lines_refund_id_idx").on(t.refundId),
     index("payment_settlement_lines_branch_id_idx").on(t.branchId),
+    index("payment_settlement_lines_dispute_id_idx").on(t.disputeId),
     check("payment_settlement_lines_fee_ck", sql`${t.feePaisa} >= 0`),
+  ],
+);
+
+export const paymentDisputeStatus = pgEnum("payment_dispute_status", PAYMENT_DISPUTE_STATUSES);
+export const paymentDisputeReason = pgEnum("payment_dispute_reason", PAYMENT_DISPUTE_REASONS);
+
+/**
+ * PAY-11 (D-203): a payer's dispute (chargeback) of a paid payment, as the acquirer or gateway
+ * reports it. Lost: the loss is booked (journal) and the acquirer's debit line in a later
+ * settlement matches it (once).
+ */
+export const paymentDisputes = pgTable(
+  "payment_disputes",
+  {
+    id: id(),
+    provider: paymentIntentProvider().notNull(),
+    intentId: uuid()
+      .notNull()
+      .references(() => paymentIntents.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    caseReference: text().notNull(),
+    reason: paymentDisputeReason().notNull(),
+    status: paymentDisputeStatus().notNull().default("open"),
+    amountPaisa: paisaColumn().notNull(),
+    lostPaisa: paisaColumn(),
+    openedOn: date({ mode: "string" }).notNull(),
+    respondBy: date({ mode: "string" }).notNull(),
+    note: text(),
+    response: text(),
+    resolutionNote: text(),
+    journalEntryId: uuid(),
+    settlementId: uuid().references(() => paymentSettlements.id, restrict),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    respondedBy: uuid().references(() => users.id, restrict),
+    resolvedBy: uuid().references(() => users.id, restrict),
+    createdAt: createdAt(),
+    respondedAt: timestamptz(),
+    resolvedAt: timestamptz(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("payment_disputes_case_uq").on(t.provider, sql`lower(${t.caseReference})`),
+    index("payment_disputes_intent_id_idx").on(t.intentId),
+    index("payment_disputes_branch_status_idx").on(t.branchId, t.status),
+    index("payment_disputes_status_respond_by_idx").on(t.status, t.respondBy),
+    index("payment_disputes_settlement_id_idx").on(t.settlementId),
+    index("payment_disputes_created_by_idx").on(t.createdBy),
+    index("payment_disputes_responded_by_idx").on(t.respondedBy),
+    index("payment_disputes_resolved_by_idx").on(t.resolvedBy),
+    check("payment_disputes_amount_ck", sql`${t.amountPaisa} > 0`),
+    check(
+      "payment_disputes_lost_ck",
+      sql`(${t.status} = 'lost') = (${t.lostPaisa} is not null) and (${t.lostPaisa} is null or (${t.lostPaisa} > 0 and ${t.lostPaisa} <= ${t.amountPaisa}))`,
+    ),
+    check("payment_disputes_deadline_ck", sql`${t.respondBy} >= ${t.openedOn}`),
   ],
 );
