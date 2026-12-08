@@ -42,3 +42,4 @@ export * from "./service";
 export * from "./platform";
 export * from "./shelf";
 export * from "./fiscal";
+export * from "./vat-rate-changes";

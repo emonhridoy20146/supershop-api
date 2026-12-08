@@ -23,6 +23,7 @@ import { conflictError, forbidden, notFound, ruleError } from "../../lib/errors"
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { getSetting } from "../org/settings.service";
 import {
   applyProductImport,
   exportProductRows,
@@ -193,6 +194,7 @@ export async function preview(
     const parsed = parseProductRows(table);
     const plan = await planProductImport(db, context.actor, parsed.rows, {
       defaultVatRateBp: await defaultVatRateBp(),
+      vatRateApproval: await getSetting("sales.vatRateApproval"),
     });
     ({ rowCount, rows: payload } = parsed);
     parseErrors = parsed.errors;
@@ -331,6 +333,7 @@ export async function commit(
       await lockForImport(tx, rows);
       const plan = await planProductImport(tx, context.actor, rows, {
         defaultVatRateBp: await defaultVatRateBp(),
+        vatRateApproval: await getSetting("sales.vatRateApproval"),
       });
       planErrors = plan.errors;
       if (planErrors.length > 0 && !options.skipInvalid) {

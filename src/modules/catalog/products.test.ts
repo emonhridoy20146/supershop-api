@@ -20,6 +20,7 @@ import {
   buildProduct,
   buildRole,
   buildSession,
+  buildSetting,
   buildUnit,
   buildUser,
   buildVariant,
@@ -410,6 +411,19 @@ describe("products (CAT-02, 03, 04, 05, 16)", () => {
     const branch = await buildBranch(db);
     const { product, variant } = await buildProduct(db);
     const other = await buildCategory(db);
+
+    // By default a VAT-rate change needs joint approval (AUTH-16, D-189) …
+    const jointly = await request(app)
+      .patch(`/api/v1/products/${product.id}`)
+      .set(owner.headers)
+      .send({ vatRateBp: 750 });
+    expect(jointly.status).toBe(422);
+    expect(jointly.body.error.details).toMatchObject({
+      rule: "VAT_RATE_APPROVAL",
+      field: "vatRateBp",
+    });
+    // … and a shop that turns it off edits the rate with the rest of the product.
+    await buildSetting(db, "sales.vatRateApproval", false);
 
     const edited = await request(app)
       .patch(`/api/v1/products/${product.id}`)

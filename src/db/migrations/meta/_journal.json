@@ -890,6 +890,13 @@
       "when": 1796686269138,
       "tag": "0126_price_maker_checker",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1796689766628,
+      "tag": "0127_vat_rate_changes",
+      "breakpoints": true
     }
   ]
 }

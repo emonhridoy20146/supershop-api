@@ -7,7 +7,13 @@ import { createApp } from "../../app";
 import { db } from "../../db/client";
 import { auditLog, business, invoiceChainHeads, saleInvoices } from "../../db/schema";
 import { newId } from "../../lib/ids";
-import { buildBranch, buildBusiness, buildProduct, buildTerminal } from "../../test/builders";
+import {
+  buildBranch,
+  buildBusiness,
+  buildProduct,
+  buildSetting,
+  buildTerminal,
+} from "../../test/builders";
 import { actor, openStock } from "../inventory/doc-test-helpers";
 
 const app = createApp();
@@ -222,6 +228,8 @@ describe("VAT-exempt items and the invoice chain (VAT-17, VAT-20)", () => {
         .send({ id: newId(), terminalId: terminal.id, openingFloatPaisa: 0 })
         .expect(201);
       const rice = await buildProduct(db, { vatRateBp: 1500, variant: { pricePaisa: 11_500 } });
+      // This case is about the sale; joint approval of the exemption is covered in vat-rate-changes.
+      await buildSetting(db, "sales.vatRateApproval", false);
       const exempt = await request(app)
         .patch(`/api/v1/products/${rice.product.id}`)
         .set(owner.headers)

@@ -136,6 +136,7 @@ import {
 import { bankStatementsRouter } from "./modules/finance/bank-rec.routes";
 import { advanceTaxRouter, leasesRouter } from "./modules/finance/leases.routes";
 import { vatCoefficientsRouter } from "./modules/vat/vat-coefficients.routes";
+import { vatRateChangesRouter } from "./modules/vat/vat-rate-changes.routes";
 import { complianceRouter } from "./modules/compliance/compliance.routes";
 import { coldChainRouter } from "./modules/cold-chain/cold-chain.routes";
 import { pharmacyRouter } from "./modules/pharmacy/pharmacy.routes";
@@ -421,6 +422,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/leases", leasesRouter);
   app.use("/api/v1/advance-tax", advanceTaxRouter);
   app.use("/api/v1/vat-coefficients", vatCoefficientsRouter);
+  app.use("/api/v1/vat-rate-changes", vatRateChangesRouter);
   app.use("/api/v1/supplier-invoices", supplierInvoicesRouter);
   app.use("/api/v1/supplier-bills", supplierBillsRouter);
   app.use("/api/v1/supplier-compliance-requests", supplierComplianceRequestsRouter);

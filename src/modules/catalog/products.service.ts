@@ -22,6 +22,7 @@ import { newId } from "../../lib/ids";
 import { changesOf } from "../../lib/objects";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { getSetting } from "../org/settings.service";
 import { fileUrl } from "../files/files.service";
 import { useActiveBrand } from "./brands.service";
 import {
@@ -471,6 +472,16 @@ export async function update(
           BUSINESS_RULES.TRACK_EXPIRY_LOCKED,
           "Expiry tracking cannot change while the product has stock",
           { field: "trackExpiry" },
+        );
+      }
+      const vatChanges =
+        (changes.vatRateBp !== undefined && changes.vatRateBp !== current.vatRateBp) ||
+        (changes.vatExempt !== undefined && changes.vatExempt !== current.vatExempt);
+      if (vatChanges && (await getSetting("sales.vatRateApproval", undefined, tx))) {
+        throw ruleError(
+          BUSINESS_RULES.VAT_RATE_APPROVAL,
+          "A VAT-rate change needs a VAT officer and a finance head; ask for one instead",
+          { field: changes.vatRateBp !== undefined ? "vatRateBp" : "vatExempt" },
         );
       }
       const { searchAliases, drug, ...fieldChanges } = changes;

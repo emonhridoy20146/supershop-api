@@ -200,7 +200,11 @@ export async function planProductImport(
   database: DbOrTx,
   actor: Actor,
   rows: readonly ProductRowInput[],
-  options: { readonly defaultVatRateBp: number },
+  options: {
+    readonly defaultVatRateBp: number;
+    /** AUTH-16 (D-189): VAT rates of existing products change only through joint approval. */
+    readonly vatRateApproval: boolean;
+  },
 ): Promise<ProductImportPlan> {
   const problems = new Problems();
   const may = (permission: Parameters<Actor["permissions"]["has"]>[0]) =>
@@ -562,7 +566,16 @@ export async function planProductImport(
     }
     const vat =
       first.vatRateBp === undefined ? undefined : (first.vatRateBp ?? options.defaultVatRateBp);
-    if (vat !== undefined && vat !== product.vatRateBp) changes.vatRateBp = vat;
+    if (vat !== undefined && vat !== product.vatRateBp) {
+      if (options.vatRateApproval) {
+        failAll(
+          "vat_rate",
+          "A VAT-rate change needs a VAT officer and a finance head; ask for one on the product, or leave the rate as it is",
+        );
+        continue;
+      }
+      changes.vatRateBp = vat;
+    }
     const optionalField = <K extends keyof ProductFields>(
       field: K,
       value: ProductFields[K] | undefined,
