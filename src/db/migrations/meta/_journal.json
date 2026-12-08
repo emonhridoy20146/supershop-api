@@ -995,6 +995,13 @@
       "when": 1796724503649,
       "tag": "0141_loyalty_liability_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1796725883333,
+      "tag": "0142_payment_preauthorisation",
+      "breakpoints": true
     }
   ]
 }

@@ -4,9 +4,20 @@
  * make the next refund fail, or leave a refund processing, to exercise the retry paths.
  */
 import { formatTakaPlain, paisa, type PaymentGateway } from "@supershop/shared";
-import type { AgreementProvider, GatewayProvider, PaymentCheck, RefundResult } from "./types";
+import type {
+  AgreementProvider,
+  AuthorizationProvider,
+  GatewayProvider,
+  PaymentCheck,
+  RefundResult,
+} from "./types";
 
 interface FakeState {
+  captureFailures: number;
+  /** References whose checkout asked only for a hold. */
+  readonly holds: Set<string>;
+  readonly captures: { reference: string; amountPaisa: number }[];
+  readonly released: string[];
   chargeFailures: number;
   readonly cancelledAgreements: string[];
   refundFailures: number;
@@ -18,6 +29,10 @@ interface FakeState {
 const REF_TAIL = 8;
 
 const state: FakeState = {
+  captureFailures: 0,
+  holds: new Set(),
+  captures: [],
+  released: [],
   chargeFailures: 0,
   cancelledAgreements: [],
   refundFailures: 0,
@@ -38,6 +53,43 @@ export function holdFakeRefunds(hold: boolean): void {
 /** Tests: the next `count` agreement charges fail (as with too little in the wallet). */
 export function failNextFakeCharges(count: number): void {
   state.chargeFailures = count;
+}
+
+/** Tests: the next `count` captures fail (as with a hold the bank let lapse). */
+export function failNextFakeCaptures(count: number): void {
+  state.captureFailures = count;
+}
+
+/** Tests: what the fake gateway took of held payments, and the holds it released. */
+export function fakeCaptures(): {
+  readonly captures: readonly { reference: string; amountPaisa: number }[];
+  readonly released: readonly string[];
+} {
+  return { captures: state.captures, released: state.released };
+}
+
+function fakeAuthorizations(): AuthorizationProvider {
+  return {
+    partialCapture: true,
+    capture(held, amountPaisa) {
+      const raw = { reference: held.reference, amountPaisa };
+      if (state.captureFailures > 0) {
+        state.captureFailures -= 1;
+        return Promise.resolve({ status: "failed", reason: "The hold has lapsed", raw });
+      }
+      state.captures.push({ reference: held.reference, amountPaisa });
+      return Promise.resolve({
+        status: "paid",
+        transactionId: held.transactionId,
+        amountPaisa,
+        raw,
+      });
+    },
+    release(held) {
+      state.released.push(held.reference);
+      return Promise.resolve();
+    },
+  };
 }
 
 /** Tests: agreements cancelled at the fake gateway. */
@@ -121,8 +173,11 @@ export function fakeGateway(name: PaymentGateway, publicApiUrl: string): Gateway
   return {
     name,
     mode: "fake",
-    ...(name === "bkash" ? { agreements: fakeAgreements(name, publicApiUrl) } : {}),
+    ...(name === "bkash"
+      ? { agreements: fakeAgreements(name, publicApiUrl), authorizations: fakeAuthorizations() }
+      : {}),
     createCheckout(request) {
+      if (request.capture === "later") state.holds.add(request.reference);
       return Promise.resolve({
         providerPaymentId: `fake-${request.reference}`,
         redirectUrl: `${publicApiUrl}/api/v1/public/payments/${name}/fake-pay?ref=${request.reference}&amount=${formatTakaPlain(paisa(request.amountPaisa))}`,
@@ -134,7 +189,7 @@ export function fakeGateway(name: PaymentGateway, publicApiUrl: string): Gateway
       const raw = { status, reference: input.reference };
       if (status === "success" && Number.isSafeInteger(amount) && amount > 0) {
         return Promise.resolve({
-          status: "paid",
+          status: state.holds.has(input.reference) ? "authorized" : "paid",
           transactionId: fakeTransactionId(input.reference),
           amountPaisa: amount,
           raw,

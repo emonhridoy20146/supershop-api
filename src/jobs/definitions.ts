@@ -48,6 +48,7 @@ import { qualifyAll as qualifyReferrals } from "../modules/crm/referrals.service
 import { expireDue as expireGiftCards } from "../modules/stored-value/gift-cards.service";
 import { expireDue as expirePaymentIntents } from "../modules/online-payments/intents.service";
 import { processDue as processPaymentRefunds } from "../modules/online-payments/refunds.service";
+import { releaseDue as releasePaymentHolds } from "../modules/online-payments/holds.service";
 import { cancelUnpaidOnline } from "../modules/orders/orders.service";
 import { trackDue as trackCourierParcels } from "../modules/couriers/bookings.service";
 import { runDue as runScheduledOrders } from "../modules/order-schedules/order-schedules.service";
@@ -348,10 +349,14 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     name: "payment-intent-expiry",
     label: "Online and QR payment expiry",
     description:
-      "Every minute, asks the gateway once more about payments past their time, closes the unpaid ones, and cancels orders not paid online in time (ONL-14, POS-25).",
+      "Every minute, asks the gateway once more about payments past their time, closes the unpaid ones, releases payment holds no longer wanted (ONL-23), and cancels orders not paid online in time (ONL-14, POS-25).",
     schedule: "* * * * *",
     retryLimit: 1,
-    run: async () => ({ ...(await expirePaymentIntents()), ...(await cancelUnpaidOnline()) }),
+    run: async () => ({
+      ...(await expirePaymentIntents()),
+      ...(await releasePaymentHolds()),
+      ...(await cancelUnpaidOnline()),
+    }),
   },
   {
     name: "payment-refunds",

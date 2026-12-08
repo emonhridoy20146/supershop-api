@@ -1,4 +1,16 @@
-import { and, asc, desc, eq, inArray, isNull, lte, ne, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
@@ -139,6 +151,32 @@ export async function dueToExpire(database: DbOrTx, now: Date, limit: number) {
       ),
     )
     .orderBy(asc(paymentIntents.expiresAt))
+    .limit(limit);
+}
+
+/** ONL-23: holds no longer wanted (cancelled, lapsed or failed) and not yet released. */
+export async function holdsToRelease(database: DbOrTx, limit: number) {
+  return database
+    .select()
+    .from(paymentIntents)
+    .where(
+      and(
+        isNotNull(paymentIntents.authorizedPaisa),
+        isNull(paymentIntents.voidedAt),
+        inArray(paymentIntents.status, ["cancelled", "expired", "failed"]),
+      ),
+    )
+    .orderBy(asc(paymentIntents.authorizedAt))
+    .limit(limit);
+}
+
+/** ONL-23: holds taken on or before `before` and still neither taken nor released. */
+export async function lapsedHolds(database: DbOrTx, before: Date, limit: number) {
+  return database
+    .select({ id: paymentIntents.id })
+    .from(paymentIntents)
+    .where(and(eq(paymentIntents.status, "authorized"), lte(paymentIntents.authorizedAt, before)))
+    .orderBy(asc(paymentIntents.authorizedAt))
     .limit(limit);
 }
 

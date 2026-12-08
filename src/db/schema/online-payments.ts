@@ -70,6 +70,13 @@ export const paymentIntents = pgTable(
     appliedPaisa: paisaColumn().notNull().default(0),
     refundedPaisa: paisaColumn().notNull().default(0),
     status: paymentIntentStatus().notNull().default("created"),
+    /**
+     * ONL-23 (D-206): a pre-authorisation — the amount held on the customer's account and when.
+     * Once taken, `amount_paisa` is what was taken; `voided_at` is when the rest was released.
+     */
+    authorizedPaisa: paisaColumn(),
+    authorizedAt: timestamptz(),
+    voidedAt: timestamptz(),
     /** Sent to the provider and printed in the QR: short, unique, upper case. */
     reference: text().notNull().unique("payment_intents_reference_uq"),
     billRef: text(),
@@ -111,6 +118,13 @@ export const paymentIntents = pgTable(
     index("payment_intents_created_by_idx").on(t.createdBy),
     index("payment_intents_settlement_id_idx").on(t.settlementId),
     check("payment_intents_amount_ck", sql`${t.amountPaisa} > 0`),
+    check(
+      "payment_intents_authorized_ck",
+      sql`${t.authorizedPaisa} is null or (${t.authorizedPaisa} > 0 and ${t.authorizedAt} is not null and ${t.amountPaisa} <= ${t.authorizedPaisa} and ${t.purpose} = 'online_order')`,
+    ),
+    index("payment_intents_to_void_idx")
+      .on(t.authorizedAt)
+      .where(sql`${t.authorizedPaisa} is not null and ${t.voidedAt} is null`),
     check(
       "payment_intents_used_ck",
       sql`${t.appliedPaisa} >= 0 and ${t.refundedPaisa} >= 0 and ${t.appliedPaisa} + ${t.refundedPaisa} <= ${t.amountPaisa}`,

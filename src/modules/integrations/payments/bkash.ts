@@ -12,6 +12,7 @@ import {
   text,
   type AgreementCheck,
   type AgreementProvider,
+  type AuthorizationProvider,
   type GatewayProvider,
   type PaymentCheck,
   type RefundResult,
@@ -89,6 +90,13 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
         return { status: "failed", reason: "bKash paid a different invoice", raw };
       }
       return { status: "paid", transactionId: trxId, amountPaisa: amount, raw };
+    }
+    // ONL-23: an "authorization" checkout executed — held, not yet taken.
+    if (status === "Authorized" && trxId !== "" && amount !== null) {
+      if (text(answer.merchantInvoiceNumber) !== reference) {
+        return { status: "failed", reason: "bKash held a different invoice", raw };
+      }
+      return { status: "authorized", transactionId: trxId, amountPaisa: amount, raw };
     }
     if (NOT_DONE.has(status)) return { status: "pending", raw };
     return {
@@ -204,10 +212,39 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
     },
   };
 
+  /**
+   * ONL-23 (D-206): a checkout with intent "authorization" holds the amount; "confirm/capture"
+   * takes the whole hold (bKash has no partial capture: the difference is refunded afterwards)
+   * and "confirm/void" releases it.
+   */
+  const authorizations: AuthorizationProvider = {
+    partialCapture: false,
+    async capture(held) {
+      const paymentId = held.providerPaymentId ?? "";
+      const answer = await call("/payment/confirm/capture", { paymentID: paymentId });
+      const result = check(answer, held.reference);
+      if (result.status !== "failed") return result;
+      return check(await call("/payment/status", { paymentID: paymentId }), held.reference);
+    },
+    async release(held) {
+      const answer = await call("/payment/confirm/void", {
+        paymentID: held.providerPaymentId ?? "",
+      });
+      const status = text(answer.transactionStatus);
+      if (status !== "Cancelled" && status !== "Voided" && text(answer.statusCode) !== OK) {
+        throw new GatewayUnavailableError(
+          "bKash",
+          `did not release the hold (${text(answer.statusCode) || "no code"})`,
+        );
+      }
+    },
+  };
+
   return {
     name: "bkash",
     mode: config.mode,
     agreements,
+    authorizations,
     async createCheckout(request) {
       const answer = await call("/create", {
         mode: "0011",
@@ -215,7 +252,7 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
         callbackURL: request.returnUrl,
         amount: formatTakaPlain(paisa(request.amountPaisa)),
         currency: "BDT",
-        intent: "sale",
+        intent: request.capture === "later" ? "authorization" : "sale",
         merchantInvoiceNumber: request.reference,
       });
       const paymentId = text(answer.paymentID);
@@ -235,7 +272,7 @@ export function bkashGateway(config: BkashConfig): GatewayProvider {
       if (input.params.status && input.params.status !== "success") {
         const queried = await call("/payment/status", { paymentID: paymentId });
         const result = check(queried, input.reference);
-        if (result.status === "paid") return result;
+        if (result.status === "paid" || result.status === "authorized") return result;
         return {
           status: "failed",
           reason: input.params.status === "cancel" ? "Cancelled at bKash" : "Failed at bKash",

@@ -75,6 +75,8 @@ const runRefunds = (at = Date.now()) => processDue(new Date(at + 1_000));
 
 async function store() {
   const shop = await onlineShop();
+  // These scenarios pay in full (D-170); payment holds (ONL-23, D-206) are in holds.test.ts.
+  await setting(shop.owner.headers, "payments.preAuthorise", false, shop.branch.id);
   const customer = await shopper();
   const picker = await actor({ roles: ["picker"], branchIds: [shop.branch.id] }, shop.branch.id);
   const place = async (qtyMilli: number) => {

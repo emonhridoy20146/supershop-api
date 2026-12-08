@@ -68,6 +68,7 @@ import { shopName } from "../sms/sms.service";
 import * as disputesRepository from "./disputes.repository";
 import * as repository from "./online-payments.repository";
 import type { IntentRow, RefundRow } from "./online-payments.repository";
+import { holdAmountOf } from "./hold-amount";
 import { notifyUrl, payUrl, readPayToken, repaymentResultUrl, returnUrl } from "./pay-links";
 
 /** Crockford base 32: no I, L, O or U, so a reference read aloud is not misheard. */
@@ -167,6 +168,9 @@ function intentDto(row: IntentListed, refunds: readonly PaymentRefundDto[]): Pay
     amountPaisa: intent.amountPaisa,
     appliedPaisa: intent.appliedPaisa,
     refundedPaisa: intent.refundedPaisa,
+    authorizedPaisa: intent.authorizedPaisa,
+    authorizedAt: intent.authorizedAt?.toISOString() ?? null,
+    voidedAt: intent.voidedAt?.toISOString() ?? null,
     status: intent.status,
     reference: intent.reference,
     qrPayload: intent.qrPayload,
@@ -328,6 +332,15 @@ export async function gatewaysOf(branchId: string, database: DbOrTx = db) {
   return chosen.filter((gateway) => ready.has(gateway));
 }
 
+/** What gateways hold for the order (ONL-23), not yet taken. */
+function heldOf(intents: readonly IntentRow[]): number {
+  return addPaisa(
+    ...intents
+      .filter((intent) => intent.status === "authorized")
+      .map((intent) => paisa(intent.authorizedPaisa ?? intent.amountPaisa)),
+  );
+}
+
 function orderStatusOf(
   order: OrderRow,
   intents: readonly IntentRow[],
@@ -339,6 +352,8 @@ function orderStatusOf(
     .reduce((sum, intent) => sum + intent.amountPaisa - intent.refundedPaisa, 0);
   if (order.status === "cancelled") return "cancelled";
   if (paid && (kept >= order.totalPaisa || order.saleId !== null)) return "paid";
+  // ONL-23 (D-206): held for at least the order's total; taken at packing.
+  if (kept + heldOf(intents) >= order.totalPaisa && heldOf(intents) > 0) return "held";
   if (order.onlinePayBy && order.onlinePayBy <= now) return "expired";
   return "awaiting";
 }
@@ -356,6 +371,7 @@ export function onlinePaymentOf(
     status,
     amountPaisa: order.totalPaisa,
     paidPaisa: addPaisa(...paid.map((intent) => paisa(intent.amountPaisa))),
+    heldPaisa: heldOf(intents),
     appliedPaisa: addPaisa(...paid.map((intent) => paisa(intent.appliedPaisa))),
     refundedPaisa: addPaisa(...paid.map((intent) => paisa(intent.refundedPaisa))),
     payBy: order.onlinePayBy?.toISOString() ?? null,
@@ -387,7 +403,8 @@ export async function onlinePaymentsOf(
 export async function assertOrderPaid(tx: Tx, order: OrderRow): Promise<void> {
   if (order.paymentMethod !== "online") return;
   const intents = await repository.lockIntentsOfOrder(tx, order.id);
-  if (orderStatusOf(order, intents, new Date()) !== "paid") {
+  const status = orderStatusOf(order, intents, new Date());
+  if (status !== "paid" && status !== "held") {
     throw ruleError(
       BUSINESS_RULES.ORDER_PAYMENT_PENDING,
       "This order is to be paid online and is not paid yet",
@@ -432,6 +449,19 @@ export async function applyToSale(
     }
   }
   if (left > 0) throw new AppError("INTERNAL", "the sale took more than the order prepaid");
+  // A hold the sale did not need (ONL-23) is released.
+  const unused = (await repository.lockIntentsOfOrder(tx, input.orderId)).filter(
+    (intent) => intent.status === "authorized",
+  );
+  await Promise.all(
+    unused.map((intent) =>
+      repository.updateIntent(tx, intent.id, {
+        status: "cancelled",
+        closedAt: new Date(),
+        failureReason: "Not needed at packing; the hold is released",
+      }),
+    ),
+  );
 }
 
 /** Cancelling an order: open attempts stop, paid money goes back. */
@@ -443,7 +473,8 @@ export async function refundOrder(
 ): Promise<void> {
   const intents = await repository.lockIntentsOfOrder(tx, orderId);
   for (const intent of intents) {
-    if (OPEN_STATES.has(intent.status)) {
+    // Open attempts stop; a hold (ONL-23) is released by the payment job.
+    if (OPEN_STATES.has(intent.status) || intent.status === "authorized") {
       await repository.updateIntent(tx, intent.id, {
         status: "cancelled",
         closedAt: new Date(),
@@ -516,6 +547,7 @@ async function publicView(order: OrderRow): Promise<PublicOrderPaymentDto> {
     status: summary?.status ?? "cancelled",
     amountPaisa: order.totalPaisa,
     paidPaisa: summary?.paidPaisa ?? 0,
+    heldPaisa: summary?.heldPaisa ?? 0,
     payBy: summary?.payBy ?? null,
     gateways: summary?.status === "awaiting" ? await gatewaysOf(order.branchId) : [],
     intent: latest
@@ -553,6 +585,10 @@ export async function startPayment(
   }
   const provider = gatewayOf(gateway);
   if (!provider) throw ruleError(BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE, "Not set up");
+  // ONL-23 (D-206): where the gateway can hold money, hold now and take what is picked later.
+  const hold =
+    provider.authorizations !== undefined &&
+    (await getSetting("payments.preAuthorise", found.branchId));
   const intent = await db.transaction(async (tx) => {
     const order = await ordersRepository.lockOrder(tx, found.id);
     if (!order) throw notFound("Payment link");
@@ -561,7 +597,9 @@ export async function startPayment(
     if (status !== "awaiting") {
       throw conflictError(
         CONFLICT_REASONS.INVALID_STATE,
-        status === "paid" ? "This order is paid already" : "This order can no longer be paid",
+        status === "paid" || status === "held"
+          ? "This order is paid already"
+          : "This order can no longer be paid",
         { status },
       );
     }
@@ -579,7 +617,7 @@ export async function startPayment(
       branchId: order.branchId,
       orderId: order.id,
       customerId: order.customerId,
-      amountPaisa: order.totalPaisa,
+      amountPaisa: hold ? await holdAmountOf(tx, order) : order.totalPaisa,
       status: "created",
       reference: newReference(),
       expiresAt: order.onlinePayBy ?? new Date(now.getTime() + DEFAULT_PAY_MINUTES * MS_PER_MINUTE),
@@ -590,7 +628,7 @@ export async function startPayment(
       entityType: "payment_intent",
       entityId: row.id ?? "",
       branchId: order.branchId,
-      after: { provider: gateway, orderId: order.id, amountPaisa: order.totalPaisa },
+      after: { provider: gateway, orderId: order.id, amountPaisa: row.amountPaisa, hold },
     });
     return {
       ...row,
@@ -608,6 +646,7 @@ export async function startPayment(
       notifyUrl: notifyUrl(gateway),
       customer: { name: intent.contactName, phone: intent.contactPhone },
       description: `Order ${intent.number}`,
+      capture: hold ? "later" : "now",
     });
     await db.transaction((tx) =>
       repository.updateIntent(tx, id, {
@@ -635,7 +674,7 @@ export async function startPayment(
  * Applies the gateway's own answer to an attempt. Idempotent: an attempt already paid stays as
  * it is. Money that arrives for an order that no longer needs it goes straight back.
  */
-async function settle(
+export async function settle(
   intentId: string,
   check: PaymentCheck,
   via: "callback" | "provider_query",
@@ -645,6 +684,14 @@ async function settle(
   return db.transaction(async (tx) => {
     const intent = await repository.lockIntent(tx, intentId);
     if (!intent || isPaid(intent)) return intent;
+    if (check.status === "authorized") {
+      if (!OPEN_STATES.has(intent.status)) return intent;
+      await heldForOrder(tx, context, intent, check, via, now);
+      return intent;
+    }
+    // A hold is taken only by `capture` (ONL-23); a stray answer about it changes nothing.
+    if (intent.status === "authorized" && check.status !== "paid") return intent;
+    const captured = intent.status === "authorized";
     if (check.status === "pending") {
       await repository.updateIntent(tx, intent.id, { raw: check.raw });
       return intent;
@@ -686,14 +733,16 @@ async function settle(
       closedAt: now,
       raw: check.raw,
       failureReason:
-        check.amountPaisa === asked
+        check.amountPaisa === asked || captured
           ? null
           : `Paid ${formatBDT(paisa(check.amountPaisa))}, asked ${formatBDT(paisa(asked))}`,
+      // Taken from a hold: nothing is held any more (the gateway released the rest).
+      ...(captured ? { voidedAt: now } : {}),
     };
     await repository.updateIntent(tx, intent.id, paid);
     Object.assign(intent, paid);
     await audit.record(tx, context, {
-      action: "payment_intent.paid",
+      action: captured ? "payment_intent.captured" : "payment_intent.paid",
       entityType: "payment_intent",
       entityId: intent.id,
       branchId: intent.branchId,
@@ -704,7 +753,9 @@ async function settle(
         via,
       },
     });
-    if (intent.purpose === "online_order") await receivedForOrder(tx, context, intent, asked, now);
+    if (intent.purpose === "online_order") {
+      await receivedForOrder(tx, context, intent, asked, now, captured);
+    }
     if (intent.purpose === "credit_repayment") await receivedForRepayment(tx, context, intent, now);
     return intent;
   });
@@ -725,6 +776,68 @@ function unneededBecause(
   return null;
 }
 
+/**
+ * ONL-23 (D-206): the gateway holds the amount. Nothing is booked (no money moved); the order can
+ * be confirmed and picked. A hold the order does not need is released.
+ */
+async function heldForOrder(
+  tx: Tx,
+  context: RequestContext,
+  intent: IntentRow,
+  check: Extract<PaymentCheck, { status: "authorized" }>,
+  via: "callback" | "provider_query",
+  now: Date,
+): Promise<void> {
+  const held: Partial<IntentRow> = {
+    status: "authorized",
+    amountPaisa: check.amountPaisa,
+    authorizedPaisa: check.amountPaisa,
+    authorizedAt: now,
+    transactionId: check.transactionId,
+    confirmedVia: via,
+    raw: check.raw,
+  };
+  await repository.updateIntent(tx, intent.id, held);
+  Object.assign(intent, held);
+  await audit.record(tx, context, {
+    action: "payment_intent.authorized",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    branchId: intent.branchId,
+    after: { provider: intent.provider, amountPaisa: check.amountPaisa, via },
+  });
+  const order = intent.orderId ? await ordersRepository.lockOrder(tx, intent.orderId) : undefined;
+  if (!order) return;
+  const others = (await repository.lockIntentsOfOrder(tx, order.id)).filter(
+    (row) => row.id !== intent.id,
+  );
+  const covered = others.some((row) => isPaid(row) || row.status === "authorized");
+  if (order.status !== "placed" || covered || check.amountPaisa < order.totalPaisa) {
+    await repository.updateIntent(tx, intent.id, {
+      status: "cancelled",
+      closedAt: now,
+      failureReason: "The order did not need this payment; the hold is released",
+    });
+    return;
+  }
+  await ordersRepository.addEvent(tx, {
+    id: newId(),
+    orderId: order.id,
+    status: order.status,
+    note: `${formatBDT(paisa(check.amountPaisa))} held by ${PAYMENT_GATEWAY_LABELS[intent.provider as PaymentGateway]}; what is picked is taken at packing`,
+    actorId: null,
+  });
+  await notify(tx, {
+    audience: { roleKey: "manager" },
+    branchId: order.branchId,
+    type: "order.paid",
+    title: `Order ${order.number}: payment held online`,
+    link: `/orders/${order.id}`,
+    data: { orderId: order.id, intentId: intent.id },
+    key: `order.paid:${order.id}`,
+  });
+}
+
 /** An order's payment arrived: post it, then keep it, or send it back if it is not needed. */
 async function receivedForOrder(
   tx: Tx,
@@ -732,6 +845,7 @@ async function receivedForOrder(
   intent: IntentRow,
   askedPaisa: number,
   now: Date,
+  captured = false,
 ): Promise<void> {
   await posting.post(tx, context, {
     sourceType: "payment_intent",
@@ -752,7 +866,12 @@ async function receivedForOrder(
   const otherKept = others
     .filter(isPaid)
     .reduce((sum, row) => sum + row.amountPaisa - row.refundedPaisa - row.appliedPaisa, 0);
-  const reason = unneededBecause(order, intent, askedPaisa, otherKept);
+  // Taken at packing from a hold (ONL-23): kept unless the order was cancelled meanwhile.
+  const cancelledMeanwhile = order.status === "cancelled" ? ("order_cancelled" as const) : null;
+  const reason = captured
+    ? cancelledMeanwhile
+    : unneededBecause(order, intent, askedPaisa, otherKept);
+  if (captured && !reason) return;
   if (reason) {
     await requestRefund(tx, context, {
       intent,

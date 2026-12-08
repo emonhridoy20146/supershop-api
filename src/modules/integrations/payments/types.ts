@@ -15,6 +15,11 @@ export interface CheckoutRequest {
   readonly notifyUrl: string;
   readonly customer: { readonly name: string; readonly phone: string };
   readonly description: string;
+  /**
+   * ONL-23 (D-206): `later` asks the gateway only to hold the amount (pre-authorisation); it is
+   * taken by `authorizations.capture`. Only where the gateway has `authorizations`.
+   */
+  readonly capture?: "now" | "later";
 }
 
 export interface CheckoutResult {
@@ -28,6 +33,13 @@ export interface CheckoutResult {
 export type PaymentCheck =
   | {
       readonly status: "paid";
+      readonly transactionId: string;
+      readonly amountPaisa: number;
+      readonly raw: Record<string, unknown>;
+    }
+  /** ONL-23: the amount is held on the customer's account (a `capture: "later"` checkout). */
+  | {
+      readonly status: "authorized";
       readonly transactionId: string;
       readonly amountPaisa: number;
       readonly raw: Record<string, unknown>;
@@ -108,11 +120,31 @@ export interface AgreementProvider {
   cancelAgreement(agreementId: string): Promise<void>;
 }
 
+/** ONL-23 (D-206): a held payment, to take or release. */
+export interface HeldPayment {
+  readonly reference: string;
+  readonly providerPaymentId: string | null;
+  readonly transactionId: string;
+  readonly authorizedPaisa: number;
+}
+
+/** ONL-23 (D-206): pre-authorisation — hold at checkout, take what is due later. */
+export interface AuthorizationProvider {
+  /** False: the gateway takes only the whole hold (the difference is refunded afterwards). */
+  readonly partialCapture: boolean;
+  /** Takes `amountPaisa` (the whole hold when partial capture is not offered). */
+  capture(held: HeldPayment, amountPaisa: number): Promise<PaymentCheck>;
+  /** Releases a hold that will not be taken. */
+  release(held: HeldPayment): Promise<void>;
+}
+
 export interface GatewayProvider {
   readonly name: PaymentGateway;
   readonly mode: "fake" | "sandbox" | "live";
   /** CRD-20: present where the gateway takes standing agreements (bKash). */
   readonly agreements?: AgreementProvider;
+  /** ONL-23: present where the gateway can hold an amount and take it later (bKash). */
+  readonly authorizations?: AuthorizationProvider;
   createCheckout(request: CheckoutRequest): Promise<CheckoutResult>;
   /**
    * After the customer comes back, or a notification arrives: finish the payment where the

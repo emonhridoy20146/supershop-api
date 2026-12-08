@@ -62,6 +62,7 @@ import * as customersRepository from "../customers/customers.repository";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
+import * as holds from "../online-payments/holds.service";
 import * as onlinePayments from "../online-payments/intents.service";
 import * as courierBookings from "../couriers/bookings.service";
 import { attachToOwner, fileRef, requireFreeFileFor } from "../files/files.service";
@@ -630,11 +631,19 @@ async function billOrder(tx: Tx, order: OrderRow, now: Date) {
       { issues: blocking.map((issue) => ({ code: issue.code, message: issue.message })) },
     );
   }
-  return { result, catalog, payments, prepaid, vatRegistered: rules.vatRegistered };
+  return { result, catalog, payments, prepaid, due, vatRegistered: rules.vatRegistered };
 }
 
 /** ONL-07: packed — the order becomes a sale. */
 export async function pack(context: AuthedContext, id: string): Promise<OrderDto> {
+  // ONL-23 (D-206): what the picked order comes to is taken from the payment hold first —
+  // outside the packing transaction, as a gateway call never runs inside one.
+  if (await holds.hasHolds(id)) {
+    const held = await visible(context, id);
+    assertMove(held, "packed");
+    const bill = await db.transaction((tx) => billOrder(tx, held, new Date()));
+    await holds.captureForOrder(held, bill.due);
+  }
   await db.transaction(async (tx) => {
     const order = await lockVisible(tx, context, id);
     assertMove(order, "packed");
@@ -1700,7 +1709,7 @@ export async function cancelUnpaidOnline(now = new Date()): Promise<{ cancelled:
         await onlinePaymentsRepository.lockIntentsOfOrder(tx, order.id),
         now,
       )?.status;
-      if (status === "paid") return false;
+      if (status === "paid" || status === "held") return false;
       const reason = "Not paid online in time";
       await ordersRepository.updateOrder(tx, order.id, {
         status: "cancelled",
