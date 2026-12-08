@@ -5,6 +5,7 @@ import {
   roundingLedgerQuerySchema,
   posEventListQuerySchema,
   recordPosEventsBodySchema,
+  recordDisplayPlaysBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
@@ -16,6 +17,7 @@ import * as eventsService from "./pos-events.service";
 import * as posService from "./pos.service";
 import * as rounding from "./rounding.service";
 import * as eReceipts from "../sales/e-receipts.service";
+import * as displayAds from "../display/display-ads.service";
 
 /** /api/v1/pos — what the web POS loads and looks up while ringing up bills (task 3.8). */
 export const posRouter: Router = Router();
@@ -148,5 +150,31 @@ posRouter.get(
       data: result.rows,
       meta: { ...listMeta(query, result.total), summary: result.summary },
     });
+  },
+);
+
+/** CFD-09 (D-196): the customer display's ad playlists for this branch, and the one live now. */
+posRouter.get(
+  "/display-schedule",
+  requireAuth(),
+  requirePermission("pos.access"),
+  requireBranch(),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await displayAds.scheduleFor(authedCtx(req)) });
+  },
+);
+
+const displayPlaysSchemas = { body: recordDisplayPlaysBodySchema };
+/** CFD-09 (D-196): proof of play, sent by the counter in batches; a resent play counts once. */
+posRouter.post(
+  "/display-plays",
+  requireAuth(),
+  requirePermission("pos.access"),
+  requireBranch(),
+  validate(displayPlaysSchemas),
+  async (req, res) => {
+    const { body } = input(req, displayPlaysSchemas);
+    res.json({ data: await displayAds.recordPlays(authedCtx(req), body) });
   },
 );

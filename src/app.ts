@@ -105,6 +105,7 @@ import { couponsRouter, promotionsRouter } from "./modules/promotions/promotions
 import { funderClaimsRouter } from "./modules/promotions/funder-claims.routes";
 import { orderProposalsRouter } from "./modules/purchasing/order-proposals.routes";
 import { otbBudgetsRouter } from "./modules/purchasing/open-to-buy.routes";
+import { displayPlaylistsRouter, displayPlaysRouter } from "./modules/display/display-ads.routes";
 import { allocationPlansRouter } from "./modules/purchasing/allocation-plans.routes";
 import { promotionFundersRouter } from "./modules/promotions/promotion-funders.routes";
 import { customerGroupsRouter, customersRouter } from "./modules/customers/customers.routes";
@@ -383,6 +384,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/funder-claims", funderClaimsRouter);
   app.use("/api/v1/order-proposals", orderProposalsRouter);
   app.use("/api/v1/otb-budgets", otbBudgetsRouter);
+  app.use("/api/v1/display-playlists", displayPlaylistsRouter);
+  app.use("/api/v1/display-plays", displayPlaysRouter);
   app.use("/api/v1/allocation-plans", allocationPlansRouter);
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);
