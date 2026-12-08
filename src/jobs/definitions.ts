@@ -8,6 +8,7 @@ import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.serv
 import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
 import { checkAll as checkLabelScales } from "../modules/shelf/label-scales.service";
+import { checkSilent as checkShelfCameras } from "../modules/shelf/shelf-cameras.service";
 import { submitDue as submitFiscalReceipts } from "../modules/fiscal/fiscal.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
@@ -508,6 +509,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/10 * * * *",
     retryLimit: 0,
     run: async () => checkLabelScales(),
+  },
+  {
+    name: "shelf-camera-check",
+    label: "Shelf camera watch",
+    description:
+      "Every 15 minutes, tells the pilot store's managers once when an active shelf camera has sent no picture for the branch's allowed hours (INT-17).",
+    schedule: "*/15 * * * *",
+    retryLimit: 0,
+    run: async () => checkShelfCameras(),
   },
   {
     name: "fiscal-submit",

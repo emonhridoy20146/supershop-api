@@ -13,6 +13,14 @@ import {
   labelScaleLoadBodySchema,
   labelScaleLoadListQuerySchema,
   labelScalePluQuerySchema,
+  createShelfCameraBodySchema,
+  resolveShelfFindingBodySchema,
+  shelfCameraListQuerySchema,
+  shelfCameraReportQuerySchema,
+  shelfCaptureBodySchema,
+  shelfCaptureListQuerySchema,
+  shelfFindingListQuerySchema,
+  updateShelfCameraBodySchema,
   scalePluAttributesBodySchema,
   updateLabelScaleBodySchema,
   planogramComplianceQuerySchema,
@@ -29,6 +37,7 @@ import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as esl from "./esl.service";
 import * as scales from "./label-scales.service";
+import * as cameras from "./shelf-cameras.service";
 import * as planogram from "./planogram.service";
 
 const HTTP_OK = 200;
@@ -291,5 +300,121 @@ labelScaleRouter.get(
     const { params, query } = input(req, loadListSchemas);
     const { rows, total } = await scales.loads(authedCtx(req), params.id, query);
     res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+/** /api/v1/shelf-cameras — the shelf camera pilot (INT-17, D-218). */
+export const shelfCameraRouter: Router = Router();
+shelfCameraRouter.use(requireAuth(), optionalBranch());
+
+const cameraListSchemas = { query: shelfCameraListQuerySchema };
+shelfCameraRouter.get(
+  "/",
+  requirePermission("shelf_camera.view"),
+  validate(cameraListSchemas),
+  async (req, res) => {
+    const { query } = input(req, cameraListSchemas);
+    const { rows, total } = await cameras.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const createCameraSchemas = { body: createShelfCameraBodySchema };
+shelfCameraRouter.post(
+  "/",
+  requirePermission("shelf_camera.manage"),
+  validate(createCameraSchemas),
+  async (req, res) => {
+    const { body } = input(req, createCameraSchemas);
+    const result = await cameras.create(authedCtx(req), body);
+    res.status(result.created ? HTTP_CREATED : HTTP_OK).json({ data: result.camera });
+  },
+);
+
+const captureListSchemas = { query: shelfCaptureListQuerySchema };
+shelfCameraRouter.get(
+  "/captures",
+  requirePermission("shelf_camera.view"),
+  validate(captureListSchemas),
+  async (req, res) => {
+    const { query } = input(req, captureListSchemas);
+    const { rows, total } = await cameras.listCaptures(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+shelfCameraRouter.get(
+  "/captures/:id",
+  requirePermission("shelf_camera.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await cameras.getCapture(authedCtx(req), params.id) });
+  },
+);
+
+const findingListSchemas = { query: shelfFindingListQuerySchema };
+shelfCameraRouter.get(
+  "/findings",
+  requirePermission("shelf_camera.view"),
+  validate(findingListSchemas),
+  async (req, res) => {
+    const { query } = input(req, findingListSchemas);
+    const { rows, total } = await cameras.listFindings(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const resolveSchemas = { params: idParamSchema, body: resolveShelfFindingBodySchema };
+shelfCameraRouter.post(
+  "/findings/:id/resolve",
+  requirePermission("shelf_camera.resolve"),
+  validate(resolveSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, resolveSchemas);
+    res.json({ data: await cameras.resolveFinding(authedCtx(req), params.id, body) });
+  },
+);
+
+const reportSchemas = { query: shelfCameraReportQuerySchema };
+shelfCameraRouter.get(
+  "/report",
+  requirePermission("shelf_camera.view"),
+  validate(reportSchemas),
+  async (req, res) => {
+    const { query } = input(req, reportSchemas);
+    res.json({ data: await cameras.report(authedCtx(req), query) });
+  },
+);
+
+shelfCameraRouter.get(
+  "/:id",
+  requirePermission("shelf_camera.view"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await cameras.get(authedCtx(req), params.id) });
+  },
+);
+
+const updateCameraSchemas = { params: idParamSchema, body: updateShelfCameraBodySchema };
+shelfCameraRouter.patch(
+  "/:id",
+  requirePermission("shelf_camera.manage"),
+  validate(updateCameraSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateCameraSchemas);
+    res.json({ data: await cameras.update(authedCtx(req), params.id, body) });
+  },
+);
+
+const captureSchemas = { params: idParamSchema, body: shelfCaptureBodySchema };
+shelfCameraRouter.post(
+  "/:id/captures",
+  requirePermission("shelf_camera.report"),
+  validate(captureSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, captureSchemas);
+    res.json({ data: await cameras.receiveCapture(authedCtx(req), params.id, body) });
   },
 );

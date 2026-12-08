@@ -63,7 +63,7 @@ function invalidState(message: string, status: string): AppError {
   return conflictError(CONFLICT_REASONS.INVALID_STATE, message, { status });
 }
 
-function checklistFrom(
+export function checklistFrom(
   items: readonly { label: string; required: boolean }[],
 ): StoredChecklistItem[] {
   return items.map((item) => ({
@@ -669,7 +669,8 @@ export async function updateTemplate(
 
 // Generation (job `task-generation`) -------------------------------------------------------------
 
-async function generated(
+/** Opens a system task unless its `sourceKey` is taken at the branch; true when it opened one. */
+export async function generated(
   tx: Tx,
   context: RequestContext,
   values: typeof tasks.$inferInsert & { branchId: string },

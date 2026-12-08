@@ -63,12 +63,16 @@ function listPriceOf(item: PosCatalogItemDto): number {
   return item.branchPricePaisa ?? item.zonePricePaisa ?? item.basePricePaisa;
 }
 
-/** What every label of the branch should show now. */
-export async function labelsOf(branchId: string, now: Date): Promise<EslLabelContent[]> {
+/** What every label of the branch (or of the SKUs given) should show now. */
+export async function labelsOf(
+  branchId: string,
+  now: Date,
+  variantIds: readonly string[] | "all" = "all",
+): Promise<EslLabelContent[]> {
   const today = snapshot.todayOf(now);
   const { items } = await snapshot.pricingItems(db, {
     branchId,
-    variantIds: "all",
+    variantIds,
     today,
     withStock: false,
   });
