@@ -257,7 +257,7 @@ async function receiveOne(message: Received): Promise<boolean> {
         branchId,
         type: "whatsapp.conversation_opened",
         title: `New WhatsApp message from ${message.profileName ?? message.phone}`,
-        link: `/online/whatsapp/${conversationId}`,
+        link: `/online-orders/whatsapp/${conversationId}`,
         data: { conversationId },
         key: conversationId,
       });
@@ -755,7 +755,7 @@ export async function transfer(
       branchId: body.branchId,
       type: "whatsapp.conversation_transferred",
       title: `WhatsApp conversation with ${conversation.profileName ?? conversation.phone} moved to your branch`,
-      link: `/online/whatsapp/${id}`,
+      link: `/online-orders/whatsapp/${id}`,
       data: { conversationId: id },
       key: `${id}:${body.branchId}:${Date.now()}`,
     });
