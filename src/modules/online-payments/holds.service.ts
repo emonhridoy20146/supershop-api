@@ -5,7 +5,14 @@
  * longer wanted — order cancelled, not needed, or past `payments.authorizationHoldHours` — are
  * released by the payment job (`releaseDue`).
  */
-import { BUSINESS_RULES, PAYMENT_GATEWAY_LABELS, type PaymentGateway } from "@supershop/shared";
+import {
+  BUSINESS_RULES,
+  paisa,
+  PAYMENT_GATEWAY_LABELS,
+  subtractPaisa,
+  type Paisa,
+  type PaymentGateway,
+} from "@supershop/shared";
 import { db } from "../../db/client";
 import { ruleError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
@@ -112,13 +119,16 @@ export async function captureForOrder(
   const holds = (await repository.intentsOfOrders(db, [order.id]))
     .filter((intent) => intent.status === "authorized")
     .sort((a, b) => (a.authorizedAt?.getTime() ?? 0) - (b.authorizedAt?.getTime() ?? 0));
-  await holds.reduce<Promise<number>>(async (pending, intent) => {
-    const left = await pending;
-    if (left <= 0) return left;
-    const held = intent.authorizedPaisa ?? intent.amountPaisa;
-    const taken = await captureOne(intent, Math.min(left, held), now);
-    return left - Math.min(left, taken);
-  }, Promise.resolve(duePaisa));
+  await holds.reduce<Promise<Paisa>>(
+    async (pending, intent) => {
+      const left = await pending;
+      if (left <= 0) return left;
+      const held = intent.authorizedPaisa ?? intent.amountPaisa;
+      const taken = await captureOne(intent, Math.min(left, held), now);
+      return subtractPaisa(left, paisa(Math.min(left, taken)));
+    },
+    Promise.resolve(paisa(duePaisa)),
+  );
 }
 
 /** True when the order has a hold to take at packing. */

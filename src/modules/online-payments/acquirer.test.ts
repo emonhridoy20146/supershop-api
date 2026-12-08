@@ -377,6 +377,13 @@ describe("Bangla QR acquirer set-up and settlement files (PAY-11, D-203)", () =>
       .set(s.accountant.headers);
     expect(overdue.body.data.map((row: { id: string }) => row.id)).toContain(late.body.data.id);
     expect(overdue.body.data.map((row: { id: string }) => row.id)).not.toContain(body.id);
+    // The disputes of one payment.
+    const ofIntent = await request(app)
+      .get(`/api/v1/online-payments/disputes?intentId=${body.intentId}&pageSize=100`)
+      .set(s.accountant.headers);
+    expect(ofIntent.body.data.map((row: { id: string }) => row.id).sort()).toEqual(
+      [body.id, late.body.data.id].sort(),
+    );
     // Nothing is left of the payment to dispute.
     const more = await request(app)
       .post("/api/v1/online-payments/disputes")

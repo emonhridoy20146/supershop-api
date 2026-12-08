@@ -121,6 +121,18 @@ describe("report a problem with a delivered order (ONL-24, D-207)", () => {
       );
     expect(upload.status, JSON.stringify(upload.body)).toBe(201);
     const line = { itemId: order.itemId, qtyMilli: 1_000, kind: "damaged" };
+    const shown = async () =>
+      (await request(app).get(`/api/v1/store/orders/${order.id}`).set(w.customer)).body.data;
+    const view = await shown();
+    expect(view.items[0]).toMatchObject({
+      id: order.itemId,
+      deliveredQtyMilli: 2_000,
+      reportableQtyMilli: 2_000,
+      fresh: false,
+    });
+    expect(Date.parse(view.problemWindow.freshEndsAt)).toBeLessThan(
+      Date.parse(view.problemWindow.endsAt),
+    );
 
     const tooMany = await w.report(order.id, {
       id: newId(),
@@ -146,6 +158,7 @@ describe("report a problem with a delivered order (ONL-24, D-207)", () => {
       refund: { state: "none" },
     });
     expect(reported.body.data.photos).toHaveLength(1);
+    expect((await shown()).items[0].reportableQtyMilli).toBe(1_000);
     const mine = await request(app)
       .get(`/api/v1/store/orders/${order.id}/problems`)
       .set(w.customer);

@@ -66,6 +66,7 @@ import * as onlinePayments from "../online-payments/intents.service";
 import * as couriers from "../couriers/bookings.service";
 import { trackUrl } from "../online-payments/pay-links";
 import { riderForCustomer } from "../orders/rider.service";
+import { reportableOf } from "../orders/problem-window";
 
 const MS_PER_MINUTE = 60_000;
 
@@ -505,6 +506,7 @@ function orderDto(
   deliveryVat: { deliveryVatRateBp: number; deliveryVatPaisa: number },
   onlinePayment: OrderOnlinePaymentDto | null,
   rider: NonNullable<StoreOrderDto["rider"]> | null,
+  problems: Awaited<ReturnType<typeof reportableOf>> = null,
 ): StoreOrderDto {
   const { order, items } = found;
   return {
@@ -519,12 +521,16 @@ function orderDto(
     slotDate: order.slotDate,
     slot,
     items: items.map((item) => ({
+      id: item.id,
       variantId: item.variantId,
       name: names.get(item.variantId) ?? "",
       qtyMilli: item.qtyMilli,
       unitPricePaisa: item.unitPricePaisa,
       lineTotalPaisa: item.lineTotalPaisa,
       substitution: item.substitution ?? order.substitutionPreference,
+      deliveredQtyMilli: problems?.lines.get(item.id)?.delivered ?? null,
+      reportableQtyMilli: problems?.lines.get(item.id)?.reportable ?? 0,
+      fresh: problems?.lines.get(item.id)?.fresh ?? false,
     })),
     substitutionPreference: order.substitutionPreference,
     speed: order.speed,
@@ -540,6 +546,7 @@ function orderDto(
     rider,
     trackingUrl: trackUrl(order.id),
     scheduleId: order.scheduleId,
+    problemWindow: problems?.window ?? null,
   };
 }
 
@@ -569,6 +576,7 @@ export async function orderOf(customerId: string, orderId: string): Promise<Stor
     await deliveryVatOf(found.order),
     (await onlinePayments.onlinePaymentsOf(db, [found.order])).get(found.order.id) ?? null,
     await riderForCustomer(found.order),
+    await reportableOf(db, found.order, found.items, new Date()),
   );
 }
 

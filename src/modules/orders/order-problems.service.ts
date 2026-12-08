@@ -26,7 +26,7 @@ import {
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
 import { db, type Tx } from "../../db/client";
-import { orderProblems, products, variants } from "../../db/schema";
+import { orderProblems } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
@@ -35,7 +35,6 @@ import * as audit from "../audit/audit.service";
 import { attachToOwner, filesOwnedBy, requireFreeFileFor } from "../files/files.service";
 import { assertBranchInScope, isBranchVisible } from "../inventory/scope";
 import { notify } from "../notifications/notify";
-import { getSetting } from "../org/settings.service";
 import { listBranchScope } from "../purchasing/common";
 import * as returnsRepository from "../sales/returns.repository";
 import { writeReturn } from "../sales/returns.service";
@@ -44,9 +43,9 @@ import * as repository from "./order-problems.repository";
 import type { ProblemListed } from "./order-problems.repository";
 import * as ordersRepository from "./orders.repository";
 import { placeReplacement } from "./orders.service";
+import { problemWindows } from "./problem-window";
 
 const OWNER_TYPE = "order_problem";
-const MS_PER_HOUR = 3_600_000;
 /** Reports of one order shown to its customer. */
 const MAX_REPORTS_SHOWN = 100;
 
@@ -130,18 +129,9 @@ async function windowOf(
   deliveredAt: Date,
   variantIds: readonly string[],
 ): Promise<{ fresh: boolean; endsAt: Date }> {
-  // One transaction client runs one query at a time.
-  const hours = await getSetting("online.problemWindowHours", branchId, tx);
-  const freshHours = await getSetting("online.freshProblemWindowHours", branchId, tx);
-  const freshDays = await getSetting("online.freshShelfLifeDays", undefined, tx);
-  const lives = await tx
-    .select({ shelfLifeDays: products.shelfLifeDays })
-    .from(variants)
-    .innerJoin(products, eq(products.id, variants.productId))
-    .where(inArray(variants.id, [...variantIds]));
-  const fresh = lives.some((row) => row.shelfLifeDays !== null && row.shelfLifeDays <= freshDays);
-  const windowHours = fresh ? Math.min(freshHours, hours) : hours;
-  return { fresh, endsAt: new Date(deliveredAt.getTime() + windowHours * MS_PER_HOUR) };
+  const windows = await problemWindows(tx, branchId, deliveredAt, variantIds);
+  const fresh = variantIds.some((id) => windows.freshVariants.has(id));
+  return { fresh, endsAt: fresh ? windows.freshEndsAt : windows.endsAt };
 }
 
 export async function report(
@@ -249,7 +239,7 @@ export async function report(
       branchId: order.branchId,
       type: "order.problem_reported",
       title: `Order ${order.number}: the customer reported a problem`,
-      link: `/orders/problems/${body.id}`,
+      link: `/online-orders/problems/${body.id}`,
       data: { orderId: order.id, problemId: body.id },
       key: `order.problem_reported:${body.id}`,
     });

@@ -106,6 +106,7 @@ export async function list(
     scope === "all" ? undefined : inArray(paymentDisputes.branchId, scope),
     query.status ? eq(paymentDisputes.status, query.status) : undefined,
     query.provider ? eq(paymentDisputes.provider, query.provider) : undefined,
+    query.intentId ? eq(paymentDisputes.intentId, query.intentId) : undefined,
     query.overdue
       ? and(
           inArray(paymentDisputes.status, ["open", "responded"]),

@@ -122,9 +122,9 @@ export async function linesOf(database: DbOrTx, problemIds: readonly string[]) {
     .where(inArray(orderProblemLines.problemId, [...problemIds]));
 }
 
-/** Units of each order item already claimed by other reports not rejected (locks them). */
-export async function claimedOf(tx: Tx, orderId: string, exceptId: string) {
-  const rows = await tx
+/** Units of each order item already claimed by (other) reports that are not rejected. */
+export async function claimedOf(database: DbOrTx, orderId: string, exceptId: string | null) {
+  const rows = await database
     .select({
       itemId: orderProblemLines.itemId,
       claimed: sql<string>`sum(coalesce(${orderProblemLines.approvedQtyMilli}, ${orderProblemLines.qtyMilli}))::text`,
@@ -135,7 +135,7 @@ export async function claimedOf(tx: Tx, orderId: string, exceptId: string) {
       and(
         eq(orderProblems.orderId, orderId),
         ne(orderProblems.status, "rejected"),
-        ne(orderProblems.id, exceptId),
+        exceptId === null ? undefined : ne(orderProblems.id, exceptId),
       ),
     )
     .groupBy(orderProblemLines.itemId);
