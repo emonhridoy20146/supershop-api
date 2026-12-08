@@ -224,6 +224,7 @@ export async function list(
     query.purpose ? eq(paymentIntents.purpose, query.purpose) : undefined,
     query.status ? eq(paymentIntents.status, query.status) : undefined,
     query.orderId ? eq(paymentIntents.orderId, query.orderId) : undefined,
+    query.customerId ? eq(paymentIntents.customerId, query.customerId) : undefined,
     query.unsettled === "true"
       ? and(isNotNull(paymentIntents.paidAt), isNull(paymentIntents.settlementId))
       : undefined,

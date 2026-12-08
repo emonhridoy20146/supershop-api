@@ -20,6 +20,7 @@ import {
   idParamSchema,
   openCreditAccountBodySchema,
   updateCreditAccountBodySchema,
+  sendStatementLinkBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -32,8 +33,10 @@ import {
   requirePermission,
 } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
+import { statementSendAccountLimiter, statementSendUserLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
+import * as notifyService from "./credit-notify.service";
 import * as reportsService from "./credit-reports.service";
 import * as limitReview from "./limit-review.service";
 import { monthInvoiceFileName, renderMonthInvoicePdf } from "./month-invoice-pdf";
@@ -111,6 +114,20 @@ creditAccountsRouter.patch(
   async (req, res) => {
     const { params, body } = input(req, termsSchemas);
     res.json({ data: await accountsService.updateTerms(authedCtx(req), params.id, body) });
+  },
+);
+
+const sendStatementSchemas = { params: idParamSchema, body: sendStatementLinkBodySchema };
+creditAccountsRouter.post(
+  "/:id/statement-link",
+  requireAuth(),
+  requirePermission("credit.collect"),
+  statementSendUserLimiter,
+  statementSendAccountLimiter,
+  validate(sendStatementSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, sendStatementSchemas);
+    res.json({ data: await notifyService.sendStatementNow(authedCtx(req), params.id, body) });
   },
 );
 

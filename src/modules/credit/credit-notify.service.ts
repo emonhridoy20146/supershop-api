@@ -6,13 +6,27 @@
  * A message is sent at most once per ledger entry or statement (unique index on the SMS log).
  */
 import { createHash, randomBytes } from "node:crypto";
-import { addBusinessDays, businessDateOf, type CustomerStatementDto } from "@supershop/shared";
+import {
+  addBusinessDays,
+  businessDateOf,
+  daysBetween,
+  maskPhone,
+  MAX_SENT_STATEMENT_DAYS,
+  type CustomerStatementDto,
+  type StatementLinkSentDto,
+  type sendStatementLinkBodySchema,
+} from "@supershop/shared";
+import type { z } from "zod";
 import { sql } from "drizzle-orm";
 import { env } from "../../config/env";
 import { db } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import { statementLinks } from "../../db/schema";
-import { notFound } from "../../lib/errors";
+import { AppError, notFound } from "../../lib/errors";
+import type { AuthedContext } from "../../lib/request-context";
+import * as audit from "../audit/audit.service";
+import * as customersRepository from "../customers/customers.repository";
+import * as ledgerRepository from "./credit-ledger.repository";
 import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import { getSetting } from "../org/settings.service";
@@ -218,6 +232,104 @@ async function ensureLink(
     });
     return { id, url };
   });
+}
+
+/** Sent by staff: one per send, so the once-only index never refuses it. */
+const STATEMENT_SENT = "statement_link_sent";
+
+function invalidPeriod(path: string, message: string): AppError {
+  return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
+}
+
+/**
+ * Staff send a credit customer their statement link by SMS now (coordinator ask, D-203). A link
+ * for the same period gets a new token, so only the newest SMS link works.
+ */
+export async function sendStatementNow(
+  context: AuthedContext,
+  customerId: string,
+  body: z.output<typeof sendStatementLinkBodySchema>,
+  now = new Date(),
+): Promise<StatementLinkSentDto> {
+  const today = businessDateOf(now);
+  const periodTo = body.to ?? today;
+  const periodFrom = body.from ?? previousMonth(today).from;
+  if (periodTo > today) throw invalidPeriod("to", "Not after today");
+  if (periodFrom > periodTo) throw invalidPeriod("from", "Not after the end of the period");
+  if (daysBetween(periodFrom, periodTo) >= MAX_SENT_STATEMENT_DAYS) {
+    throw invalidPeriod("from", `At most ${String(MAX_SENT_STATEMENT_DAYS)} days`);
+  }
+  const [account, customer] = await Promise.all([
+    ledgerRepository.findAccount(db, customerId),
+    customersRepository.findCustomer(db, customerId),
+  ]);
+  if (!account || !customer) throw notFound("Credit account");
+  if (!customer.phone) throw invalidPeriod("customerId", "The customer has no mobile number");
+  const report = await statement(context, customerId, { from: periodFrom, to: periodTo });
+  const days = await getSetting("credit.statementLinkDays");
+  const link = await replaceLink(customerId, { from: periodFrom, to: periodTo }, days, now);
+  const sms = await sendSms({
+    to: customer.phone,
+    template: "credit_statement",
+    values: {
+      name: customer.name,
+      month:
+        periodFrom.slice(0, 7) === periodTo.slice(0, 7)
+          ? periodTo.slice(0, 7)
+          : `${periodFrom} to ${periodTo}`,
+      opening: smsMoney(report.openingBalancePaisa),
+      purchases: smsMoney(report.debitsPaisa),
+      payments: smsMoney(report.creditsPaisa),
+      balance: smsMoney(report.closingBalancePaisa),
+      link: link.url,
+    },
+    related: { type: STATEMENT_SENT, id: newId() },
+  });
+  await db.transaction(async (tx) => {
+    await audit.record(tx, context, {
+      action: "statement_link.sent",
+      entityType: "statement_link",
+      entityId: link.id,
+      branchId: null,
+      after: { customerId, periodFrom, periodTo, sms: sms.status },
+    });
+  });
+  return {
+    linkId: link.id,
+    periodFrom,
+    periodTo,
+    expiresAt: link.expiresAt.toISOString(),
+    sms: { to: maskPhone(customer.phone), status: sms.status },
+  };
+}
+
+/** A fresh token for the customer's link of this period (made when missing). */
+async function replaceLink(
+  customerId: string,
+  period: { from: string; to: string },
+  days: number,
+  now: Date,
+): Promise<{ id: string; url: string; expiresAt: Date }> {
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now.getTime() + days * 86_400_000);
+  const url = `${env.PUBLIC_WEB_URL.replace(/\/$/, "")}/st/${token}`;
+  const id = newId();
+  const [row] = await db
+    .insert(statementLinks)
+    .values({
+      id,
+      customerId,
+      periodFrom: period.from,
+      periodTo: period.to,
+      tokenHash: hashToken(token),
+      expiresAt,
+    })
+    .onConflictDoUpdate({
+      target: [statementLinks.customerId, statementLinks.periodFrom, statementLinks.periodTo],
+      set: { tokenHash: hashToken(token), expiresAt, revokedAt: null },
+    })
+    .returning({ id: statementLinks.id });
+  return { id: row?.id ?? id, url, expiresAt };
 }
 
 interface LiveLink {

@@ -213,6 +213,23 @@ export const testMessageLimiter = limiter({
   message: "Too many test messages. Try again later.",
 });
 
+/**
+ * Statement links sent by staff (D-203) cost an SMS and reach the customer: 5 an hour per credit
+ * account, and 60 an hour per member of staff.
+ */
+export const statementSendAccountLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 5,
+  keyGenerator: (req) => `statement-send:account:${String(req.params.id)}`,
+  message: "This customer was sent their statement several times already. Try again later.",
+});
+export const statementSendUserLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 60,
+  keyGenerator: (req) => `statement-send:user:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many statements sent. Try again later.",
+});
+
 /** Provider webhooks (WhatsApp delivery reports and replies): 600 a minute per address. */
 export const webhookLimiter = limiter({
   windowMs: MINUTE,
