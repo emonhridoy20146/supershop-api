@@ -113,6 +113,7 @@ async function returnDto(id: string, context: AuthedContext): Promise<SaleReturn
   const { ret } = row;
   const items = await returnsRepository.returnItems(db, id);
   const refunds = await returnsRepository.returnRefunds(db, id);
+  const givenBack = await returnsRepository.returnPromotionsOf(db, id);
   return {
     id: ret.id,
     number: ret.number,
@@ -144,6 +145,13 @@ async function returnDto(id: string, context: AuthedContext): Promise<SaleReturn
     pointsReversed: ret.pointsReversed,
     pointsRestored: ret.pointsRestored,
     rewardDeductionPaisa: ret.rewardDeductionPaisa,
+    fundedPaisa: ret.fundedPaisa,
+    promotions: givenBack.map((row) => ({
+      promotionId: row.promotionId,
+      name: row.name,
+      fundedPaisa: row.fundedPaisa,
+      funder: row.funder?.id ? row.funder : null,
+    })),
     reason: ret.reason,
     createdBy: ret.createdBy ? { id: ret.createdBy, name: row.userName ?? "" } : null,
   };

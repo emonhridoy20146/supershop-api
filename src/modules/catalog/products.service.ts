@@ -199,7 +199,7 @@ function snapshot(row: ProductRow) {
 }
 
 export async function list(
-  _context: AuthedContext,
+  context: AuthedContext,
   query: {
     page: number;
     pageSize: number;
@@ -228,6 +228,11 @@ export async function list(
     brandsRepository.findBrands(db, brandIds),
   ]);
   const brandNames = new Map(brands.map((brand) => [brand.id, brand.name]));
+  // CAT-23 (D-190): what the caller's branch allows by courier.
+  const courierAllowed = await getSetting(
+    "online.courierAllowedHazards",
+    context.branchId ?? undefined,
+  );
   const rows = result.rows.map((row): ProductListItemDto => {
     const defaultVariant = summaries.defaults.find((variant) => variant.productId === row.id);
     // Images arrive ordered, so the first one of the product is its cover.
@@ -258,6 +263,10 @@ export async function list(
         : null,
       image: cover ? { url: imageDto(cover).url } : null,
       drug: drugOf(row),
+      courierBlockedBy: courierBlockReasons(
+        { ...row, courierHazards: courierHazardsOf(row) },
+        courierAllowed,
+      ),
       updatedAt: row.updatedAt.toISOString(),
     };
   });

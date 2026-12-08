@@ -405,6 +405,13 @@ describe("courier-safe items (CAT-23, D-190)", () => {
       courierHazards: ["liquid"],
       courierBlockedBy: ["liquid"],
     });
+    const listed = await request(app)
+      .get(`/api/v1/products?q=${encodeURIComponent(marked.body.data.name)}`)
+      .set(s.owner.headers)
+      .expect(200);
+    expect(
+      listed.body.data.find((row: { id: string }) => row.id === productId)?.courierBlockedBy,
+    ).toEqual(["liquid"]);
 
     const refusedBooking = await s.book(packed.id);
     expect(refusedBooking.status).toBe(422);

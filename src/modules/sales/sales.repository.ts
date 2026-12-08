@@ -4,6 +4,7 @@ import {
   branches,
   coupons,
   customers,
+  promotionFunders,
   promotions,
   saleCharges,
   saleInvoices,
@@ -75,9 +76,14 @@ export function chargesOf(database: DbOrTx, saleId: string) {
 
 export function promotionsOf(database: DbOrTx, saleId: string) {
   return database
-    .select({ row: salePromotions, name: promotions.name })
+    .select({
+      row: salePromotions,
+      name: promotions.name,
+      funder: { id: promotionFunders.id, name: promotionFunders.name, kind: promotionFunders.kind },
+    })
     .from(salePromotions)
     .innerJoin(promotions, eq(promotions.id, salePromotions.promotionId))
+    .leftJoin(promotionFunders, eq(promotionFunders.id, promotions.funderId))
     .where(eq(salePromotions.saleId, saleId))
     .orderBy(asc(promotions.name));
 }

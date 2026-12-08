@@ -148,11 +148,13 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       amountPaisa: payment.amountPaisa,
       reference: payment.reference,
     })),
-    promotions: promotions.map(({ row: applied, name }) => ({
+    promotions: promotions.map(({ row: applied, name, funder }) => ({
       promotionId: applied.promotionId,
       name,
       discountPaisa: applied.discountPaisa,
       couponId: applied.couponId,
+      fundedPaisa: applied.fundedPaisa,
+      funder: funder?.id ? funder : null,
     })),
     totals: {
       subtotalPaisa: sale.subtotalPaisa,

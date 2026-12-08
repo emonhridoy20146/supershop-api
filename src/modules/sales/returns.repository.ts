@@ -7,6 +7,7 @@ import {
   creditInvoices,
   customers,
   locations,
+  promotionFunders,
   saleItems,
   promotions,
   salePromotions,
@@ -368,4 +369,20 @@ export async function insertReturnPromotions(
 ): Promise<void> {
   if (rows.length > 0)
     await tx.insert(saleReturnPromotions).values(rows.map((row) => ({ id: newId(), ...row })));
+}
+
+/** PRC-19 (D-192): the funded share each promotion gave back with a return, with its funder. */
+export function returnPromotionsOf(database: DbOrTx, saleReturnId: string) {
+  return database
+    .select({
+      promotionId: saleReturnPromotions.promotionId,
+      name: promotions.name,
+      fundedPaisa: saleReturnPromotions.fundedPaisa,
+      funder: { id: promotionFunders.id, name: promotionFunders.name, kind: promotionFunders.kind },
+    })
+    .from(saleReturnPromotions)
+    .innerJoin(promotions, eq(promotions.id, saleReturnPromotions.promotionId))
+    .leftJoin(promotionFunders, eq(promotionFunders.id, promotions.funderId))
+    .where(eq(saleReturnPromotions.saleReturnId, saleReturnId))
+    .orderBy(asc(promotions.name));
 }

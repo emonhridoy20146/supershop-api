@@ -204,6 +204,9 @@ describe("promotion funders (PRC-15, PRC-16, PRC-19, D-191)", () => {
     const sold = await ring(world.cashier.headers, customer, oil.variant.id);
     expect(sold.status, JSON.stringify(sold.body)).toBe(201);
     expect(sold.body.data.totals.totalPaisa).toBe(18_000);
+    expect(sold.body.data.promotions).toMatchObject([
+      { fundedPaisa: 1000, funder: { id: bank.body.data.id, kind: "bank" } },
+    ]);
     const saleJournal = await journalOf("sale", sold.body.data.id);
     expect(saleJournal).toMatchObject({
       funder_receivable: 1000,
@@ -234,6 +237,10 @@ describe("promotion funders (PRC-15, PRC-16, PRC-19, D-191)", () => {
     expect(await journalOf("sale_return", returned.body.data.id)).toMatchObject({
       funder_receivable: -1000,
       promotion_funding_income: 1000,
+    });
+    expect(returned.body.data).toMatchObject({
+      fundedPaisa: 1000,
+      promotions: [{ fundedPaisa: 1000, funder: { id: bank.body.data.id } }],
     });
   });
 
