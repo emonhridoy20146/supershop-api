@@ -1030,6 +1030,13 @@
       "when": 1796739376086,
       "tag": "0146_masked_calls_door_qr",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1796741699139,
+      "tag": "0147_supplier_portal_insights",
+      "breakpoints": true
     }
   ]
 }

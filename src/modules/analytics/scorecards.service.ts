@@ -16,7 +16,7 @@ import {
   type warehouseScorecardQuerySchema,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db } from "../../db/client";
+import { db, type DbOrTx } from "../../db/client";
 import type { AuthedContext } from "../../lib/request-context";
 import { assertBranchInScope } from "../inventory/scope";
 import { getSetting } from "../org/settings.service";
@@ -118,15 +118,19 @@ function supplierRow(row: SqlRow, weights: SupplierScoreWeights): SupplierScorec
 }
 
 /** Supplier rows for a period; orders count as due only once their expected day has passed. */
-export async function supplierRows(input: {
-  readonly from: string;
-  readonly to: string;
-  readonly branchIds: Branches;
-  readonly supplierId: string | undefined;
-}): Promise<SupplierScorecardRowDto[]> {
+export async function supplierRows(
+  input: {
+    readonly from: string;
+    readonly to: string;
+    readonly branchIds: Branches;
+    readonly supplierId: string | undefined;
+  },
+  /** SUP-15 (D-211): the supplier portal reads its own card inside `asSupplier()`. */
+  database: DbOrTx = db,
+): Promise<SupplierScorecardRowDto[]> {
   const yesterday = addBusinessDays(today(), -1);
   const weights = await getSetting("purchasing.supplierScoreWeights");
-  const rows = await repo.supplierFacts(db, {
+  const rows = await repo.supplierFacts(database, {
     ...input,
     dueThrough: input.to < yesterday ? input.to : yesterday,
   });

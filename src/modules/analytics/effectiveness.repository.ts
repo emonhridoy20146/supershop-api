@@ -25,12 +25,27 @@ export async function promotionFacts(
     readonly today: string;
     readonly branchIds: Branches;
     readonly promotionId: string | undefined;
+    /** SUP-12 (D-211): only these promotions (the supplier portal's own). */
+    readonly promotionIds?: readonly string[];
   },
 ): Promise<SqlRow[]> {
   const branches = inBranches(sql`s.branch_id`, input.branchIds);
   const period = sql`s.business_date between ${input.from}::date and ${input.to}::date`;
+  const only = input.promotionIds;
   const promotion = (column: SQL) =>
-    input.promotionId ? sql`and ${column} = ${input.promotionId}::uuid` : sql``;
+    sql`${input.promotionId ? sql`and ${column} = ${input.promotionId}::uuid` : sql``}
+      ${
+        only
+          ? sql`and ${column} in (${
+              only.length === 0
+                ? sql`null`
+                : sql.join(
+                    only.map((id) => sql`${id}::uuid`),
+                    sql`, `,
+                  )
+            })`
+          : sql``
+      }`;
   return rowsOf(
     database,
     sql`

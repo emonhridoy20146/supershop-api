@@ -116,6 +116,7 @@ describe("seedDatabase", () => {
         "supplier_portal.asn",
         "supplier_portal.documents",
         "supplier_portal.finance",
+        "supplier_portal.insights",
         "supplier_portal.respond",
         "supplier_portal.users",
       ]);

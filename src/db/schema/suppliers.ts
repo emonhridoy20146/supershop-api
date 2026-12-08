@@ -64,6 +64,8 @@ export const suppliers = pgTable(
     paymentTermsDays: integer().notNull().default(0),
     notes: text(),
     portalShowStock: boolean().notNull().default(false),
+    /** SUP-18 (D-211): the supplier sees the forecast and open order plan of its products. */
+    portalShareForecast: boolean().notNull().default(false),
     /** SRM-09: supplies on consignment (its goods stay its own until sold). */
     isConsignment: boolean().notNull().default(false),
     /** D-159 (Q-SRM2): who bears consignment shrinkage, and the supplier's share when shared. */

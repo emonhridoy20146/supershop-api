@@ -104,6 +104,7 @@ function toDto(
     drugLicenceExpiresOn: row.drugLicenceExpiresOn,
     notes: row.notes,
     portalShowStock: row.portalShowStock,
+    portalShareForecast: row.portalShareForecast,
     consignmentShrinkageBearer:
       row.consignmentShrinkageBearer === "supplier" || row.consignmentShrinkageBearer === "shared"
         ? row.consignmentShrinkageBearer
@@ -137,6 +138,7 @@ function snapshot(row: SupplierRow) {
     paymentTermsDays: row.paymentTermsDays,
     notes: row.notes,
     portalShowStock: row.portalShowStock,
+    portalShareForecast: row.portalShareForecast,
     isConsignment: row.isConsignment,
     isActive: row.isActive,
   };
@@ -305,6 +307,13 @@ export async function create(
   context: AuthedContext,
   body: CreateSupplierInput,
 ): Promise<{ supplier: SupplierDto; created: boolean }> {
+  // SUP-06, SUP-18 (D-211): sharing with the supplier is decided by `supplier.portal.manage`.
+  if (
+    (body.portalShowStock || body.portalShareForecast) &&
+    !context.actor.permissions.has("supplier.portal.manage")
+  ) {
+    throw forbidden("Sharing with the supplier in the portal needs supplier.portal.manage");
+  }
   const existing = await suppliersRepository.findSupplier(db, body.id);
   if (existing) {
     if (existing.name !== body.name || (body.code !== undefined && existing.code !== body.code)) {
@@ -351,6 +360,7 @@ export async function create(
     paymentTermsDays: body.paymentTermsDays,
     notes: body.notes,
     portalShowStock: body.portalShowStock,
+    portalShareForecast: body.portalShareForecast,
     isConsignment: body.isConsignment,
     consignmentShrinkageBearer: body.consignmentShrinkageBearer,
     consignmentSupplierShareBp:
@@ -441,7 +451,7 @@ export async function update(
 ): Promise<SupplierDto> {
   // SUP-06: what a supplier sees in the portal is decided by `supplier.portal.manage`.
   if (
-    body.portalShowStock !== undefined &&
+    (body.portalShowStock !== undefined || body.portalShareForecast !== undefined) &&
     !context.actor.permissions.has("supplier.portal.manage")
   ) {
     throw forbidden("Changing what the supplier sees in the portal needs supplier.portal.manage");

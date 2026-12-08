@@ -27,6 +27,12 @@ import {
   createPortalUserBodySchema,
   updatePortalUserBodySchema,
   supplierDocumentListQuerySchema,
+  portalForecastQuerySchema,
+  portalFunderClaimListQuerySchema,
+  portalNearExpiryQuerySchema,
+  portalPromotionResultsQuerySchema,
+  portalScorecardQuerySchema,
+  portalSellThroughQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { z } from "zod";
@@ -39,6 +45,7 @@ import { input, validate } from "../../middleware/validate";
 import * as portalBills from "./bills.service";
 import * as collaboration from "./collaboration.service";
 import * as deductions from "./deductions.service";
+import * as insights from "./insights.service";
 import * as proposals from "./proposals.service";
 import * as portalUsers from "./portal-users.service";
 import * as portal from "./portal.service";
@@ -675,3 +682,92 @@ supplierPortalRouter.post(
     res.json({ data: await proposals.withdrawProposal(authedCtx(req), params.id) });
   },
 );
+
+// 7.E13 (D-211): insights about the supplier's own products --------------------------------------
+
+const insightAccess = requirePermission("supplier_portal.insights");
+
+// SUP-11: sell-through by branch and day, and near-expiry stock (while stock is shared).
+const sellThroughSchemas = { query: portalSellThroughQuerySchema };
+supplierPortalRouter.get(
+  "/sell-through",
+  insightAccess,
+  validate(sellThroughSchemas),
+  async (req, res) => {
+    const { query } = input(req, sellThroughSchemas);
+    res.json({ data: await insights.sellThrough(authedCtx(req), query) });
+  },
+);
+
+const nearExpirySchemas = { query: portalNearExpiryQuerySchema };
+supplierPortalRouter.get(
+  "/near-expiry",
+  insightAccess,
+  validate(nearExpirySchemas),
+  async (req, res) => {
+    const { query } = input(req, nearExpirySchemas);
+    res.json({ data: await insights.nearExpiry(authedCtx(req), query) });
+  },
+);
+
+// SUP-12: results of the promotions the supplier funds, and the claims billed to it.
+const promotionResultSchemas = { query: portalPromotionResultsQuerySchema };
+supplierPortalRouter.get(
+  "/promotion-results",
+  insightAccess,
+  validate(promotionResultSchemas),
+  async (req, res) => {
+    const { query } = input(req, promotionResultSchemas);
+    res.json({ data: await insights.promotionResults(authedCtx(req), query) });
+  },
+);
+
+const funderClaimListSchemas = { query: portalFunderClaimListQuerySchema };
+supplierPortalRouter.get(
+  "/funder-claims",
+  requirePermission("supplier_portal.finance"),
+  validate(funderClaimListSchemas),
+  async (req, res) => {
+    const { query } = input(req, funderClaimListSchemas);
+    const { rows, total } = await insights.funderClaims(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+supplierPortalRouter.get(
+  "/funder-claims/:id",
+  requirePermission("supplier_portal.finance"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await insights.funderClaim(authedCtx(req), params.id) });
+  },
+);
+
+// SUP-15: the supplier's own scorecard.
+const scorecardSchemas = { query: portalScorecardQuerySchema };
+supplierPortalRouter.get(
+  "/scorecard",
+  insightAccess,
+  validate(scorecardSchemas),
+  async (req, res) => {
+    const { query } = input(req, scorecardSchemas);
+    res.json({ data: await insights.scorecard(authedCtx(req), query) });
+  },
+);
+
+// SUP-18: forecast and open order plan (while the owner shares them).
+const forecastSchemas = { query: portalForecastQuerySchema };
+supplierPortalRouter.get(
+  "/forecast",
+  insightAccess,
+  validate(forecastSchemas),
+  async (req, res) => {
+    const { query } = input(req, forecastSchemas);
+    res.json({ data: await insights.forecast(authedCtx(req), query) });
+  },
+);
+
+supplierPortalRouter.get("/order-plan", insightAccess, async (req, res) => {
+  res.json({ data: await insights.orderPlan(authedCtx(req)) });
+});
