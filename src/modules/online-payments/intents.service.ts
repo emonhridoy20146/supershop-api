@@ -22,10 +22,13 @@ import {
   businessDateOf,
   CONFLICT_REASONS,
   PAYMENT_GATEWAY_LABELS,
+  PAYMENT_INTENT_PROVIDER_LABELS,
   formatBDT,
   paisa,
   subtractPaisa,
+  type CollectionMethod,
   type OrderOnlinePaymentDto,
+  type PaymentIntentProvider,
   type PaymentGateway,
   type PaymentIntentDto,
   type PaymentIntentStatus,
@@ -54,6 +57,8 @@ import {
   type PaymentCheck,
 } from "../integrations/payments";
 import { notify } from "../notifications/notify";
+import { bookRemotePayment, lockOwed } from "../credit/remote-payments";
+import * as storeCredit from "../customers/store-credit.service";
 import * as ordersRepository from "../orders/orders.repository";
 import type { OrderRow } from "../orders/orders.repository";
 import * as terminalsRepository from "../org/terminals.repository";
@@ -61,7 +66,7 @@ import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { shopName } from "../sms/sms.service";
 import * as repository from "./online-payments.repository";
 import type { IntentRow, RefundRow } from "./online-payments.repository";
-import { notifyUrl, payUrl, readPayToken, returnUrl } from "./pay-links";
+import { notifyUrl, payUrl, readPayToken, repaymentResultUrl, returnUrl } from "./pay-links";
 
 /** Crockford base 32: no I, L, O or U, so a reference read aloud is not misheard. */
 const REFERENCE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -687,6 +692,7 @@ async function settle(
       },
     });
     if (intent.purpose === "online_order") await receivedForOrder(tx, context, intent, asked, now);
+    if (intent.purpose === "credit_repayment") await receivedForRepayment(tx, context, intent, now);
     return intent;
   });
 }
@@ -761,6 +767,246 @@ async function receivedForOrder(
   });
 }
 
+// Credit repayments from far away (CRD-19, D-201) --------------------------------------------------
+
+/** The customer payment method a repayment is booked as. */
+const REPAYMENT_METHOD: Readonly<Record<PaymentIntentProvider, CollectionMethod>> = {
+  bkash: "bkash",
+  nagad: "nagad",
+  sslcommerz: "card",
+  bangla_qr: "bangla_qr",
+};
+
+/**
+ * A repayment arrived: what is owed now comes off the dues (oldest bills first); anything more
+ * goes back — through the gateway, or for a QR (which cannot be refunded online) to the wallet.
+ */
+async function receivedForRepayment(
+  tx: Tx,
+  context: RequestContext,
+  intent: IntentRow,
+  now: Date,
+): Promise<void> {
+  const customerId = intent.customerId;
+  if (!customerId) throw new AppError("INTERNAL", "a credit repayment without a customer");
+  const owed = await lockOwed(tx, customerId);
+  const applied = Math.min(intent.amountPaisa, owed);
+  const excess = subtractPaisa(paisa(intent.amountPaisa), paisa(applied));
+  const clearing = intent.provider === "bangla_qr" ? "mfs_clearing" : "gateway_clearing";
+  if (applied > 0) {
+    await bookRemotePayment(tx, context, {
+      id: newId(),
+      customerId,
+      branchId: intent.branchId,
+      method: REPAYMENT_METHOD[intent.provider],
+      amountPaisa: applied,
+      reference: intent.transactionId ?? intent.reference,
+      notes: `Paid remotely (${intent.reference})`,
+      debitAccount: clearing,
+      intentId: intent.id,
+      verifiedBy: null,
+      now,
+    });
+  }
+  if (excess === 0) {
+    await repository.updateIntent(tx, intent.id, { appliedPaisa: applied });
+    return;
+  }
+  const businessDate = businessDateOf(now);
+  const toWallet = intent.provider === "bangla_qr";
+  await posting.post(tx, context, {
+    sourceType: "payment_intent",
+    sourceId: intent.id,
+    businessDate,
+    branchId: intent.branchId,
+    memo: `Repayment ${intent.reference} paid more than was owed`,
+    lines: [
+      { account: clearing, debitPaisa: excess },
+      // Held until the gateway refund is sent (`payment_refunds` clears it), or kept in the wallet.
+      { account: toWallet ? "store_credit" : "order_prepayments", creditPaisa: excess },
+    ],
+  });
+  if (toWallet) {
+    await storeCredit.post(tx, {
+      customerId,
+      branchId: intent.branchId,
+      type: "refund",
+      amountPaisa: excess,
+      businessDate,
+      refType: "payment_intent",
+      refId: intent.id,
+      note: `More than was owed, paid by Bangla QR ${intent.reference}`,
+      createdBy: null,
+    });
+    await repository.updateIntent(tx, intent.id, { appliedPaisa: intent.amountPaisa });
+    return;
+  }
+  await repository.updateIntent(tx, intent.id, { appliedPaisa: applied });
+  Object.assign(intent, { appliedPaisa: applied });
+  await requestRefund(tx, context, {
+    intent,
+    amountPaisa: excess,
+    reason: "overpaid",
+    note: "More than was owed when the payment arrived",
+  });
+}
+
+/** What a repayment attempt is started with (the customer and the amount are checked by the caller). */
+export interface RepaymentStart {
+  readonly id: string;
+  readonly customerId: string;
+  readonly branchId: string;
+  readonly provider: PaymentIntentProvider;
+  readonly amountPaisa: number;
+  readonly customer: { readonly name: string; readonly phone: string };
+  readonly description: string;
+}
+
+function sameRepayment(intent: IntentRow, start: RepaymentStart): boolean {
+  return (
+    intent.purpose === "credit_repayment" &&
+    intent.customerId === start.customerId &&
+    intent.provider === start.provider &&
+    intent.amountPaisa === start.amountPaisa
+  );
+}
+
+/** The QR of a repayment: the branch's merchant account must be set. */
+async function repaymentQr(start: RepaymentStart, reference: string): Promise<string> {
+  const merchant = await getSetting("payments.banglaQrMerchant", start.branchId);
+  if (!merchant) {
+    throw ruleError(BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE, "Bangla QR is not offered here");
+  }
+  return buildEmvQr({
+    account: { tag: merchant.tag, guid: merchant.guid, merchantId: merchant.merchantId },
+    mcc: merchant.mcc,
+    merchantName: merchant.merchantName,
+    city: merchant.city,
+    amountPaisa: paisa(start.amountPaisa),
+    billNumber: reference,
+    referenceLabel: reference,
+  });
+}
+
+/** The providers a customer of this branch can repay with: its gateways, and QR when set up. */
+export async function repaymentProvidersOf(branchId: string): Promise<PaymentIntentProvider[]> {
+  const [gateways, merchant] = await Promise.all([
+    gatewaysOf(branchId),
+    getSetting("payments.banglaQrMerchant", branchId),
+  ]);
+  return merchant ? [...gateways, "bangla_qr"] : gateways;
+}
+
+/**
+ * Starts a repayment attempt. Earlier open attempts of the customer are cancelled; the new one is
+ * written before the gateway is called. A retry with the same id gives the same attempt.
+ */
+export async function startCreditRepayment(
+  start: RepaymentStart,
+  now = new Date(),
+): Promise<IntentRow> {
+  const existing = await repository.findIntent(db, start.id);
+  if (existing) {
+    if (!sameRepayment(existing, start)) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "This id was used for another payment");
+    }
+    return existing;
+  }
+  if (!(await repaymentProvidersOf(start.branchId)).includes(start.provider)) {
+    throw ruleError(
+      BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE,
+      `${PAYMENT_INTENT_PROVIDER_LABELS[start.provider]} is not offered for paying dues`,
+    );
+  }
+  const reference = newReference();
+  const isQr = start.provider === "bangla_qr";
+  const qrPayload = isQr ? await repaymentQr(start, reference) : null;
+  const minutes = await getSetting("payments.qrIntentMinutes", start.branchId);
+  const context = systemContext(`credit-repay:${start.customerId}`);
+  await db.transaction(async (tx) => {
+    const open = (await repository.lockRepaymentsOf(tx, start.customerId)).filter((row) =>
+      OPEN_STATES.has(row.status),
+    );
+    for (const row of open) {
+      await repository.updateIntent(tx, row.id, {
+        status: "cancelled",
+        closedAt: now,
+        failureReason: "Another payment was started",
+      });
+    }
+    await repository.insertIntent(tx, {
+      id: start.id,
+      provider: start.provider,
+      purpose: "credit_repayment",
+      branchId: start.branchId,
+      customerId: start.customerId,
+      amountPaisa: start.amountPaisa,
+      status: isQr ? "pending" : "created",
+      reference,
+      qrPayload,
+      expiresAt: new Date(now.getTime() + (isQr ? minutes : DEFAULT_PAY_MINUTES) * MS_PER_MINUTE),
+    });
+    await audit.record(tx, context, {
+      action: "payment_intent.created",
+      entityType: "payment_intent",
+      entityId: start.id,
+      branchId: start.branchId,
+      after: {
+        provider: start.provider,
+        purpose: "credit_repayment",
+        customerId: start.customerId,
+        amountPaisa: start.amountPaisa,
+      },
+    });
+  });
+  if (!isQr) await openRepaymentCheckout(start, reference, now);
+  const row = await repository.findIntent(db, start.id);
+  if (!row) throw notFound("Payment");
+  return row;
+}
+
+async function openRepaymentCheckout(
+  start: RepaymentStart,
+  reference: string,
+  now: Date,
+): Promise<void> {
+  const gateway = start.provider as PaymentGateway;
+  const provider = gatewayOf(gateway);
+  try {
+    if (!provider) throw new GatewayUnavailableError(gateway, "is not set up");
+    const checkout = await provider.createCheckout({
+      reference,
+      amountPaisa: start.amountPaisa,
+      returnUrl: returnUrl(gateway, reference),
+      notifyUrl: notifyUrl(gateway),
+      customer: start.customer,
+      description: start.description,
+    });
+    await db.transaction((tx) =>
+      repository.updateIntent(tx, start.id, {
+        status: "pending",
+        providerPaymentId: checkout.providerPaymentId,
+        redirectUrl: checkout.redirectUrl,
+      }),
+    );
+  } catch (error) {
+    const reason =
+      error instanceof GatewayUnavailableError ? error.message : "The gateway could not be reached";
+    logger.warn({ gateway, intentId: start.id, reason }, "repayment checkout not opened");
+    await db.transaction((tx) =>
+      repository.updateIntent(tx, start.id, {
+        status: "failed",
+        failureReason: reason,
+        closedAt: now,
+      }),
+    );
+    throw ruleError(
+      BUSINESS_RULES.PAYMENT_PROVIDER_UNAVAILABLE,
+      `${PAYMENT_GATEWAY_LABELS[gateway]} is not answering; try again or choose another way to pay`,
+    );
+  }
+}
+
 /**
  * PUBLIC: the customer comes back from the gateway. Returns where to send them next (the pay
  * page, which shows the result); the gateway is asked itself before anything is marked paid.
@@ -771,7 +1017,12 @@ export async function handleReturn(
 ): Promise<string> {
   const reference = params.ref ?? params.tran_id ?? params.order_id ?? "";
   const intent = reference ? await repository.findByReference(db, reference) : null;
-  if (!intent || intent.provider !== gateway || !intent.orderId) throw notFound("Payment");
+  if (!intent || intent.provider !== gateway) throw notFound("Payment");
+  if (intent.purpose === "credit_repayment") {
+    await confirmWithGateway(intent, params, "callback");
+    return repaymentResultUrl(intent.reference);
+  }
+  if (!intent.orderId) throw notFound("Payment");
   await confirmWithGateway(intent, params, "callback");
   return `${payUrl(intent.orderId)}?attempt=${intent.id}`;
 }
@@ -952,6 +1203,10 @@ export async function confirmQr(
         via: "manual",
       },
     });
+    if (intent.purpose === "credit_repayment") {
+      const paid = { status: "paid" as const, transactionId, paidAt: now };
+      await receivedForRepayment(tx, context, { ...intent, ...paid }, now);
+    }
   });
   return get(context, id);
 }

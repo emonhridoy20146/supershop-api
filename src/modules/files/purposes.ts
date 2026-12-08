@@ -51,6 +51,14 @@ export const FILE_PURPOSE_RULES: Readonly<Record<FilePurpose, FilePurposeRule>> 
     uploadAnyOf: ["order.deliver"],
     image: { maxWidth: 1600, maxHeight: 1600 },
   },
+  // CRD-19 (D-201): a customer's bank transfer receipt, sent from the app with a claim.
+  transfer_slip: {
+    maxBytes: FILE_PURPOSE_LIMITS.transfer_slip.maxBytes,
+    visibility: FILE_PURPOSE_LIMITS.transfer_slip.visibility,
+    accepts: ["pdf", "jpeg", "png", "webp"],
+    uploadAnyOf: ["store.account"],
+    image: { maxWidth: 2400, maxHeight: 2400 },
+  },
   // Product photos and category pictures (CAT-07).
   catalog_image: {
     maxBytes: FILE_PURPOSE_LIMITS.catalog_image.maxBytes,
@@ -117,4 +125,6 @@ export const PRIVATE_OWNER_READ_PERMISSIONS: Readonly<Partial<Record<string, Per
   prescription: "pharmacy.view",
   // ONL-15 (D-172): proof-of-delivery photos, for staff who see orders.
   order: "order.view",
+  // CRD-19 (D-201): transfer receipts, for staff who verify the claims.
+  credit_transfer_claim: "credit.transfer.verify",
 };

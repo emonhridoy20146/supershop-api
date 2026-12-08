@@ -64,6 +64,11 @@ export function trackUrl(orderId: string): string {
   return `${base(env.PUBLIC_WEB_URL)}/track/${orderToken(orderId, "order-track")}`;
 }
 
+/** CRD-19 (D-201): where a customer lands after paying dues; the page reads the attempt by reference. */
+export function repaymentResultUrl(reference: string): string {
+  return `${base(env.PUBLIC_WEB_URL)}/repay/result?ref=${reference}`;
+}
+
 export function payUrl(orderId: string): string {
   return `${base(env.PUBLIC_WEB_URL)}/pay/${payToken(orderId)}`;
 }

@@ -1,4 +1,6 @@
 import {
+  createCreditTransferClaimBodySchema,
+  startCreditRepaymentBodySchema,
   ownConsentBodySchema,
   checkoutBodySchema,
   checkoutQuoteBodySchema,
@@ -15,6 +17,7 @@ import {
 } from "@supershop/shared";
 import { Router } from "express";
 import * as messaging from "../messaging/messaging.service";
+import * as repayments from "../credit/repayments.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
@@ -143,6 +146,41 @@ storeRouter.post(
     const customerId = await checkout.customerOf(context);
     const result = await messaging.recordOwnConsent(context, customerId, body);
     res.status(result.created ? 201 : 200).json({ data: result.consents });
+  },
+);
+
+// CRD-19 (D-201): the customer's credit dues, paid from the app.
+storeRouter.get("/credit", requireAuth(), requirePermission("store.account"), async (req, res) => {
+  const customerId = await checkout.customerOf(authedCtx(req));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await repayments.appPage(customerId) });
+});
+
+const repaySchemas = { body: startCreditRepaymentBodySchema };
+storeRouter.post(
+  "/credit/pay",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(repaySchemas),
+  async (req, res) => {
+    const { body } = input(req, repaySchemas);
+    const customerId = await checkout.customerOf(authedCtx(req));
+    res.status(201).json({ data: await repayments.startFromApp(customerId, body) });
+  },
+);
+
+const transferClaimSchemas = { body: createCreditTransferClaimBodySchema };
+storeRouter.post(
+  "/credit/transfer-claims",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(transferClaimSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { body } = input(req, transferClaimSchemas);
+    const customerId = await checkout.customerOf(context);
+    const result = await repayments.claimFromApp(context, customerId, body);
+    res.status(result.created ? 201 : 200).json({ data: result.page });
   },
 );
 

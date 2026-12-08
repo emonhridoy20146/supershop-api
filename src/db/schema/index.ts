@@ -49,3 +49,4 @@ export * from "./open-to-buy";
 export * from "./e-receipts";
 export * from "./display-ads";
 export * from "./credit-month-invoices";
+export * from "./credit-repayments";

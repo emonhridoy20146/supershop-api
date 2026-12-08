@@ -220,8 +220,14 @@ async function ensureLink(
   });
 }
 
-/** PUBLIC (D-125): the statement behind a link; unknown, lapsed and revoked links are 404. */
-export async function publicStatement(token: string): Promise<CustomerStatementDto> {
+interface LiveLink {
+  readonly customerId: string;
+  readonly periodFrom: string;
+  readonly periodTo: string;
+}
+
+/** A statement link that is known, not lapsed and not revoked; else 404. */
+async function liveLink(token: string): Promise<LiveLink> {
   const result = await db.execute<{
     customer_id: string;
     period_from: string;
@@ -235,9 +241,20 @@ export async function publicStatement(token: string): Promise<CustomerStatementD
   if (!link || link.revoked_at !== null || new Date(link.expires_at) <= new Date()) {
     throw notFound("Statement");
   }
-  const report = await statement(null, link.customer_id, {
-    from: link.period_from,
-    to: link.period_to,
+  return { customerId: link.customer_id, periodFrom: link.period_from, periodTo: link.period_to };
+}
+
+/** CRD-19 (D-201): the customer a live statement link belongs to (the link pays their dues). */
+export async function customerOfStatementLink(token: string): Promise<string> {
+  return (await liveLink(token)).customerId;
+}
+
+/** PUBLIC (D-125): the statement behind a link; unknown, lapsed and revoked links are 404. */
+export async function publicStatement(token: string): Promise<CustomerStatementDto> {
+  const link = await liveLink(token);
+  const report = await statement(null, link.customerId, {
+    from: link.periodFrom,
+    to: link.periodTo,
   });
   // Staff names and internal notes stay inside the shop.
   return {

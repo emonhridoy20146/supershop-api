@@ -88,6 +88,36 @@ export async function lockIntentsOfOrder(tx: Tx, orderId: string) {
     .for("update");
 }
 
+/** CRD-19 (D-201): a customer's repayment attempts, newest first, locked. */
+export async function lockRepaymentsOf(tx: Tx, customerId: string) {
+  return tx
+    .select()
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.customerId, customerId),
+        eq(paymentIntents.purpose, "credit_repayment"),
+      ),
+    )
+    .orderBy(desc(paymentIntents.createdAt), desc(paymentIntents.id))
+    .for("update");
+}
+
+/** CRD-19: a customer's latest repayment attempts, newest first. */
+export async function repaymentsOf(database: DbOrTx, customerId: string, limit: number) {
+  return database
+    .select()
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.customerId, customerId),
+        eq(paymentIntents.purpose, "credit_repayment"),
+      ),
+    )
+    .orderBy(desc(paymentIntents.createdAt), desc(paymentIntents.id))
+    .limit(limit);
+}
+
 export async function intentsOfOrders(database: DbOrTx, orderIds: readonly string[]) {
   if (orderIds.length === 0) return [];
   return database

@@ -20,7 +20,9 @@ import {
   unique,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
+import { paymentIntents } from "./online-payments";
 import {
   createdAt,
   id,
@@ -229,8 +231,13 @@ export const customerPayments = pgTable(
     /** PAY-05: an MFS payment matched to the merchant statement. */
     verifiedAt: timestamptz(),
     verifiedBy: uuid().references(() => users.id, restrict),
+    /** CRD-19 (D-201): the gateway or QR payment it came from (paid from far away). */
+    intentId: uuid().references((): AnyPgColumn => paymentIntents.id, restrict),
   },
   (t) => [
+    uniqueIndex("customer_payments_intent_uq")
+      .on(t.intentId)
+      .where(sql`${t.intentId} is not null`),
     index("customer_payments_verified_by_idx").on(t.verifiedBy),
     index("customer_payments_customer_idx").on(t.customerId, t.createdAt),
     index("customer_payments_branch_idx").on(t.branchId, t.businessDate),
