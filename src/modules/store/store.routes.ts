@@ -17,6 +17,8 @@ import {
   storeOrderListQuerySchema,
   storeZoneMatchQuerySchema,
   storeRecommendationQuerySchema,
+  storeSponsoredQuerySchema,
+  recordAdClicksBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import * as messaging from "../messaging/messaging.service";
@@ -34,6 +36,7 @@ import { storeTiers } from "../crm/tiers.service";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
 import * as recommendations from "./recommendations.service";
+import * as adBookings from "../display/ad-bookings.service";
 
 /**
  * /api/v1/store — the storefront (ONL-01…04, 11). Catalog, branches, zones and slots are public
@@ -50,6 +53,24 @@ storeRouter.get("/branches", async (_req, res) => {
 /** MKT-01: the membership levels, for the shop's membership page. */
 storeRouter.get("/tiers", async (_req, res) => {
   res.json({ data: await storeTiers() });
+});
+
+/**
+ * ADS-01 (D-224): the sponsored products of a search, category or home page, each marked
+ * Sponsored. Serving counts a view, so the answer is never cached.
+ */
+const sponsoredSchemas = { query: storeSponsoredQuerySchema };
+storeRouter.get("/sponsored", validate(sponsoredSchemas), async (req, res) => {
+  const { query } = input(req, sponsoredSchemas);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await adBookings.sponsored(query) });
+});
+
+/** ADS-01 (D-224): taps on sponsored products, each against the view it was served with. */
+const adClickSchemas = { body: recordAdClicksBodySchema };
+storeRouter.post("/ad-clicks", validate(adClickSchemas), async (req, res) => {
+  const { body } = input(req, adClickSchemas);
+  res.json({ data: await adBookings.recordClicks(body) });
 });
 
 const branchSchemas = { query: storeBranchQuerySchema };

@@ -52,6 +52,7 @@ export * from "./vat-rate-changes";
 export * from "./open-to-buy";
 export * from "./e-receipts";
 export * from "./display-ads";
+export * from "./retail-media";
 export * from "./credit-month-invoices";
 export * from "./credit-repayments";
 export * from "./edi";

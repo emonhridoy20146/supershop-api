@@ -271,6 +271,13 @@ export async function update(
 ): Promise<DisplayPlaylistDto> {
   await db.transaction(async (tx) => {
     const current = await visiblePlaylist(context, tx, await repository.lockPlaylist(tx, id));
+    const booking = await repository.bookingNumberOf(tx, id);
+    if (booking) {
+      throw conflictError(
+        CONFLICT_REASONS.INVALID_STATE,
+        `This playlist plays ad booking ${booking}; change or cancel the booking instead`,
+      );
+    }
     const schedules = await repository.schedulesOf(tx, [id]);
     assertCanSchedule(context, schedules);
     if (body.schedules) assertCanSchedule(context, body.schedules);

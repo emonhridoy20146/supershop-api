@@ -433,6 +433,35 @@ export async function productCards(
   return cardsOf(branchId, ordered);
 }
 
+/**
+ * ADS-01 (D-224): cards for the given products at a branch, in the order given, keeping those in
+ * the category (or under it) and matching the search when given; ones not shown online skipped.
+ */
+export async function matchingCards(
+  branchId: string,
+  productIds: readonly string[],
+  filter: { readonly categoryId?: string | undefined; readonly q?: string | undefined },
+): Promise<StoreProductCardDto[]> {
+  const ids = [...new Set(productIds)];
+  if (ids.length === 0) return [];
+  const { rows } = await storeRepository.onlineProducts(
+    db,
+    {
+      branchId,
+      productIds: ids,
+      categoryIds: filter.categoryId ? await categoryTree(filter.categoryId) : undefined,
+      q: filter.q,
+      sort: "name",
+    },
+    { limit: ids.length, offset: 0 },
+  );
+  const position = new Map(ids.map((id, index) => [id, index]));
+  const ordered = [...rows].sort(
+    (a, b) => (position.get(a.product_id) ?? 0) - (position.get(b.product_id) ?? 0),
+  );
+  return cardsOf(branchId, ordered);
+}
+
 export async function product(branchId: string, slug: string): Promise<StoreProductDto> {
   await assertOnlineBranch(branchId);
   const now = new Date();

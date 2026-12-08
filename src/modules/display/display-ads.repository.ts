@@ -3,6 +3,7 @@ import type { DisplaySurface } from "@supershop/shared";
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
+  adBookings,
   displayPlaylistItems,
   displayPlaylists,
   displayPlaylistSchedules,
@@ -22,6 +23,18 @@ export interface ItemWithFile extends ItemRow {
 export async function findPlaylist(database: DbOrTx, id: string): Promise<PlaylistRow | undefined> {
   const [row] = await database.select().from(displayPlaylists).where(eq(displayPlaylists.id, id));
   return row;
+}
+
+/** ADS-01 (D-224): the number of the ad booking that made the playlist, if one did. */
+export async function bookingNumberOf(
+  database: DbOrTx,
+  playlistId: string,
+): Promise<string | undefined> {
+  const [row] = await database
+    .select({ number: adBookings.number })
+    .from(adBookings)
+    .where(eq(adBookings.playlistId, playlistId));
+  return row?.number;
 }
 
 export async function lockPlaylist(tx: Tx, id: string): Promise<PlaylistRow | undefined> {
