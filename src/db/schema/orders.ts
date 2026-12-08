@@ -20,6 +20,8 @@ import {
   WHATSAPP_CONVERSATION_STATUSES,
   WHATSAPP_MESSAGE_DIRECTIONS,
   WHATSAPP_MESSAGE_TYPES,
+  DARK_STORE_STAGES,
+  RIDER_TRIP_STATUSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -299,6 +301,10 @@ export const orders = pgTable(
     deliveredLocation: jsonb().$type<GeoPoint>(),
     /** ONL-15: the rider's own order of stops (1 = first). */
     routePosition: smallint(),
+    /** ONL-27 (D-209): the bay a packed order waits in for its rider. */
+    handoverBay: text(),
+    /** ONL-28 (D-209): the rider trip that carries it. */
+    tripId: uuid().references((): AnyPgColumn => riderTrips.id, restrict),
     /** ONL-17: the scheduled order that placed it. */
     scheduleId: uuid().references((): AnyPgColumn => orderSchedules.id, restrict),
     createdAt: createdAt(),
@@ -321,6 +327,7 @@ export const orders = pgTable(
     index("orders_eta_idx").on(t.etaAt),
     index("orders_return_requested_by_idx").on(t.returnRequestedBy),
     index("orders_whatsapp_conversation_id_idx").on(t.whatsappConversationId),
+    index("orders_trip_id_idx").on(t.tripId),
     check(
       "orders_return_request_ck",
       sql`(${t.returnRequestReason} is null) = (${t.returnRequestedAt} is null)`,
@@ -805,5 +812,74 @@ export const whatsappMessages = pgTable(
       sql`(${t.direction} = 'in') = (${t.waMessageId} is not null) and (${t.direction} = 'in' or ${t.sentBy} is not null or ${t.orderId} is not null or ${t.body} is not null)`,
     ),
     check("whatsapp_messages_location_ck", sql`(${t.latE6} is null) = (${t.lngE6} is null)`),
+  ],
+);
+
+export const riderTripStatus = pgEnum("rider_trip_status", RIDER_TRIP_STATUSES);
+
+/** ONL-28 (D-209): delivery orders a rider takes out together, in an optimised stop order. */
+export const riderTrips = pgTable(
+  "rider_trips",
+  {
+    id: id(),
+    number: text().notNull(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    riderId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    status: riderTripStatus().notNull().default("planned"),
+    /** Metres along the pinned stops when planned (null: none pinned). */
+    plannedM: integer(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    handedOverAt: timestamptz(),
+    handedOverBy: uuid().references(() => users.id, restrict),
+    completedAt: timestamptz(),
+    cancelledAt: timestamptz(),
+    cancelReason: text(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("rider_trips_number_uq").on(t.number),
+    index("rider_trips_branch_status_idx").on(t.branchId, t.status, t.createdAt),
+    index("rider_trips_rider_idx").on(t.riderId, t.status),
+    index("rider_trips_created_by_idx").on(t.createdBy),
+    index("rider_trips_handed_over_by_idx").on(t.handedOverBy),
+    check("rider_trips_planned_m_ck", sql`${t.plannedM} is null or ${t.plannedM} >= 0`),
+    check(
+      "rider_trips_cancel_ck",
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null and ${t.cancelReason} is not null)`,
+    ),
+    check(
+      "rider_trips_handover_ck",
+      sql`(${t.handedOverAt} is null) = (${t.handedOverBy} is null)`,
+    ),
+  ],
+);
+
+export const darkStoreStage = pgEnum("dark_store_stage", DARK_STORE_STAGES);
+
+/** ONL-27 (D-209): a stage of an order that ran past its SLA, once per stage. Append-only. */
+export const orderSlaBreaches = pgTable(
+  "order_sla_breaches",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    stage: darkStoreStage().notNull(),
+    dueAt: timestamptz().notNull(),
+    detectedAt: timestamptz().notNull(),
+  },
+  (t) => [
+    unique("order_sla_breaches_stage_uq").on(t.orderId, t.stage),
+    index("order_sla_breaches_branch_idx").on(t.branchId, t.dueAt),
   ],
 );

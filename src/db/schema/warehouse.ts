@@ -566,3 +566,28 @@ export const countPlans = pgTable(
     check("count_plans_frequency_ck", sql`${t.frequencyDays} between 1 and 366`),
   ],
 );
+
+/** ONL-27 (D-209): the bin a product is picked from in a dark store (its slot). */
+export const darkStoreSlots = pgTable(
+  "dark_store_slots",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    binId: uuid()
+      .notNull()
+      .references(() => bins.id, restrict),
+    updatedAt: updatedAt(),
+    updatedBy: uuid().references(() => users.id, restrict),
+  },
+  (t) => [
+    unique("dark_store_slots_variant_uq").on(t.branchId, t.variantId),
+    index("dark_store_slots_bin_idx").on(t.binId),
+    index("dark_store_slots_variant_id_idx").on(t.variantId),
+    index("dark_store_slots_updated_by_idx").on(t.updatedBy),
+  ],
+);

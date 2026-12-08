@@ -62,7 +62,7 @@ function addressLine(order: OrderRow): string {
 const navigationUrl = (order: OrderRow, pin: GeoPoint | null) =>
   `${DIRECTIONS_URL}${encodeURIComponent(pin ? `${pin.lat},${pin.lng}` : addressLine(order))}`;
 
-async function codDueOf(order: OrderRow): Promise<number> {
+export async function codDueOf(order: OrderRow): Promise<number> {
   if (!order.saleId) return 0;
   const due = await ordersRepository.codDueOf(db, order);
   const reduced = await ordersRepository.codReducedOf(db, order.saleId);

@@ -255,6 +255,8 @@ import {
 } from "./modules/store/storefront.routes";
 import { ordersRouter, publicOrderTrackingRouter } from "./modules/orders/orders.routes";
 import { orderProblemsRouter } from "./modules/orders/order-problems.routes";
+import { riderTripsRouter } from "./modules/orders/trips.routes";
+import { darkStoreRouter } from "./modules/dark-store/dark-store.routes";
 import {
   creditAccountsRouter,
   creditProvisionsRouter,
@@ -425,6 +427,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/order-schedules", orderSchedulesRouter);
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/order-problems", orderProblemsRouter);
+  app.use("/api/v1/rider-trips", riderTripsRouter);
+  app.use("/api/v1/dark-store", darkStoreRouter);
   app.use("/api/v1/delivery-zones", deliveryZonesRouter);
   app.use("/api/v1/delivery-slots", deliverySlotsRouter);
   app.use("/api/v1/banners", bannersRouter);

@@ -34,6 +34,7 @@ import { runPosSignals } from "../modules/insights/signals";
 import { runStockAlerts } from "../modules/insights/stock-alerts";
 import { notify } from "../modules/notifications/notify";
 import { checkGuidelineTimers, notifyDelays } from "../modules/orders/orders.service";
+import { checkSla as checkDarkStoreSla } from "../modules/dark-store/dark-store.service";
 import { runRenewals } from "../modules/compliance/compliance.service";
 import { watch as watchColdChain } from "../modules/cold-chain/cold-chain.service";
 import { remindExpiring } from "../modules/procurement/supplier-documents.service";
@@ -201,6 +202,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/5 * * * *",
     retryLimit: 3,
     run: async () => ({ ...(await notifyDelays()) }),
+  },
+  {
+    name: "dark-store-sla",
+    label: "Dark store SLA timers",
+    description:
+      "Records each stage of an online order in a dark store that ran past its minutes, once, and alerts the branch's managers (ONL-27).",
+    schedule: "* * * * *",
+    retryLimit: 3,
+    run: async () => ({ ...(await checkDarkStoreSla()) }),
   },
   {
     name: "order-guideline-timers",

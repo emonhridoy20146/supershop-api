@@ -90,6 +90,7 @@ import * as storeRepository from "../store/store.repository";
 import { loadAccess } from "../users/access.service";
 import * as ordersRepository from "./orders.repository";
 import type { OrderRow } from "./orders.repository";
+import * as tripClose from "./trip-close";
 import * as whatsappInbox from "../whatsapp-inbox/whatsapp-inbox.service";
 
 // ---------------------------------------------------------------------------------------------
@@ -347,7 +348,13 @@ async function moved(
     after: { status: to, number: order.number, ...extra },
     ...(note ? { reason: note } : {}),
   });
+  // ONL-28 (D-209): the trip ends with its last open order.
+  if (order.tripId && CLOSED_STATUSES.has(to)) {
+    await tripClose.closeIfDone(tx, context, order.tripId);
+  }
 }
+
+const CLOSED_STATUSES: ReadonlySet<OrderStatus> = new Set(["delivered", "returned", "cancelled"]);
 
 /** ONL-10: tells the customer; a failed or skipped SMS never stops the order. */
 async function tellCustomer(
@@ -769,17 +776,14 @@ export async function assign(
         },
       );
     }
-    const rider = await authRepository.findUser(tx, userId);
-    const access =
-      rider && rider.type === "staff" && rider.isActive ? await loadAccess(rider, tx) : null;
-    if (
-      !rider ||
-      !access ||
-      !access.permissions.has("order.deliver") ||
-      (access.branchIds !== "all" && !access.branchIds.has(order.branchId))
-    ) {
-      throw ruleError(BUSINESS_RULES.RIDER_INVALID, "This person cannot deliver for this branch");
+    if (order.tripId && order.assignedTo !== userId && (await tripClose.isLive(tx, order.tripId))) {
+      throw ruleError(
+        BUSINESS_RULES.RIDER_TRIP_INVALID,
+        "This order is on a rider trip: cancel the trip to give it to someone else",
+        { tripId: order.tripId },
+      );
     }
+    await assertRider(tx, userId, order.branchId);
     await ordersRepository.updateOrder(tx, id, { assignedTo: userId });
     await audit.record(tx, context, {
       action: "order.assigned",
@@ -793,9 +797,52 @@ export async function assign(
   return get(context, id);
 }
 
+/** Active staff who may deliver for the branch; returns their name. */
+export async function assertRider(tx: Tx, userId: string, branchId: string): Promise<string> {
+  const rider = await authRepository.findUser(tx, userId);
+  const access =
+    rider && rider.type === "staff" && rider.isActive ? await loadAccess(rider, tx) : null;
+  if (
+    !rider ||
+    !access ||
+    !access.permissions.has("order.deliver") ||
+    (access.branchIds !== "all" && !access.branchIds.has(branchId))
+  ) {
+    throw ruleError(BUSINESS_RULES.RIDER_INVALID, "This person cannot deliver for this branch");
+  }
+  return rider.name;
+}
+
 export async function dispatch(context: AuthedContext, id: string): Promise<OrderDto> {
-  const { order, code, rider } = await db.transaction(async (tx) => {
+  const sent = await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
+    // ONL-28 (D-209): an order on a planned trip goes out with its trip, bags scanned.
+    if (current.tripId && (await tripClose.isLive(tx, current.tripId))) {
+      throw ruleError(
+        BUSINESS_RULES.RIDER_TRIP_INVALID,
+        "This order is on a rider trip: hand the trip over instead",
+        { tripId: current.tripId },
+      );
+    }
+    return dispatchLocked(tx, context, current);
+  });
+  await tellDispatched(sent);
+  return get(context, id);
+}
+
+export interface Dispatched {
+  readonly order: OrderRow;
+  readonly code: string | null;
+  readonly riderName: string;
+}
+
+/** Sends a locked, visible order out with its rider (ONL-08, ONL-15, ONL-32, CLD-03). */
+export async function dispatchLocked(
+  tx: Tx,
+  context: AuthedContext,
+  current: OrderRow,
+): Promise<Dispatched> {
+  {
     assertMove(current, "out_for_delivery");
     if (current.fulfilment !== "delivery") {
       throw conflictError(
@@ -842,10 +889,14 @@ export async function dispatch(context: AuthedContext, id: string): Promise<Orde
       null,
       "order.dispatched",
     );
-    return { order: current, code, rider: await authRepository.findUser(tx, current.assignedTo) };
-  });
-  await tellOutForDelivery(order, rider?.name ?? "our rider", code);
-  return get(context, id);
+    const rider = await authRepository.findUser(tx, current.assignedTo);
+    return { order: current, code, riderName: rider?.name ?? "our rider" };
+  }
+}
+
+/** After the commit: the customer hears the order is on its way. */
+export async function tellDispatched(sent: Dispatched): Promise<void> {
+  await tellOutForDelivery(sent.order, sent.riderName, sent.code);
 }
 
 const usesDeliveryCode = (mode: DeliveryProofMode) => mode === "otp" || mode === "otp_or_photo";
