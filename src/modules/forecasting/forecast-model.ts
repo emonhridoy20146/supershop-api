@@ -1,8 +1,9 @@
 /**
  * BIZ-03 demand forecast (D-175), model `weekday-ma-1`: integer arithmetic only.
  *
- * base   = average day over the history, leaving out event and promotion days (they have their
- *          own lift) and capping one-off spikes at three times the median selling day;
+ * base   = average day over the history, leaving out event, build-up, wind-down and promotion
+ *          days (they have their own lift) and capping one-off spikes at `spikeFactor` (3 by
+ *          default, BIZ-12) times the median selling day;
  * weekday = the branch's sales on that weekday against its average day;
  * forecast(day) = base × weekday × (1 + events) × (1 + promotion), half up.
  */
@@ -13,7 +14,7 @@ const BP_BIG = 10_000n;
 const ZERO = 0n;
 const TWO = 2n;
 /** A day above this many times the median selling day is a spike and counts as this much. */
-const SPIKE_FACTOR = 3n;
+export const DEFAULT_SPIKE_FACTOR = 3;
 /** With fewer clean days than this, every day counts. */
 const MIN_CLEAN_DAYS = 7;
 /** Spikes are only judged once a product has sold on this many days. */
@@ -35,17 +36,21 @@ const sum = (values: readonly bigint[]): bigint =>
   values.reduce((total, value) => total + value, ZERO);
 
 /**
- * The average clean day (milli-units). A spike — a day above three times the median of the days
- * it sold — counts as three medians, so one bulk order does not inflate every day after it.
+ * The average clean day (milli-units). A spike — a day above `spikeFactor` times the median of
+ * the days it sold — counts as that many medians, so one bulk order does not inflate every day
+ * after it (BIZ-12).
  */
-export function baseDaily(days: readonly HistoryDay[]): number {
+export function baseDaily(
+  days: readonly HistoryDay[],
+  spikeFactor: number = DEFAULT_SPIKE_FACTOR,
+): number {
   if (days.length === 0) return 0;
   const clean = days.filter((day) => !day.excluded);
   const used = clean.length >= MIN_CLEAN_DAYS ? clean : days;
   const quantities = used.map((day) => BigInt(Math.max(day.qtyMilli, 0)));
   const selling = quantities.filter((qty) => qty > ZERO).sort((a, b) => (a < b ? -1 : 1));
   const median = selling[Math.floor((selling.length - 1) / 2)] ?? ZERO;
-  const cap = selling.length >= MIN_SELLING_DAYS ? median * SPIKE_FACTOR : null;
+  const cap = selling.length >= MIN_SELLING_DAYS ? median * BigInt(spikeFactor) : null;
   const capped = quantities.map((qty) => (cap !== null && qty > cap ? cap : qty));
   return Number(divRoundHalfUp(sum(capped), BigInt(capped.length)));
 }

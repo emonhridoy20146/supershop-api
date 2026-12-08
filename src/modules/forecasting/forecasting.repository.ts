@@ -1,7 +1,14 @@
 /** Queries of the demand forecast, forecast events, assortment classes and affinity (D-175). */
-import { and, asc, eq, gte, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
-import { forecastEvents, forecasts, variantClasses } from "../../db/schema";
+import {
+  forecastEventDates,
+  forecastEvents,
+  forecasts,
+  promotionForecastLifts,
+  promotions,
+  variantClasses,
+} from "../../db/schema";
 import { costTimesQty, num, rowsOf } from "../reports/report-kit";
 
 const VARIANT_LABEL = sql`p.name || case when v.name = 'Standard' then '' else ' — ' || v.name end`;
@@ -75,20 +82,23 @@ export async function categoryChains(
 
 export type ForecastEventRow = typeof forecastEvents.$inferSelect;
 
-/** Active events overlapping the dates. */
+/** Events (active ones unless asked) overlapping the dates; recurring events always (their dates are worked out). */
 export function eventsBetween(
   database: DbOrTx,
   from: string,
   to: string,
+  activeOnly = true,
 ): Promise<ForecastEventRow[]> {
   return database
     .select()
     .from(forecastEvents)
     .where(
       and(
-        eq(forecastEvents.isActive, true),
-        lte(forecastEvents.startsOn, to),
-        gte(forecastEvents.endsOn, from),
+        activeOnly ? eq(forecastEvents.isActive, true) : undefined,
+        or(
+          sql`${forecastEvents.recurrence} <> 'once'`,
+          and(lte(forecastEvents.startsOn, to), gte(forecastEvents.endsOn, from)),
+        ),
       ),
     );
 }
@@ -98,10 +108,17 @@ export function eventsBetween(
  * targets by variant, product, category up to two levels above, or brand; exclusions win).
  * Coupon-only promotions reach few shoppers and are left out.
  */
+export interface PromotionDay {
+  /** The highest lift set on a promotion running that day (BIZ-12), if any. */
+  readonly setBp: number | null;
+  /** A promotion without a set lift runs too: the product's learnt lift applies. */
+  readonly learnt: boolean;
+}
+
 export async function promotionDays(
   database: DbOrTx,
   input: { branchId: string; historyFrom: string; historyTo: string; from: string; to: string },
-): Promise<Set<string>> {
+): Promise<Map<string, PromotionDay>> {
   const matches = (exclusion: boolean) => sql`exists (
     select 1 from promotion_targets t
     where t.promotion_id = pr.id and t.is_exclusion = ${exclusion}
@@ -112,7 +129,8 @@ export async function promotionDays(
   const rows = await rowsOf(
     database,
     sql`
-    select distinct v.id::text as variant_id, d.day::date::text as day
+    select v.id::text as variant_id, d.day::date::text as day,
+      max(pfl.uplift_bp) as set_bp, bool_or(pfl.promotion_id is null) as learnt
     from generate_series(${input.from}::date, ${input.to}::date, interval '1 day') d(day)
     join promotions pr on pr.is_active and not pr.coupon_only
       and pr.starts_at < ((d.day::date + 1)::timestamp at time zone 'Asia/Dhaka')
@@ -128,9 +146,16 @@ export async function promotionDays(
     join products p on p.id = v.product_id
     join categories c on c.id = p.category_id
     left join categories c2 on c2.id = c.parent_id
-    where (pr.applies_to_all or ${matches(false)}) and not ${matches(true)}`,
+    left join promotion_forecast_lifts pfl on pfl.promotion_id = pr.id
+    where (pr.applies_to_all or ${matches(false)}) and not ${matches(true)}
+    group by v.id, d.day`,
   );
-  return new Set(rows.map((row) => `${String(row.variant_id)}|${String(row.day)}`));
+  return new Map(
+    rows.map((row) => [
+      `${String(row.variant_id)}|${String(row.day)}`,
+      { setBp: row.set_bp === null ? null : num(row.set_bp), learnt: row.learnt === true },
+    ]),
+  );
 }
 
 export type ForecastInsert = typeof forecasts.$inferInsert;
@@ -317,8 +342,12 @@ export async function listEvents(
 ) {
   const where = and(
     filter.kind ? sql`${forecastEvents.kind} = ${filter.kind}` : undefined,
-    filter.from ? gte(forecastEvents.endsOn, filter.from) : undefined,
-    filter.to ? lte(forecastEvents.startsOn, filter.to) : undefined,
+    filter.from
+      ? or(sql`${forecastEvents.endsOn} is null`, gte(forecastEvents.endsOn, filter.from))
+      : undefined,
+    filter.to
+      ? or(sql`${forecastEvents.startsOn} is null`, lte(forecastEvents.startsOn, filter.to))
+      : undefined,
     filter.active === undefined ? undefined : eq(forecastEvents.isActive, filter.active),
     filter.q ? sql`${forecastEvents.name} ilike ${filter.q}` : undefined,
   );
@@ -355,6 +384,122 @@ export async function updateEvent(
     .update(forecastEvents)
     .set({ ...values, updatedAt: new Date() })
     .where(eq(forecastEvents.id, id));
+}
+
+export async function standardKeysTaken(database: DbOrTx): Promise<Set<string>> {
+  const rows = await database
+    .select({ key: forecastEvents.standardKey })
+    .from(forecastEvents)
+    .where(sql`${forecastEvents.standardKey} is not null`);
+  return new Set(rows.map((row) => String(row.key)));
+}
+
+export type ForecastEventDatesRow = typeof forecastEventDates.$inferSelect;
+
+/** Confirmed dates of the events, by event, oldest cycle first. */
+export async function datesOf(
+  database: DbOrTx,
+  eventIds: readonly string[],
+): Promise<Map<string, ForecastEventDatesRow[]>> {
+  if (eventIds.length === 0) return new Map();
+  const rows = await database
+    .select()
+    .from(forecastEventDates)
+    .where(inArray(forecastEventDates.eventId, [...eventIds]))
+    .orderBy(asc(forecastEventDates.eventId), asc(forecastEventDates.startsOn));
+  return rows.reduce((byEvent, row) => {
+    byEvent.set(row.eventId, [...(byEvent.get(row.eventId) ?? []), row]);
+    return byEvent;
+  }, new Map<string, ForecastEventDatesRow[]>());
+}
+
+export async function upsertDates(
+  database: DbOrTx,
+  row: typeof forecastEventDates.$inferInsert,
+): Promise<void> {
+  await database
+    .insert(forecastEventDates)
+    .values(row)
+    .onConflictDoUpdate({
+      target: [forecastEventDates.eventId, forecastEventDates.cycle],
+      set: {
+        startsOn: row.startsOn,
+        endsOn: row.endsOn,
+        note: row.note,
+        updatedBy: row.updatedBy,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+export async function deleteDates(database: DbOrTx, eventId: string, cycle: string) {
+  await database
+    .delete(forecastEventDates)
+    .where(and(eq(forecastEventDates.eventId, eventId), eq(forecastEventDates.cycle, cycle)));
+}
+
+// Promotions as forecast input (BIZ-12) ---------------------------------------------------------
+
+export async function findPromotion(database: DbOrTx, id: string) {
+  const [row] = await database
+    .select({
+      id: promotions.id,
+      name: promotions.name,
+      upliftBp: promotionForecastLifts.upliftBp,
+    })
+    .from(promotions)
+    .leftJoin(promotionForecastLifts, eq(promotionForecastLifts.promotionId, promotions.id))
+    .where(eq(promotions.id, id));
+  return row ?? null;
+}
+
+export async function setLift(
+  database: DbOrTx,
+  input: { promotionId: string; upliftBp: number | null; updatedBy: string },
+): Promise<void> {
+  if (input.upliftBp === null) {
+    await database
+      .delete(promotionForecastLifts)
+      .where(eq(promotionForecastLifts.promotionId, input.promotionId));
+    return;
+  }
+  const values = { upliftBp: input.upliftBp, updatedBy: input.updatedBy, updatedAt: new Date() };
+  await database
+    .insert(promotionForecastLifts)
+    .values({ promotionId: input.promotionId, ...values })
+    .onConflictDoUpdate({ target: promotionForecastLifts.promotionId, set: values });
+}
+
+/** Active, not coupon-only promotions running in the window at the branch (all when null). */
+export async function promotionsBetween(
+  database: DbOrTx,
+  input: { from: string; to: string; branchId: string | null },
+) {
+  const rows = await rowsOf(
+    database,
+    sql`
+    select pr.id::text as id, pr.name,
+      (pr.starts_at at time zone 'Asia/Dhaka')::date::text as starts_on,
+      (pr.ends_at at time zone 'Asia/Dhaka')::date::text as ends_on,
+      pfl.uplift_bp
+    from promotions pr
+    left join promotion_forecast_lifts pfl on pfl.promotion_id = pr.id
+    where pr.is_active and not pr.coupon_only
+      and pr.starts_at < ((${input.to}::date + 1)::timestamp at time zone 'Asia/Dhaka')
+      and (pr.ends_at is null or pr.ends_at > (${input.from}::date::timestamp at time zone 'Asia/Dhaka'))
+      and (${input.branchId}::uuid is null
+        or not exists (select 1 from promotion_branches pb where pb.promotion_id = pr.id)
+        or exists (select 1 from promotion_branches pb
+          where pb.promotion_id = pr.id and pb.branch_id = ${input.branchId}::uuid))
+    order by pr.starts_at, pr.id`,
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    startsOn: String(row.starts_on),
+    endsOn: row.ends_on === null ? null : String(row.ends_on),
+    forecastUpliftBp: row.uplift_bp === null ? null : num(row.uplift_bp),
+  }));
 }
 
 /** Names of branches and categories an event points at. */

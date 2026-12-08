@@ -1,5 +1,9 @@
 import {
+  addStandardForecastEventsBodySchema,
   affinityListQuerySchema,
+  confirmForecastEventDatesBodySchema,
+  forecastCalendarQuerySchema,
+  forecastEventDatesParamsSchema,
   assortmentListQuerySchema,
   forecastDetailQuerySchema,
   forecastEventBodySchema,
@@ -7,6 +11,7 @@ import {
   forecastListQuerySchema,
   forecastRunBodySchema,
   idParamSchema,
+  promotionForecastLiftBodySchema,
   updateForecastEventBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
@@ -22,7 +27,7 @@ const idSchemas = { params: idParamSchema };
 
 /**
  * /api/v1/forecasting — demand forecast, forecast events, ABC/XYZ assortment classes and basket
- * affinity (BIZ-03…05, 11; D-175). Reading needs `forecast.view`, changing `forecast.manage`;
+ * affinity (BIZ-03…05, 11; D-175); the event calendar and promotion lifts (BIZ-11, 12; D-214). Reading needs `forecast.view`, changing `forecast.manage`;
  * branch lists stay inside the caller's branches.
  */
 export const forecastingRouter: Router = Router();
@@ -82,6 +87,68 @@ forecastingRouter.post(
   async (req, res) => {
     const { body } = input(req, eventCreateSchemas);
     res.status(HTTP_CREATED).json({ data: await forecasting.createEvent(authedCtx(req), body) });
+  },
+);
+
+const standardSchemas = { body: addStandardForecastEventsBodySchema };
+forecastingRouter.post(
+  "/events/standard",
+  requirePermission("forecast.manage"),
+  validate(standardSchemas),
+  async (req, res) => {
+    const { body } = input(req, standardSchemas);
+    res
+      .status(HTTP_CREATED)
+      .json({ data: await forecasting.addStandardEvents(authedCtx(req), body) });
+  },
+);
+
+const calendarSchemas = { query: forecastCalendarQuerySchema };
+forecastingRouter.get(
+  "/calendar",
+  requirePermission("forecast.view"),
+  validate(calendarSchemas),
+  async (req, res) => {
+    const { query } = input(req, calendarSchemas);
+    res.json({ data: await forecasting.calendar(authedCtx(req), query) });
+  },
+);
+
+const datesSchemas = {
+  params: forecastEventDatesParamsSchema,
+  body: confirmForecastEventDatesBodySchema,
+};
+forecastingRouter.put(
+  "/events/:id/dates/:cycle",
+  requirePermission("forecast.manage"),
+  validate(datesSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, datesSchemas);
+    res.json({
+      data: await forecasting.confirmDates(authedCtx(req), params.id, params.cycle, body),
+    });
+  },
+);
+
+const datesParamSchemas = { params: forecastEventDatesParamsSchema };
+forecastingRouter.delete(
+  "/events/:id/dates/:cycle",
+  requirePermission("forecast.manage"),
+  validate(datesParamSchemas),
+  async (req, res) => {
+    const { params } = input(req, datesParamSchemas);
+    res.json({ data: await forecasting.removeDates(authedCtx(req), params.id, params.cycle) });
+  },
+);
+
+const liftSchemas = { params: idParamSchema, body: promotionForecastLiftBodySchema };
+forecastingRouter.put(
+  "/promotions/:id/lift",
+  requirePermission("forecast.manage"),
+  validate(liftSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, liftSchemas);
+    res.json({ data: await forecasting.setPromotionLift(authedCtx(req), params.id, body) });
   },
 );
 

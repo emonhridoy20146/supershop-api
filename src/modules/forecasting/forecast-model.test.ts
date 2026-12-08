@@ -19,6 +19,8 @@ describe("forecast model (BIZ-03, D-175)", () => {
     expect(baseDaily(days)).toBe(1182);
     // Too few clean days: every day counts.
     expect(baseDaily([day(1000), day(3000, true)])).toBe(2000);
+    // BIZ-12: a stricter spike factor caps the bulk day at two medians.
+    expect(baseDaily(days, 2)).toBe(1091);
   });
 
   it("measures the weekday pattern against the average day", () => {

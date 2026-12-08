@@ -1058,6 +1058,13 @@
       "when": 1796747216233,
       "tag": "0150_edi_message_branch",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1796749795605,
+      "tag": "0151_forecast_event_calendar",
+      "breakpoints": true
     }
   ]
 }
