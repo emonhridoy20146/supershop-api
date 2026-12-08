@@ -3,7 +3,14 @@
  * change, part of it (at most `pos.changeCreditMaxPaisa`) is credited to the customer's wallet or
  * as loyalty points instead, inside the sale's transaction, and written to the rounding ledger.
  */
-import { BUSINESS_RULES, type ChangeCreditTarget, type SystemAccountKey } from "@supershop/shared";
+import {
+  BUSINESS_RULES,
+  paisa,
+  subtractPaisa,
+  wholePointsFor,
+  type ChangeCreditTarget,
+  type SystemAccountKey,
+} from "@supershop/shared";
 import type { Tx } from "../../db/client";
 import { ruleError } from "../../lib/errors";
 import * as pointsService from "../customers/points.service";
@@ -57,13 +64,14 @@ async function reasonRefused(
     return { message: "The loyalty programme is off" };
   }
   const redeemValuePaisa = await getSetting("loyalty.redeemValuePaisa", undefined, tx);
-  if (input.amountPaisa % redeemValuePaisa !== 0) {
+  const points = wholePointsFor(input.amountPaisa, redeemValuePaisa);
+  if (points === null) {
     return {
       message: "Points are kept in whole points; keep a multiple of one point's value",
       details: { redeemValuePaisa },
     };
   }
-  return { points: input.amountPaisa / redeemValuePaisa };
+  return { points };
 }
 
 /**
@@ -130,7 +138,7 @@ export async function post(
   if (!input.offline && posted.balanceAfterPaisa > maxBalancePaisa) {
     throw ruleError(BUSINESS_RULES.WALLET_LIMIT, "The wallet would hold more than allowed", {
       maxBalancePaisa,
-      balancePaisa: posted.balanceAfterPaisa - input.credit.amountPaisa,
+      balancePaisa: subtractPaisa(paisa(posted.balanceAfterPaisa), paisa(input.credit.amountPaisa)),
     });
   }
 }
