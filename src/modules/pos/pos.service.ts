@@ -8,6 +8,7 @@ import {
   normalizeCouponCode,
   sha256Hex,
   type PosCatalogDto,
+  type PosChangeCreditSettingsDto,
   type PosTerminalDto,
   type ScaleBarcodeFormat,
   type PricingCoupon,
@@ -39,6 +40,7 @@ export async function catalogVersion(context: AuthedContext): Promise<string> {
   const payments = await paymentSettings(branchId);
   const receipt = await receiptSettings(branchId);
   const display = await displaySettings(branchId);
+  const changeCredit = await changeCreditSettings(branchId);
   return sha256Hex(
     canonicalJson({
       max,
@@ -48,6 +50,7 @@ export async function catalogVersion(context: AuthedContext): Promise<string> {
       payments,
       receipt,
       display,
+      changeCredit,
       withStock: context.actor.permissions.has("stock.view"),
     }),
   ).slice(0, 32);
@@ -81,6 +84,15 @@ export async function catalog(context: AuthedContext): Promise<PosCatalogDto> {
     receipt: await receiptSettings(branchId),
     display: await displaySettings(branchId),
     scaleFormats: await scaleFormats(branchId),
+    changeCredit: await changeCreditSettings(branchId),
+  };
+}
+
+/** POS-27 (D-195): whether the counter may keep small change for the customer, and the cap. */
+async function changeCreditSettings(branchId: string): Promise<PosChangeCreditSettingsDto> {
+  return {
+    enabled: await getSetting("pos.changeCreditEnabled", branchId),
+    maxPaisa: await getSetting("pos.changeCreditMaxPaisa", branchId),
   };
 }
 

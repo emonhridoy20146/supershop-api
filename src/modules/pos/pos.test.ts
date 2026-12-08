@@ -315,6 +315,7 @@ describe("counter set-up for the POS (CAT-06, task 3.13)", () => {
       code,
     );
     expect(catalog.scaleFormats).toEqual([{ prefix: "2", valueKind: "weight" }]);
+    expect(catalog.changeCredit).toEqual({ enabled: true, maxPaisa: 2000 });
   });
 });
 
