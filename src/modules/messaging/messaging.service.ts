@@ -68,6 +68,7 @@ import { smsFallbackProvider, smsProvider } from "../sms/provider";
 import { renderMessage, sendSms } from "../sms/sms.service";
 import * as consents from "./consents.repository";
 import * as consentRules from "./consents.service";
+import { promoProblem } from "./promo-guard";
 import * as repository from "./messaging.repository";
 import { channelProvider, type ChannelSendRequest, type MessageAttachment } from "./providers";
 
@@ -409,11 +410,12 @@ async function sendOn(
   return { id, status: "failed", gone: result.gone === true };
 }
 
-async function skippedForConsent(
+async function skippedFor(
   channel: Exclude<MessageChannel, "sms">,
   base: ChannelBase,
   logged: string,
   fallbackOfId: string | null,
+  error: string,
 ): Promise<SendMessageAttempt> {
   const id = newId();
   await repository.insertMessage(db, {
@@ -422,7 +424,7 @@ async function skippedForConsent(
     toAddress: logged,
     status: "skipped",
     provider: channelProvider(channel)?.name ?? "none",
-    error: "The customer has not agreed to these messages",
+    error,
     fallbackOfId,
   });
   return { channel, id, status: "skipped" };
@@ -437,6 +439,12 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
   const consentPurpose = consentPurposeOf(definition.purpose);
   const allowed = (channel: MessageChannel) =>
     !input.customerId || !consentPurpose || consentAllows(events, consentPurpose, channel);
+  /** Why this channel may not carry the message: consent, then NTF-06 for promotions. */
+  const blocked = async (channel: MessageChannel, phone: string | null) => {
+    if (!allowed(channel)) return "The customer has not agreed to these messages";
+    if (definition.purpose !== "marketing") return null;
+    return promoProblem({ channel, customerId: input.customerId ?? null, phone });
+  };
   const attempts: SendMessageAttempt[] = [];
   let previous: string | null = null;
 
@@ -463,12 +471,14 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
     if (channel === "email") {
       const email = input.email ?? contact?.email ?? null;
       if (!email || !channelProvider("email")) continue;
-      if (!allowed(channel)) {
-        const skipped = await skippedForConsent(
+      const emailProblem = await blocked(channel, null);
+      if (emailProblem) {
+        const skipped = await skippedFor(
           channel,
           base,
           maskAddress("email", email),
           previous,
+          emailProblem,
         );
         attempts.push(skipped);
         previous = skipped.id;
@@ -498,8 +508,9 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
       if (!phone || !isBdMobile(phone) || !channelProvider("whatsapp")) continue;
       const mapping = await repository.whatsappTemplateOf(db, input.template);
       if (!mapping || !mapping.isActive) continue;
-      if (!allowed(channel)) {
-        const skipped = await skippedForConsent(channel, base, phone, previous);
+      const whatsappProblem = await blocked(channel, phone);
+      if (whatsappProblem) {
+        const skipped = await skippedFor(channel, base, phone, previous, whatsappProblem);
         attempts.push(skipped);
         previous = skipped.id;
         continue;
@@ -534,12 +545,14 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
         : [];
     const devices = await repository.activeDevices(db, userIds);
     if (devices.length === 0 || !channelProvider("push")) continue;
-    if (!allowed(channel)) {
-      const skipped = await skippedForConsent(
+    const pushProblem = await blocked(channel, null);
+    if (pushProblem) {
+      const skipped = await skippedFor(
         channel,
         base,
         `${devices.length} device(s)`,
         previous,
+        pushProblem,
       );
       attempts.push(skipped);
       previous = skipped.id;
@@ -954,4 +967,16 @@ export async function customerIdOf(database: DbOrTx, phone: string): Promise<str
     sql`select coalesce(merged_into_id, id) as id from customers where phone = ${phone} limit 1`,
   );
   return result.rows[0]?.id ?? null;
+}
+
+/**
+ * NTF-07 (D-212): a receipt or order update — by WhatsApp utility message first, and by SMS when
+ * the customer has no WhatsApp (the WhatsApp send fails), WhatsApp is not set up, or no approved
+ * template is mapped for this message. `sms.whatsappFirst` (per branch) turns it off.
+ */
+export async function sendServiceUpdate(
+  input: Omit<SendMessageInput, "channels" | "userId" | "email" | "attachments">,
+): Promise<SendMessageResult> {
+  const whatsappFirst = await getSetting("sms.whatsappFirst", input.branchId ?? undefined, db);
+  return sendMessage({ ...input, channels: whatsappFirst ? ["whatsapp", "sms"] : ["sms"] });
 }

@@ -85,7 +85,8 @@ import * as returnsRepository from "../sales/returns.repository";
 import { writeReturn } from "../sales/returns.service";
 import { rewardVariantIds, writeSale } from "../sales/sales.service";
 import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
-import { sendSms, smsMoney } from "../sms/sms.service";
+import { sendServiceUpdate } from "../messaging/messaging.service";
+import { smsMoney } from "../sms/sms.service";
 import * as storeRepository from "../store/store.repository";
 import { loadAccess } from "../users/access.service";
 import * as ordersRepository from "./orders.repository";
@@ -378,10 +379,12 @@ async function tellCustomer(
   template: SmsTemplateKey,
   values: Record<string, string>,
 ) {
-  await sendSms({
-    to: order.contactPhone,
+  // NTF-07 (D-212): WhatsApp first, SMS when the customer has no WhatsApp.
+  await sendServiceUpdate({
     template,
     values: { name: order.contactName, order: order.number, ...values },
+    phone: order.contactPhone,
+    customerId: order.customerId,
     branchId: order.branchId,
     related: { type: "order", id: order.id },
   });

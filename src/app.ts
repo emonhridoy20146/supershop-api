@@ -181,6 +181,7 @@ import {
   pushDevicesRouter,
   webhooksRouter,
 } from "./modules/messaging/messaging.routes";
+import { doNotCallRouter } from "./modules/messaging/do-not-call.routes";
 import { productionRouter, recipesRouter } from "./modules/production/production.routes";
 import {
   dockAppointmentsRouter,
@@ -496,6 +497,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/comments", commentsRouter);
   app.use("/api/v1/documents", documentsRouter);
   app.use("/api/v1/messages", messagesRouter);
+  app.use("/api/v1/do-not-call", doNotCallRouter);
   app.use("/api/v1/consents", consentsRouter);
   app.use("/api/v1/push-devices", pushDevicesRouter);
   app.use("/api/v1/tiers", tiersRouter);

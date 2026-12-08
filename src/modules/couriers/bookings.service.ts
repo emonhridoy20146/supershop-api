@@ -39,7 +39,7 @@ import * as ordersRepository from "../orders/orders.repository";
 import type { OrderRow } from "../orders/orders.repository";
 import { courierFactsOf } from "../catalog/courier-safe";
 import { getSetting } from "../org/settings.service";
-import { sendSms } from "../sms/sms.service";
+import { sendServiceUpdate } from "../messaging/messaging.service";
 import * as repository from "./couriers.repository";
 import type { BookingRow } from "./couriers.repository";
 
@@ -528,8 +528,9 @@ async function apply(bookingId: string, state: ParcelState, now: Date): Promise<
     return order ? { order, booking, to } : null;
   });
   if (shipped?.to === "delivered") {
-    await sendSms({
-      to: shipped.order.contactPhone,
+    await sendServiceUpdate({
+      phone: shipped.order.contactPhone,
+      customerId: shipped.order.customerId,
       template: "order_delivered",
       values: {
         name: shipped.order.contactName,
@@ -541,8 +542,9 @@ async function apply(bookingId: string, state: ParcelState, now: Date): Promise<
     });
   } else if (shipped?.booking.trackingCode) {
     const adapter = courierOf(shipped.booking.courier);
-    await sendSms({
-      to: shipped.order.contactPhone,
+    await sendServiceUpdate({
+      phone: shipped.order.contactPhone,
+      customerId: shipped.order.customerId,
       template: "order_shipped",
       values: {
         name: shipped.order.contactName,

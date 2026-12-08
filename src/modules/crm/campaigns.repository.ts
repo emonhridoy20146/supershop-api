@@ -267,6 +267,7 @@ export async function claimQueued(
     where id in (
       select id from campaign_messages
       where ${ownerSql} and status = 'queued'
+        and (not_before is null or not_before <= ${now.toISOString()}::timestamptz)
         and (claimed_at is null or claimed_at < ${now.toISOString()}::timestamptz - interval '10 minutes')
       order by created_at, id
       limit ${limit}

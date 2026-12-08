@@ -44,6 +44,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { notify } from "../notifications/notify";
 import { effectiveEventsOf } from "../messaging/consents.service";
+import { promoProblem } from "../messaging/promo-guard";
 import { getSetting } from "../org/settings.service";
 import { smsFallbackProvider, smsProvider } from "./provider";
 import * as smsRepository from "./sms.repository";
@@ -172,6 +173,24 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
         status: "skipped",
         costPaisa: 0,
         error: "The customer has not agreed to these messages",
+      });
+      return { id, status: "skipped" };
+    }
+  }
+
+  // NTF-06 (D-212): promotions only in the send window, once a day, never to a listed number.
+  if (definition.purpose === "marketing") {
+    const problem = await promoProblem({
+      channel: "sms",
+      customerId: base.customerId,
+      phone: to,
+    });
+    if (problem) {
+      await smsRepository.insertMessage(db, {
+        ...base,
+        status: "skipped",
+        costPaisa: 0,
+        error: problem,
       });
       return { id, status: "skipped" };
     }

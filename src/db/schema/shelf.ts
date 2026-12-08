@@ -143,10 +143,7 @@ export const eslLabels = pgTable(
     primaryKey({ name: "esl_labels_pk", columns: [t.branchId, t.variantId] }),
     index("esl_labels_variant_idx").on(t.variantId),
     index("esl_labels_status_idx").on(t.branchId, t.status, t.changedAt),
-    check(
-      "esl_labels_failure_ck",
-      sql`(${t.status} = 'failed') = (${t.failure} is not null)`,
-    ),
+    check("esl_labels_failure_ck", sql`(${t.status} = 'failed') = (${t.failure} is not null)`),
   ],
 );
 
@@ -169,9 +166,6 @@ export const eslChanges = pgTable(
   (t) => [
     primaryKey({ name: "esl_changes_pk", columns: [t.branchId, t.seq] }),
     index("esl_changes_variant_idx").on(t.variantId),
-    check(
-      "esl_changes_content_ck",
-      sql`(${t.kind} = 'removed') = (${t.content} is null)`,
-    ),
+    check("esl_changes_content_ck", sql`(${t.kind} = 'removed') = (${t.content} is null)`),
   ],
 );

@@ -47,7 +47,10 @@ import { branches } from "./org";
 import { sales } from "./sales";
 import { users } from "./users";
 
-export const businessCustomerStatus = pgEnum("business_customer_status", BUSINESS_CUSTOMER_STATUSES);
+export const businessCustomerStatus = pgEnum(
+  "business_customer_status",
+  BUSINESS_CUSTOMER_STATUSES,
+);
 export const buyerRole = pgEnum("buyer_role", BUYER_ROLES);
 export const quoteStatus = pgEnum("quote_status", QUOTE_STATUSES);
 export const salesOrderStatus = pgEnum("sales_order_status", SALES_ORDER_STATUSES);

@@ -14,7 +14,8 @@ import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as fiscal from "../fiscal/fiscal.service";
-import { sendSms, smsMoney } from "../sms/sms.service";
+import { sendServiceUpdate } from "../messaging/messaging.service";
+import { smsMoney } from "../sms/sms.service";
 import * as receiptsRepository from "./receipts.repository";
 import * as salesRepository from "./sales.repository";
 import { get as getSale } from "./sales.service";
@@ -208,9 +209,11 @@ export async function createLink(
     });
   });
   const path = `/r/${token}`;
-  const sms = smsTo
-    ? await sendSms({
-        to: smsTo,
+  // NTF-07 (D-212): WhatsApp first, SMS when the customer has no WhatsApp.
+  const delivery = smsTo
+    ? await sendServiceUpdate({
+        phone: smsTo,
+        customerId: sale.customer?.id ?? null,
         template: "receipt_link",
         values: {
           invoice: sale.invoiceNo,
@@ -220,6 +223,15 @@ export async function createLink(
         branchId: sale.branch.id,
         related: { type: "sale", id: saleId },
       })
+    : null;
+  const attempt =
+    delivery?.attempts.find((tried) => tried.id === delivery.id) ?? delivery?.attempts.at(-1);
+  const sms = attempt
+    ? {
+        id: attempt.id,
+        status: attempt.status,
+        channel: attempt.channel === "whatsapp" ? ("whatsapp" as const) : ("sms" as const),
+      }
     : null;
   return { token, path, expiresAt: expiresAt.toISOString(), ...(smsTo ? { sms } : {}) };
 }

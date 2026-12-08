@@ -2,6 +2,7 @@ import {
   CONSENT_ACTIONS,
   CONSENT_PURPOSES,
   CONSENT_SOURCES,
+  DO_NOT_CALL_SOURCES,
   MESSAGE_CHANNELS,
   MESSAGE_STATUSES,
   PUSH_PLATFORMS,
@@ -175,4 +176,37 @@ export const whatsappTemplates = pgTable(
     updatedBy: uuid().references(() => users.id, restrict),
   },
   (t) => [index("whatsapp_templates_updated_by_idx").on(t.updatedBy)],
+);
+
+export const doNotCallSource = pgEnum("do_not_call_source", DO_NOT_CALL_SOURCES);
+
+/**
+ * NTF-06 (D-212): numbers that get no promotional SMS or WhatsApp message. An entry is never
+ * deleted: taking a number off sets `removed_at` (with who and why), so the history stays.
+ */
+export const doNotCallNumbers = pgTable(
+  "do_not_call_numbers",
+  {
+    id: id(),
+    /** Normalised `01XXXXXXXXX`. */
+    phone: text().notNull(),
+    source: doNotCallSource().notNull(),
+    reason: text(),
+    addedBy: uuid().references(() => users.id, restrict),
+    addedAt: createdAt(),
+    removedAt: timestamptz(),
+    removedBy: uuid().references(() => users.id, restrict),
+    removeReason: text(),
+  },
+  (t) => [
+    uniqueIndex("do_not_call_numbers_active_uq")
+      .on(t.phone)
+      .where(sql`${t.removedAt} is null`),
+    index("do_not_call_numbers_added_by_idx").on(t.addedBy),
+    index("do_not_call_numbers_removed_by_idx").on(t.removedBy),
+    check(
+      "do_not_call_numbers_removed_ck",
+      sql`(${t.removedAt} is null) = (${t.removedBy} is null) and (${t.removedAt} is null) = (${t.removeReason} is null)`,
+    ),
+  ],
 );

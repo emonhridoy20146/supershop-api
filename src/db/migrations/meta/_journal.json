@@ -1037,6 +1037,13 @@
       "when": 1796741699139,
       "tag": "0147_supplier_portal_insights",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1796743631530,
+      "tag": "0148_do_not_call_send_window",
+      "breakpoints": true
     }
   ]
 }

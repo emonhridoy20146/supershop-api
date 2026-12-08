@@ -9,6 +9,7 @@ import {
   CONFLICT_REASONS,
   businessDateOf,
   consentAllows,
+  PROMO_MESSAGES_PER_DAY,
   renderCampaignText,
   type CampaignAction,
   type CampaignDto,
@@ -31,7 +32,10 @@ import { pageWindow } from "../../lib/pagination";
 import { systemContext, type AuthedContext, type RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as consents from "../messaging/consents.service";
+import { onDoNotCallList, promosToday } from "../messaging/do-not-call.repository";
+import * as messagingRepository from "../messaging/messaging.repository";
 import { sendMessage } from "../messaging/messaging.service";
+import { promoWindowOpen, tomorrowsWindow } from "../messaging/promo-guard";
 import { getSetting } from "../org/settings.service";
 import { shopName } from "../sms/sms.service";
 import * as repository from "./campaigns.repository";
@@ -346,6 +350,9 @@ export function messageDto(row: {
 
 // Sending -----------------------------------------------------------------------------------------
 
+/** Channels that use the phone number (NTF-06 do-not-call list). */
+const PHONE_CHANNELS: ReadonlySet<MessageChannel> = new Set(["sms", "whatsapp"]);
+
 /** What a message is made from: a campaign or an automation. */
 interface Source {
   readonly kind: "campaign" | "automation";
@@ -392,6 +399,30 @@ async function deliver(source: Source, message: CampaignMessageRow, now: Date): 
     await repository.updateMessage(db, message.id, { status: "skipped", skipReason: "no_consent" });
     return;
   }
+  // NTF-06 (D-212): a listed number gets no SMS or WhatsApp promotion; other channels still go.
+  const contact = await messagingRepository.customerContact(db, message.customerId);
+  const listed = contact?.phone ? await onDoNotCallList(db, contact.phone) : false;
+  const reachable = listed ? channels.filter((channel) => !PHONE_CHANNELS.has(channel)) : channels;
+  if (reachable.length === 0) {
+    await repository.updateMessage(db, message.id, {
+      status: "skipped",
+      skipReason: "do_not_call",
+    });
+    return;
+  }
+  // One promotional message a customer a day: a second one waits for tomorrow's window.
+  const promosSent = await promosToday(
+    db,
+    { customerId: message.customerId, phone: contact?.phone ?? null },
+    now,
+  );
+  if (promosSent >= PROMO_MESSAGES_PER_DAY) {
+    await repository.updateMessage(db, message.id, {
+      notBefore: await tomorrowsWindow(now),
+      claimedAt: null,
+    });
+    return;
+  }
   const values: Record<string, string> = {
     name: facts.name,
     shop: await shopName(),
@@ -431,13 +462,13 @@ async function deliver(source: Source, message: CampaignMessageRow, now: Date): 
   });
   const text = renderCampaignText(source.body, values);
   const optout =
-    channels[0] === "push"
+    reachable[0] === "push"
       ? ""
-      : `Stop: ${publicUrl(`/u/${unsubscribeToken(message.customerId, channels[0] ?? "sms")}`)}`;
+      : `Stop: ${publicUrl(`/u/${unsubscribeToken(message.customerId, reachable[0] ?? "sms")}`)}`;
   const result = await sendMessage({
     template: "marketing_message",
     values: { text, optout },
-    channels,
+    channels: reachable,
     customerId: message.customerId,
     related: { type: source.kind, id: source.id },
   });
@@ -499,6 +530,8 @@ export async function dispatch(
   now = new Date(),
   context: RequestContext = systemContext(`job:campaign-dispatch:${newId()}`),
 ): Promise<{ sent: number; completed: number }> {
+  // NTF-06 (D-212): outside the promotional send window everything waits, still queued.
+  if (!(await promoWindowOpen(now))) return { sent: 0, completed: 0 };
   let budget = await getSetting("sms.campaignPerMinute", undefined, db);
   let sent = 0;
   let completed = 0;

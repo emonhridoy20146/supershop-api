@@ -1,7 +1,7 @@
 import { businessDateOf } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
 import { campaignMessages, coupons, pointsLedger, settings } from "../../db/schema";
 import { newId } from "../../lib/ids";
@@ -28,8 +28,14 @@ async function setSetting(key: string, value: unknown) {
     });
 }
 
+// NTF-06 (D-212): these tests run at any hour, so the promotional window is open all day.
+beforeAll(async () => {
+  await setSetting("sms.promoSendWindow", { from: "00:00", to: "24:00" });
+});
+
 afterAll(async () => {
   for (const key of [
+    "sms.promoSendWindow",
     "loyalty.enabled",
     "loyalty.referralEnabled",
     "loyalty.referralMinSpendPaisa",

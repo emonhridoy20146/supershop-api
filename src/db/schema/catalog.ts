@@ -182,7 +182,10 @@ export const products = pgTable(
     /** CAT-23 (D-190): false = never shipped by courier. */
     courierSafe: boolean().notNull().default(true),
     /** CAT-23: liquid / glass packaging (`COURIER_HAZARDS`). */
-    courierHazards: text().array().notNull().default(sql`'{}'::text[]`),
+    courierHazards: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     syncVersion: syncVersion(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

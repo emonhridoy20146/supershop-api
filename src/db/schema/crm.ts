@@ -263,6 +263,11 @@ export const campaignMessages = pgTable(
     createdAt: createdAt(),
     /** Set by the dispatcher run that is sending it. */
     claimedAt: timestamptz(),
+    /**
+     * NTF-06 (D-212): not sent before this (the customer already had a promotional message that
+     * day, so it waits for the next day's window).
+     */
+    notBefore: timestamptz(),
     sentAt: timestamptz(),
   },
   (t) => [

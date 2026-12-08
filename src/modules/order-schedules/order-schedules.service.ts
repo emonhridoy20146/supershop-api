@@ -39,7 +39,7 @@ import { assertBranchInScope, isBranchVisible, lineVariants } from "../inventory
 import { findBranches } from "../org/branches.repository";
 import { issueNumber } from "../org/number-series.service";
 import { getSetting } from "../org/settings.service";
-import { sendSms } from "../sms/sms.service";
+import { sendServiceUpdate } from "../messaging/messaging.service";
 import { slots as openSlots } from "../store/catalog.service";
 import { customerOf, evaluate, placeOrder, type CheckoutInput } from "../store/checkout.service";
 import { lockSlot } from "../store/store.repository";
@@ -863,8 +863,9 @@ export async function runOne(
   const customer = await findCustomer(db, schedule.customerId);
   const phone = customer?.phone;
   if (phone && result.outcome !== "skipped") {
-    await sendSms({
-      to: phone,
+    await sendServiceUpdate({
+      phone,
+      customerId: schedule.customerId,
       template: result.orderId ? "order_schedule_placed" : "order_schedule_failed",
       values: result.orderId
         ? {
