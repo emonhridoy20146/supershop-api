@@ -66,6 +66,11 @@ const schema = z.object({
   /** Answers Meta's webhook verification. */
   WHATSAPP_VERIFY_TOKEN: blankIsUnset(z.string().min(8).optional()),
   /**
+   * CUS-08 (D-197): the SMS gateway sends replies to the shop's number to
+   * `POST /api/v1/webhooks/sms` with this in `X-Sms-Inbound-Secret`. Unset: the hook is off.
+   */
+  SMS_INBOUND_SECRET: blankIsUnset(z.string().min(16).optional()),
+  /**
    * INT-01 (D-170): where gateways send the customer back and post their notifications: this
    * API's address as the internet sees it.
    */

@@ -7,7 +7,7 @@ import { consentAllows, type UnsubscribeResultDto } from "@supershop/shared";
 import { db } from "../../db/client";
 import { notFound } from "../../lib/errors";
 import { systemContext } from "../../lib/request-context";
-import * as consents from "../messaging/consents.repository";
+import * as consents from "../messaging/consents.service";
 import { recordConsentIn } from "../messaging/messaging.service";
 import { shopName } from "../sms/sms.service";
 import { readUnsubscribeToken } from "./links";
@@ -20,7 +20,7 @@ function decode(token: string) {
 
 export async function view(token: string): Promise<UnsubscribeResultDto> {
   const { customerId, channel } = decode(token);
-  const events = await consents.consentEventsOf(db, customerId);
+  const events = await consents.effectiveEventsOf(db, customerId);
   return {
     shop: await shopName(),
     channel,
@@ -30,7 +30,7 @@ export async function view(token: string): Promise<UnsubscribeResultDto> {
 
 export async function confirm(token: string, everyChannel: boolean): Promise<UnsubscribeResultDto> {
   const { customerId, channel } = decode(token);
-  const events = await consents.consentEventsOf(db, customerId);
+  const events = await consents.effectiveEventsOf(db, customerId);
   if (everyChannel || consentAllows(events, "marketing", channel)) {
     await db.transaction((tx) =>
       recordConsentIn(tx, systemContext(`unsubscribe:${customerId}`), {

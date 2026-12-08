@@ -1,4 +1,5 @@
 import {
+  inboundSmsBodySchema,
   consentQuerySchema,
   messageLogQuerySchema,
   recordConsentBodySchema,
@@ -15,6 +16,7 @@ import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { testMessageLimiter, webhookLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
+import * as inbound from "./inbound-sms.service";
 import * as messaging from "./messaging.service";
 
 const manageIntegrations = requirePermission("integration.manage");
@@ -156,3 +158,17 @@ webhooksRouter.post(
     res.json({ data: result });
   },
 );
+
+/** CUS-08 (D-197): replies to the shop's SMS number, with the gateway's shared secret. */
+webhooksRouter.post("/sms", express.json({ limit: "16kb" }), async (req, res) => {
+  const valid = inbound.inboundSecretValid(req.get("x-sms-inbound-secret"));
+  if (valid === null) throw new AppError("NOT_FOUND", "Not found");
+  if (!valid) throw new AppError("UNAUTHENTICATED", "Secret missing or wrong");
+  const parsed = inboundSmsBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+      { path: "body", message: "Send id, from and text" },
+    ]);
+  }
+  res.json({ data: await inbound.handleInboundSms(parsed.data) });
+});

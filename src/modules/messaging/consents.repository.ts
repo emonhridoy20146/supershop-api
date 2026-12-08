@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { customerConsents } from "../../db/schema";
 
@@ -31,4 +31,21 @@ export async function insertConsent(
   values: typeof customerConsents.$inferInsert,
 ): Promise<void> {
   await database.insert(customerConsents).values(values);
+}
+
+/** The loyalty records of the customers, oldest first. */
+export function loyaltyEventsOf(
+  database: DbOrTx,
+  customerIds: readonly string[],
+): Promise<ConsentRow[]> {
+  return database
+    .select()
+    .from(customerConsents)
+    .where(
+      and(
+        inArray(customerConsents.customerId, [...customerIds]),
+        eq(customerConsents.purpose, "loyalty"),
+      ),
+    )
+    .orderBy(asc(customerConsents.recordedAt), asc(customerConsents.id));
 }

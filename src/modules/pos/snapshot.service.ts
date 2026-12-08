@@ -26,6 +26,7 @@ import { heldCreditOf } from "../credit/credit-ledger.repository";
 import { getSetting } from "../org/settings.service";
 import { saleBlockFor } from "../pharmacy/pharmacy.service";
 import { branchGroupPrices } from "../pricing/price-groups.service";
+import { earnsPoints } from "../messaging/consents.service";
 import * as snapshotRepository from "./snapshot.repository";
 
 const STATUS_RANK: Readonly<Record<ProductStatus, number>> = {
@@ -360,6 +361,8 @@ export async function pricingCustomer(
     groupDiscountBp: groupActive ? (row.groupDiscountBp ?? null) : null,
     tierId: tierHeld ? row.tierId : null,
     earnMultiplierBp: tierHeld ? (row.tierEarnMultiplierBp ?? null) : null,
+    // CUS-07 (D-197): points only after the customer said yes to the loyalty programme.
+    earnsPoints: await earnsPoints(database, row.id),
     // B2B-02: a company on hold or closed buys at the shelf price.
     priceListId:
       row.priceListId && row.businessStatus === "active"

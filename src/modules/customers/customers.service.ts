@@ -25,6 +25,7 @@ import { isPgError, PG_ERROR } from "../../db/errors";
 import { AppError, conflictError, duplicateError, notFound, ruleError } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { loyaltyMembers } from "../messaging/consents.service";
 import { recordConsentIn } from "../messaging/messaging.service";
 import * as customersRepository from "./customers.repository";
 import type { CustomerAddressRow, CustomerGroupRow, CustomerRow } from "./customers.repository";
@@ -248,9 +249,10 @@ async function customerDtos(
   database: DbOrTx = db,
 ): Promise<CustomerDto[]> {
   const ids = rows.map((row) => row.id);
-  const [facts, addresses] = await Promise.all([
+  const [facts, addresses, loyal] = await Promise.all([
     customersRepository.customerFacts(database, ids),
     customersRepository.addressesOf(database, ids),
+    loyaltyMembers(database, ids),
   ]);
   const masked = !canSeeDetails(context);
   const showCredit = !masked && context.actor.permissions.has("credit.view");
@@ -276,6 +278,7 @@ async function customerDtos(
           ? { id: fact.tierId, name: fact.tierName, validUntil: fact.tierValidUntil }
           : null,
       marketingConsent: row.marketingConsent,
+      loyaltyConsent: loyal.has(row.id),
       notes: row.notes,
       birthDate: row.birthDate,
       homeBranch:
@@ -420,6 +423,7 @@ export async function create(
     readonly email: string | null;
     readonly groupId: string | null;
     readonly marketingConsent: boolean;
+    readonly loyaltyConsent?: boolean;
     readonly notes: string | null;
     readonly birthDate?: string | null;
     readonly addresses: readonly (CustomerAddressBody & { readonly isDefault: boolean })[];
@@ -468,6 +472,16 @@ export async function create(
           source: "staff",
         });
       }
+      // CUS-07 (D-197): joining the loyalty programme at the counter.
+      if (body.loyaltyConsent) {
+        await recordConsentIn(tx, context, {
+          customerId: row.id,
+          purpose: "loyalty",
+          channel: null,
+          action: "grant",
+          source: "counter",
+        });
+      }
       await audit.record(tx, context, {
         action: "customer.created",
         entityType: "customer",
@@ -507,6 +521,7 @@ export async function update(
     readonly email?: string | null | undefined;
     readonly groupId?: string | null | undefined;
     readonly marketingConsent?: boolean | undefined;
+    readonly loyaltyConsent?: boolean | undefined;
     readonly notes?: string | null | undefined;
     readonly birthDate?: string | null | undefined;
     readonly ifUnmodifiedSince?: string | undefined;
@@ -529,6 +544,19 @@ export async function update(
         "birthDate",
       ] as const;
       const changed = fields.filter((key) => body[key] !== undefined && body[key] !== current[key]);
+      // CUS-07 (D-197): the loyalty tick is only a consent record.
+      if (body.loyaltyConsent !== undefined) {
+        const member = (await loyaltyMembers(tx, [id])).has(id);
+        if (member !== body.loyaltyConsent) {
+          await recordConsentIn(tx, context, {
+            customerId: id,
+            purpose: "loyalty",
+            channel: null,
+            action: body.loyaltyConsent ? "grant" : "withdraw",
+            source: "staff",
+          });
+        }
+      }
       if (changed.length === 0) return;
       if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
       const values = Object.fromEntries(changed.map((key) => [key, body[key]]));

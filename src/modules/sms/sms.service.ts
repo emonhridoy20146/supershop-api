@@ -43,7 +43,7 @@ import { pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { notify } from "../notifications/notify";
-import { consentEventsOf } from "../messaging/consents.repository";
+import { effectiveEventsOf } from "../messaging/consents.service";
 import { getSetting } from "../org/settings.service";
 import { smsFallbackProvider, smsProvider } from "./provider";
 import * as smsRepository from "./sms.repository";
@@ -165,7 +165,7 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
   // CUS-07 (D-166): a customer who withdrew consent for this purpose gets no SMS.
   const consentPurpose = consentPurposeOf(definition.purpose);
   if (base.customerId && consentPurpose) {
-    const events = await consentEventsOf(db, base.customerId);
+    const events = await effectiveEventsOf(db, base.customerId);
     if (!consentAllows(events, consentPurpose, "sms")) {
       await smsRepository.insertMessage(db, {
         ...base,

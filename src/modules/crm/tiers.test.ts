@@ -40,7 +40,7 @@ async function newCustomer(headers: Headers, name: string): Promise<string> {
   const res = await request(app)
     .post("/api/v1/customers")
     .set(headers)
-    .send({ id: newId(), name })
+    .send({ id: newId(), name, loyaltyConsent: true })
     .expect(201);
   return res.body.data.id as string;
 }

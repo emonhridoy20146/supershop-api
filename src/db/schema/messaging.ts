@@ -104,10 +104,39 @@ export const customerConsents = pgTable(
     /** Null when the customer did it (reply, unsubscribe link, own account). */
     recordedBy: uuid().references(() => users.id, restrict),
     recordedAt: createdAt(),
+    /** CUS-13 (D-197): the parent or guardian who gave it for a minor. */
+    guardianName: text(),
+    guardianPhone: text(),
+    guardianRelationship: text(),
   },
   (t) => [
     index("customer_consents_customer_idx").on(t.customerId, t.purpose, t.recordedAt),
     index("customer_consents_recorded_by_idx").on(t.recordedBy),
+    check(
+      "customer_consents_guardian_ck",
+      sql`(${t.guardianName} is null) = (${t.guardianPhone} is null) and (${t.guardianName} is null) = (${t.guardianRelationship} is null)`,
+    ),
+  ],
+);
+
+/**
+ * CUS-08 (D-197): append-only (trigger) log of SMS sent to the shop's number, as the gateway
+ * reported them, and what each keyword did.
+ */
+export const inboundSms = pgTable(
+  "inbound_sms",
+  {
+    id: id(),
+    providerRef: text().notNull(),
+    phone: text().notNull(),
+    body: text().notNull(),
+    outcome: text().notNull(),
+    customerId: uuid().references(() => customers.id, restrict),
+    receivedAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("inbound_sms_provider_ref_uq").on(t.providerRef),
+    index("inbound_sms_customer_id_idx").on(t.customerId),
   ],
 );
 

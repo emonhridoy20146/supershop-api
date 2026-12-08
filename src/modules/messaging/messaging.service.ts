@@ -11,7 +11,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   CONFLICT_REASONS,
+  BUSINESS_RULES,
   CONSENT_PURPOSES,
+  GUARDIAN_RELATIONSHIPS,
+  effectiveConsentEvents,
+  maskPhone,
+  type Guardian,
   EMAIL_SUBJECTS,
   MESSAGE_CHANNELS,
   SMS_TEMPLATE_KEYS,
@@ -40,6 +45,7 @@ import {
   type TestMessageResultDto,
   type WhatsappTemplateDto,
   type messageLogQuerySchema,
+  type ownConsentBodySchema,
   type recordConsentBodySchema,
   type registerPushDeviceBodySchema,
   type testMessageBodySchema,
@@ -50,7 +56,7 @@ import type { z } from "zod";
 import { env } from "../../config/env";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { customers, whatsappTemplates } from "../../db/schema";
-import { conflictError, notFound } from "../../lib/errors";
+import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import { pageWindow } from "../../lib/pagination";
@@ -61,6 +67,7 @@ import { userRefs } from "../purchasing/common";
 import { smsFallbackProvider, smsProvider } from "../sms/provider";
 import { renderMessage, sendSms } from "../sms/sms.service";
 import * as consents from "./consents.repository";
+import * as consentRules from "./consents.service";
 import * as repository from "./messaging.repository";
 import { channelProvider, type ChannelSendRequest, type MessageAttachment } from "./providers";
 
@@ -75,6 +82,17 @@ export interface ConsentInput {
   readonly source: ConsentSource;
   readonly noticeVersion?: string | null;
   readonly note?: string | null;
+  /** CUS-13 (D-197): the parent or guardian giving a minor's "yes". */
+  readonly guardian?: Guardian | null;
+}
+
+/** CUS-13 (D-197): a minor's "yes" (to anything but fulfilment) needs a guardian. */
+export async function needsGuardian(
+  database: DbOrTx,
+  input: Pick<ConsentInput, "customerId" | "purpose" | "action" | "guardian">,
+): Promise<boolean> {
+  if (input.action !== "grant" || input.purpose === "fulfilment" || input.guardian) return false;
+  return consentRules.isMinor(database, input.customerId);
 }
 
 /**
@@ -87,6 +105,14 @@ export async function recordConsentIn(
   input: ConsentInput,
 ): Promise<string> {
   const id = input.id ?? newId();
+  if (await needsGuardian(tx, input)) {
+    throw ruleError(
+      BUSINESS_RULES.GUARDIAN_CONSENT_REQUIRED,
+      "This customer is under age: a parent or guardian must give this consent",
+      { purpose: input.purpose },
+    );
+  }
+  const guardian = input.guardian ?? null;
   const noticeVersion =
     input.noticeVersion ?? (await getSetting("sms.privacyNoticeVersion", undefined, tx));
   await consents.insertConsent(tx, {
@@ -99,6 +125,9 @@ export async function recordConsentIn(
     noticeVersion,
     note: input.note ?? null,
     recordedBy: context.actor?.id ?? null,
+    guardianName: guardian?.name ?? null,
+    guardianPhone: guardian?.phone ?? null,
+    guardianRelationship: guardian?.relationship ?? null,
   });
   if (input.purpose === "marketing" && input.channel === null) {
     await tx
@@ -118,10 +147,23 @@ export async function recordConsentIn(
       action: input.action,
       source: input.source,
       noticeVersion,
+      guardian: guardian
+        ? {
+            name: guardian.name,
+            phone: maskPhone(guardian.phone),
+            relationship: guardian.relationship,
+          }
+        : null,
     },
     reason: input.note ?? null,
   });
   return id;
+}
+
+function guardianOf(row: consents.ConsentRow): NonNullable<ConsentEventDto["guardian"]> | null {
+  const relationship = GUARDIAN_RELATIONSHIPS.find((value) => value === row.guardianRelationship);
+  if (!row.guardianName || !row.guardianPhone || !relationship) return null;
+  return { name: row.guardianName, phone: maskPhone(row.guardianPhone), relationship };
 }
 
 async function consentDtos(rows: readonly consents.ConsentRow[]): Promise<ConsentEventDto[]> {
@@ -141,6 +183,7 @@ async function consentDtos(rows: readonly consents.ConsentRow[]): Promise<Consen
       note: row.note,
       recordedBy: by ? { id: by.id, name: by.name } : null,
       recordedAt: row.recordedAt.toISOString(),
+      guardian: guardianOf(row),
     };
   });
 }
@@ -149,9 +192,11 @@ export async function customerConsents(customerId: string): Promise<CustomerCons
   const customer = await repository.customerContact(db, customerId);
   if (!customer) throw notFound("Customer");
   const rows = await consents.consentHistory(db, customerId);
-  const events = rows.map((row) => ({ ...row, recordedAt: row.recordedAt }));
+  const minor = await consentRules.isMinor(db, customerId);
+  const events = effectiveConsentEvents(rows, minor);
   return {
     customerId,
+    minor,
     states: CONSENT_PURPOSES.flatMap((purpose) =>
       MESSAGE_CHANNELS.map((channel) => ({
         purpose,
@@ -184,6 +229,35 @@ export async function recordConsent(
     await recordConsentIn(tx, context, body);
   });
   return { consents: await customerConsents(body.customerId), created: true };
+}
+
+/**
+ * CUS-08 (D-197): the signed-in customer gives or withdraws a consent from the app or the online
+ * shop, as easily as staff can. A minor's "yes" is refused (a guardian gives it with staff).
+ */
+export async function recordOwnConsent(
+  context: AuthedContext,
+  customerId: string,
+  body: z.output<typeof ownConsentBodySchema>,
+): Promise<{ consents: CustomerConsentsDto; created: boolean }> {
+  const existing = await consents.findConsent(db, body.id);
+  if (existing) {
+    if (existing.customerId !== customerId || existing.purpose !== body.purpose) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different consent record has this id");
+    }
+    return { consents: await customerConsents(customerId), created: false };
+  }
+  await db.transaction((tx) =>
+    recordConsentIn(tx, context, {
+      id: body.id,
+      customerId,
+      purpose: body.purpose,
+      channel: body.channel,
+      action: body.action,
+      source: body.source,
+    }),
+  );
+  return { consents: await customerConsents(customerId), created: true };
 }
 
 // The dispatcher ---------------------------------------------------------------------------------
@@ -326,7 +400,7 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
   const rendered = await renderMessage(input.template, input.values);
   const subject = renderSmsTemplate(EMAIL_SUBJECTS[input.template], rendered.values);
   const contact = input.customerId ? await repository.customerContact(db, input.customerId) : null;
-  const events = input.customerId ? await consents.consentEventsOf(db, input.customerId) : [];
+  const events = input.customerId ? await consentRules.effectiveEventsOf(db, input.customerId) : [];
   const consentPurpose = consentPurposeOf(definition.purpose);
   const allowed = (channel: MessageChannel) =>
     !input.customerId || !consentPurpose || consentAllows(events, consentPurpose, channel);
@@ -819,6 +893,13 @@ export async function handleWhatsappWebhook(
       if (!phone) continue;
       const customerId = await customerIdOf(db, phone);
       if (!customerId) continue;
+      const blocked = await needsGuardian(db, {
+        customerId,
+        purpose: "marketing",
+        action,
+        guardian: null,
+      });
+      if (blocked) continue;
       await db.transaction(async (tx) => {
         await recordConsentIn(tx, context, {
           customerId,
@@ -835,7 +916,7 @@ export async function handleWhatsappWebhook(
   return { statuses, consents: recorded };
 }
 
-async function customerIdOf(database: DbOrTx, phone: string): Promise<string | null> {
+export async function customerIdOf(database: DbOrTx, phone: string): Promise<string | null> {
   const result = await database.execute<{ id: string }>(
     sql`select coalesce(merged_into_id, id) as id from customers where phone = ${phone} limit 1`,
   );

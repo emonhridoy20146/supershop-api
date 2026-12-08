@@ -1,4 +1,5 @@
 import {
+  ownConsentBodySchema,
   checkoutBodySchema,
   checkoutQuoteBodySchema,
   idParamSchema,
@@ -13,6 +14,7 @@ import {
   storeRecommendationQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
+import * as messaging from "../messaging/messaging.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
@@ -121,6 +123,28 @@ storeRouter.get("/catalog/products/:slug", validate(productSchemas), async (req,
 storeRouter.get("/account", requireAuth(), requirePermission("store.order"), async (req, res) => {
   res.json({ data: await storefront.storeAccount(authedCtx(req)) });
 });
+
+/** CUS-08 (D-197): the customer's own consents, given or withdrawn as easily as at the counter. */
+storeRouter.get("/consents", requireAuth(), requirePermission("store.order"), async (req, res) => {
+  const context = authedCtx(req);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ data: await messaging.customerConsents(await checkout.customerOf(context)) });
+});
+
+const ownConsentSchemas = { body: ownConsentBodySchema };
+storeRouter.post(
+  "/consents",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(ownConsentSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { body } = input(req, ownConsentSchemas);
+    const customerId = await checkout.customerOf(context);
+    const result = await messaging.recordOwnConsent(context, customerId, body);
+    res.status(result.created ? 201 : 200).json({ data: result.consents });
+  },
+);
 
 storeRouter.get("/cart", requireAuth(), requirePermission("store.order"), async (req, res) => {
   res.json({ data: await checkout.getCart(authedCtx(req)) });

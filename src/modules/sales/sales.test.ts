@@ -102,7 +102,7 @@ async function newCustomer(headers: Headers) {
   const res = await request(app)
     .post("/api/v1/customers")
     .set(headers)
-    .send({ id: newId(), name: "Rahim Uddin" });
+    .send({ id: newId(), name: "Rahim Uddin", loyaltyConsent: true });
   return res.body.data.id as string;
 }
 

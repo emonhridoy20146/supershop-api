@@ -30,7 +30,7 @@ import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
 import { systemContext, type AuthedContext, type RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
-import * as consents from "../messaging/consents.repository";
+import * as consents from "../messaging/consents.service";
 import { sendMessage } from "../messaging/messaging.service";
 import { getSetting } from "../org/settings.service";
 import { shopName } from "../sms/sms.service";
@@ -384,7 +384,7 @@ async function deliver(source: Source, message: CampaignMessageRow, now: Date): 
     });
     return;
   }
-  const events = await consents.consentEventsOf(db, message.customerId);
+  const events = await consents.effectiveEventsOf(db, message.customerId);
   const wanted: MessageChannel[] = [source.channel];
   if (source.fallbackToSms && source.channel !== "sms") wanted.push("sms");
   const channels = wanted.filter((channel) => consentAllows(events, "marketing", channel));
