@@ -7,6 +7,7 @@ import { alertBreaches as alertTicketBreaches } from "../modules/service/tickets
 import { deliverDue as deliverWebhooks } from "../modules/platform/webhooks.service";
 import { deliverDue as deliverEdi } from "../modules/edi/edi.service";
 import { refreshAll as refreshShelfLabels } from "../modules/shelf/esl.service";
+import { checkAll as checkLabelScales } from "../modules/shelf/label-scales.service";
 import { submitDue as submitFiscalReceipts } from "../modules/fiscal/fiscal.service";
 import { runDue as sendAnalyticsEmails } from "../modules/analytics/analytics-schedules.service";
 import { refreshRecent as refreshFacts } from "../modules/analytics/analytics.service";
@@ -498,6 +499,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "*/5 * * * *",
     retryLimit: 0,
     run: async () => refreshShelfLabels(),
+  },
+  {
+    name: "label-scale-check",
+    label: "Label scale PLU check",
+    description:
+      "Every 10 minutes, works out each active label-printing scale's PLU list from the catalog and tells branch managers, once per list, when a scale has not loaded it within the branch's allowed minutes or cannot get it (INT-12).",
+    schedule: "*/10 * * * *",
+    retryLimit: 0,
+    run: async () => checkLabelScales(),
   },
   {
     name: "fiscal-submit",

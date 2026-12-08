@@ -1079,6 +1079,13 @@
       "when": 1796755960339,
       "tag": "0153_address_geocoding",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1796757408681,
+      "tag": "0154_label_scales",
+      "breakpoints": true
     }
   ]
 }

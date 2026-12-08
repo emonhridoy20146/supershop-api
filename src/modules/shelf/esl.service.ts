@@ -390,7 +390,7 @@ const FORMULA_START = /^[=+\-@]/;
  */
 const NEEDS_QUOTES = /[",\r\n]/;
 
-function csvCell(value: string | number | boolean | null): string {
+export function csvCell(value: string | number | boolean | null): string {
   const raw = value === null ? "" : String(value);
   const safe = FORMULA_START.test(raw) ? `'${raw}` : raw;
   return NEEDS_QUOTES.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;

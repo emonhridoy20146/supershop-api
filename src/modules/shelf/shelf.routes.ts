@@ -6,8 +6,15 @@ import {
   eslLabelListQuerySchema,
   eslRefreshBodySchema,
   fixtureListQuerySchema,
+  createLabelScaleBodySchema,
   idParamSchema,
   idSchema,
+  labelScaleListQuerySchema,
+  labelScaleLoadBodySchema,
+  labelScaleLoadListQuerySchema,
+  labelScalePluQuerySchema,
+  scalePluAttributesBodySchema,
+  updateLabelScaleBodySchema,
   planogramComplianceQuerySchema,
   setPlanogramBodySchema,
   unplacedQuerySchema,
@@ -17,10 +24,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
-import { requireAuth, requirePermission } from "../../middleware/auth";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
 import * as esl from "./esl.service";
+import * as scales from "./label-scales.service";
 import * as planogram from "./planogram.service";
 
 const HTTP_OK = 200;
@@ -169,3 +177,119 @@ eslRouter.get("/export", validate(exportSchemas), async (req, res) => {
   res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
   res.send(result.bytes);
 });
+
+/** /api/v1/label-scales — label-printing scales and their PLU lists (INT-12, D-217). */
+export const labelScaleRouter: Router = Router();
+labelScaleRouter.use(requireAuth(), optionalBranch());
+
+const scaleListSchemas = { query: labelScaleListQuerySchema };
+labelScaleRouter.get(
+  "/",
+  requireAnyPermission("label_scale.manage", "label_scale.sync"),
+  validate(scaleListSchemas),
+  async (req, res) => {
+    const { query } = input(req, scaleListSchemas);
+    const { rows, total } = await scales.list(authedCtx(req), query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const createScaleSchemas = { body: createLabelScaleBodySchema };
+labelScaleRouter.post(
+  "/",
+  requirePermission("label_scale.manage"),
+  validate(createScaleSchemas),
+  async (req, res) => {
+    const { body } = input(req, createScaleSchemas);
+    const result = await scales.create(authedCtx(req), body);
+    res.status(result.created ? HTTP_CREATED : HTTP_OK).json({ data: result.scale });
+  },
+);
+
+const variantParamSchemas = { params: z.strictObject({ variantId: idSchema }) };
+labelScaleRouter.get(
+  "/plu-details/:variantId",
+  requirePermission("label_scale.manage"),
+  validate(variantParamSchemas),
+  async (req, res) => {
+    const { params } = input(req, variantParamSchemas);
+    res.json({ data: await scales.getAttributes(params.variantId) });
+  },
+);
+
+const attributeSchemas = {
+  params: z.strictObject({ variantId: idSchema }),
+  body: scalePluAttributesBodySchema,
+};
+labelScaleRouter.put(
+  "/plu-details/:variantId",
+  requirePermission("label_scale.manage"),
+  validate(attributeSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, attributeSchemas);
+    res.json({ data: await scales.setAttributes(authedCtx(req), params.variantId, body) });
+  },
+);
+
+labelScaleRouter.get(
+  "/:id",
+  requireAnyPermission("label_scale.manage", "label_scale.sync"),
+  validate(idSchemas),
+  async (req, res) => {
+    const { params } = input(req, idSchemas);
+    res.json({ data: await scales.get(authedCtx(req), params.id) });
+  },
+);
+
+const updateScaleSchemas = { params: idParamSchema, body: updateLabelScaleBodySchema };
+labelScaleRouter.patch(
+  "/:id",
+  requirePermission("label_scale.manage"),
+  validate(updateScaleSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateScaleSchemas);
+    res.json({ data: await scales.update(authedCtx(req), params.id, body) });
+  },
+);
+
+const pluSchemas = { params: idParamSchema, query: labelScalePluQuerySchema };
+labelScaleRouter.get(
+  "/:id/plus",
+  requireAnyPermission("label_scale.sync", "label_scale.manage"),
+  validate(pluSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, pluSchemas);
+    const result = await scales.plus(authedCtx(req), params.id, query);
+    if (result.format === "json") {
+      res.json({ data: result.data });
+      return;
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
+    res.setHeader("X-Scale-Checksum", result.checksum);
+    res.send(result.bytes);
+  },
+);
+
+const loadSchemas = { params: idParamSchema, body: labelScaleLoadBodySchema };
+labelScaleRouter.post(
+  "/:id/loads",
+  requirePermission("label_scale.sync"),
+  validate(loadSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, loadSchemas);
+    res.json({ data: await scales.reportLoad(authedCtx(req), params.id, body) });
+  },
+);
+
+const loadListSchemas = { params: idParamSchema, query: labelScaleLoadListQuerySchema };
+labelScaleRouter.get(
+  "/:id/loads",
+  requireAnyPermission("label_scale.manage", "label_scale.sync"),
+  validate(loadListSchemas),
+  async (req, res) => {
+    const { params, query } = input(req, loadListSchemas);
+    const { rows, total } = await scales.loads(authedCtx(req), params.id, query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
