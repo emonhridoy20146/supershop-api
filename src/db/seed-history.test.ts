@@ -1,4 +1,4 @@
-import { addBusinessDays, businessDateOf } from "@supershop/shared";
+import { addBusinessDays, businessDateOf, paisa } from "@supershop/shared";
 import { and, eq, lt, sql } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -6,7 +6,7 @@ import { buildCategory, buildProduct, systemRole } from "../test/builders";
 import { app, crmScene } from "../modules/crm/test-support";
 import { openStock } from "../modules/inventory/doc-test-helpers";
 import { db } from "./client";
-import { customers, sales } from "./schema";
+import { customers, sales, shifts, terminals } from "./schema";
 import { newId } from "../lib/ids";
 import { seedHistory } from "./seed-history";
 
@@ -74,6 +74,25 @@ describe("development sales history (D-185)", () => {
         reason: "Canteen",
       })
       .expect(201);
+    // The earlier shared seed cashier left its shift open on the old "HIST" counter (D-185).
+    const oldCounter = newId();
+    await db.insert(terminals).values({
+      id: oldCounter,
+      branchId: world.branch.id,
+      code: "HIST",
+      name: "History seed",
+      type: "web",
+    });
+    await db.insert(shifts).values({
+      id: newId(),
+      branchId: world.branch.id,
+      terminalId: oldCounter,
+      cashierId: world.owner.user.id,
+      number: `SH-${oldCounter.slice(-8)}`,
+      businessDate: businessDateOf(new Date()),
+      openedAt: new Date(),
+      openingFloatPaisa: paisa(0),
+    });
     const result = await seedHistory({
       branch: world.branch.id,
       days: 62,

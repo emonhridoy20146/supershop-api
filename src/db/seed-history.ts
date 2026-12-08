@@ -7,7 +7,7 @@
  *
  *   pnpm db:seed:history --branch MAIN --days 56 [--skus SKU1,SKU2] [--per-day 2]
  *
- * It sells as a dedicated "History seed" cashier (one per branch) on its own counter (code `HIST`) of the branch,
+ * It sells as a dedicated "History seed" cashier (one per branch) on its own counter (code `HSC`) of the branch,
  * so no real counter or person is touched; that counter's shift stays open. Each run adds sales.
  * Afterwards it rebuilds the reporting store for the range and runs the branch's demand forecast.
  *
@@ -52,7 +52,11 @@ import { seedNumberSeries } from "./seed";
 
 /** One seed cashier per branch: a cashier holds one open shift at a time. */
 const SEED_USERNAME = "history-seed";
-const SEED_TERMINAL = "HIST";
+/**
+ * The seed counter of the branch. ("HIST" was the counter of the earlier shared seed cashier,
+ * whose shift may still be open there; the per-branch cashier never uses it.)
+ */
+const SEED_TERMINAL = "HSC";
 const MAX_DAYS = 400;
 const DEFAULT_DAYS = 56;
 const DEFAULT_PER_DAY = 2;
@@ -171,10 +175,11 @@ async function contextFor(
 
 async function ensureShift(context: AuthedContext, terminalId: string): Promise<void> {
   const [open] = await db
-    .select({ id: shifts.id })
+    .select({ id: shifts.id, cashierId: shifts.cashierId })
     .from(shifts)
     .where(and(eq(shifts.terminalId, terminalId), eq(shifts.status, "open")));
-  if (open) return;
+  if (open?.cashierId === context.actor.id) return;
+  if (open) throw new Error("The seed counter has another cashier's shift open; close it first");
   await openShift(context, {
     id: newId(),
     terminalId,
