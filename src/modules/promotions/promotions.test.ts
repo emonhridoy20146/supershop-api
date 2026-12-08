@@ -216,6 +216,8 @@ describe("promotions (PRC-03…05)", () => {
       source: "supplier",
       funderId: supplier.id,
       shareBp: 5000,
+      campaignCapPaisa: null,
+      perCustomerCapPaisa: null,
     });
   });
 

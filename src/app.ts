@@ -102,6 +102,7 @@ import { purchaseReturnsRouter } from "./modules/purchasing/purchase-returns.rou
 import { priceChangesRouter } from "./modules/pricing/price-changes.routes";
 import { priceGroupsRouter } from "./modules/pricing/price-groups.routes";
 import { couponsRouter, promotionsRouter } from "./modules/promotions/promotions.routes";
+import { promotionFundersRouter } from "./modules/promotions/promotion-funders.routes";
 import { customerGroupsRouter, customersRouter } from "./modules/customers/customers.routes";
 import { smsRouter } from "./modules/sms/sms.routes";
 import { storeRouter } from "./modules/store/store.routes";
@@ -369,6 +370,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/price-changes", priceChangesRouter);
   app.use("/api/v1/price-groups", priceGroupsRouter);
   app.use("/api/v1/promotions", promotionsRouter);
+  app.use("/api/v1/promotion-funders", promotionFundersRouter);
   app.use("/api/v1/coupons", couponsRouter);
   app.use("/api/v1/customer-groups", customerGroupsRouter);
   app.use("/api/v1/customers", customersRouter);

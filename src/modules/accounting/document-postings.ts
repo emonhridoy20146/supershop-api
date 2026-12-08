@@ -19,7 +19,8 @@ export const PAYMENT_ACCOUNT: Readonly<Record<PaymentMethod, SystemAccountKey>> 
   rocket: "mfs_clearing",
   bangla_qr: "mfs_clearing",
   card: "card_clearing",
-  bank_points: "card_clearing",
+  /** PRC-16 (D-191): owed by the bank in its claim file, not paid by the card network. */
+  bank_points: "funder_receivable",
   bank: "bank",
   credit: "accounts_receivable",
   points: "loyalty_expense",
@@ -52,6 +53,8 @@ export function saleLines(sale: {
   readonly vatPaisa: number;
   readonly roundingPaisa: number;
   readonly costPaisa: number;
+  /** PRC-19 (D-191): the promotion funders' share of the discounts, accrued with the sale. */
+  readonly fundedPaisa?: number;
 }): PostingLine[] {
   const taken = byAccount(
     sale.payments.map((payment) => ({
@@ -79,7 +82,23 @@ export function saleLines(sale: {
     lines.push({ account: "cogs", debitPaisa: sale.costPaisa, memo: "Cost of goods sold" });
     lines.push({ account: "inventory", creditPaisa: sale.costPaisa, memo: "Cost of goods sold" });
   }
+  lines.push(...fundingLines(sale.fundedPaisa ?? 0, "Promotion funding accrued"));
   return lines;
+}
+
+/** PRC-19: funder income (positive = accrued, negative = given back with a return). */
+function fundingLines(fundedPaisa: number, memo: string): PostingLine[] {
+  if (fundedPaisa === 0) return [];
+  const amount = Math.abs(fundedPaisa);
+  return fundedPaisa > 0
+    ? [
+        { account: "funder_receivable", debitPaisa: amount, memo },
+        { account: "promotion_funding_income", creditPaisa: amount, memo },
+      ]
+    : [
+        { account: "promotion_funding_income", debitPaisa: amount, memo },
+        { account: "funder_receivable", creditPaisa: amount, memo },
+      ];
 }
 
 /**
@@ -106,6 +125,8 @@ export function returnLines(ret: {
   readonly codReductionPaisa?: number;
   readonly pointsRestoredValuePaisa: number;
   readonly stockValuePaisa: number;
+  /** PRC-19 (D-191): the funders' share of the discounts on what came back. */
+  readonly fundedPaisa?: number;
 }): PostingLine[] {
   const lines: PostingLine[] = [
     {
@@ -133,6 +154,7 @@ export function returnLines(ret: {
     lines.push({ account: "inventory", debitPaisa: ret.stockValuePaisa, memo: "Goods returned" });
     lines.push({ account: "cogs", creditPaisa: ret.stockValuePaisa, memo: "Goods returned" });
   }
+  lines.push(...fundingLines(-(ret.fundedPaisa ?? 0), "Promotion funding given back"));
   return lines;
 }
 

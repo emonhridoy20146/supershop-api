@@ -1,4 +1,5 @@
 import {
+  PROMOTION_FUNDER_KINDS,
   PROMOTION_FUNDING_SOURCES,
   PROMOTION_TARGET_TYPES,
   PROMOTION_TYPES,
@@ -41,6 +42,7 @@ import { users } from "./users";
 export const promotionType = pgEnum("promotion_type", PROMOTION_TYPES);
 export const promotionTargetType = pgEnum("promotion_target_type", PROMOTION_TARGET_TYPES);
 export const promotionFundingSource = pgEnum("promotion_funding_source", PROMOTION_FUNDING_SOURCES);
+export const promotionFunderKind = pgEnum("promotion_funder_kind", PROMOTION_FUNDER_KINDS);
 export const purchaseLimitPeriod = pgEnum("purchase_limit_period", PURCHASE_LIMIT_PERIODS);
 
 /**
@@ -77,6 +79,9 @@ export const promotions = pgTable(
     /** The supplier, brand owner, bank or MFS provider funding it (no FK: several kinds). */
     funderId: uuid(),
     funderShareBp: integer().notNull().default(0),
+    /** PRC-15 (D-191): most the funder pays over the campaign / for one customer. */
+    funderCampaignCapPaisa: paisaColumn(),
+    funderPerCustomerCapPaisa: paisaColumn(),
     isActive: boolean().notNull().default(true),
     endReason: text(),
     syncVersion: syncVersion(),
@@ -97,6 +102,10 @@ export const promotions = pgTable(
       sql`${t.maxDiscountPerBillPaisa} > 0 and ${t.campaignBudgetPaisa} > 0 and ${t.perCustomerBudgetPaisa} > 0 and ${t.maxUses} > 0 and ${t.maxUsesPerCustomer} > 0`,
     ),
     check("promotions_funder_share_ck", sql`${t.funderShareBp} between 0 and 10000`),
+    check(
+      "promotions_funder_caps_ck",
+      sql`(${t.funderCampaignCapPaisa} is null or ${t.funderCampaignCapPaisa} > 0) and (${t.funderPerCustomerCapPaisa} is null or ${t.funderPerCustomerCapPaisa} > 0)`,
+    ),
   ],
 );
 
@@ -295,5 +304,41 @@ export const bundleComponents = pgTable(
     index("bundle_components_updated_by_idx").on(t.updatedBy),
     check("bundle_components_qty_ck", sql`${t.qtyMilli} > 0`),
     check("bundle_components_self_ck", sql`${t.bundleVariantId} <> ${t.componentVariantId}`),
+  ],
+);
+
+/** PRC-15 / PRC-16 (D-191): banks and MFS providers that fund promotions. */
+export const promotionFunders = pgTable(
+  "promotion_funders",
+  {
+    id: id(),
+    code: text().notNull().unique("promotion_funders_code_uq"),
+    name: text().notNull(),
+    kind: promotionFunderKind().notNull(),
+    contactName: text(),
+    phone: text(),
+    claimEmail: text(),
+    cardBinPrefixes: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    acceptsRewardPoints: boolean().notNull().default(false),
+    isActive: boolean().notNull().default(true),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    updatedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("promotion_funders_created_by_idx").on(t.createdBy),
+    index("promotion_funders_updated_by_idx").on(t.updatedBy),
+    check(
+      "promotion_funders_bank_only_ck",
+      sql`${t.kind} = 'bank' or (cardinality(${t.cardBinPrefixes}) = 0 and not ${t.acceptsRewardPoints})`,
+    ),
   ],
 );

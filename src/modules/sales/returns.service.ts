@@ -9,6 +9,8 @@
  */
 import {
   addPaisa,
+  allocate,
+  subtractPaisa,
   BUSINESS_RULES,
   rewardDeduction,
   vatFromInclusive,
@@ -221,6 +223,33 @@ const ELECTRONIC_METHODS: ReadonlySet<PaymentMethod> = new Set([
  * cash (only with a shift), cash on delivery still due (D-122), stock back, the return, its
  * journal entry and its audit row.
  */
+/**
+ * PRC-19 (D-191): the funders' share given back with a return, in proportion to what comes back;
+ * the last return of a sale gives back whatever is left, so the shares add up exactly.
+ */
+async function fundedBack(
+  tx: Tx,
+  input: {
+    saleId: string;
+    soldAt: Date;
+    saleTotalPaisa: number;
+    returnedBeforePaisa: number;
+    fundedBeforePaisa: number;
+    amountPaisa: number;
+  },
+): Promise<number> {
+  const saleFunded = await returnsRepository.fundedOfSale(tx, input.saleId, input.soldAt);
+  const left = subtractPaisa(paisa(saleFunded), paisa(input.fundedBeforePaisa));
+  if (left <= 0) return 0;
+  const returnedAfter = addPaisa(paisa(input.returnedBeforePaisa), paisa(input.amountPaisa));
+  if (returnedAfter >= input.saleTotalPaisa) return left;
+  const [share = paisa(0)] = allocate(paisa(saleFunded), [
+    input.amountPaisa,
+    Math.max(0, subtractPaisa(paisa(input.saleTotalPaisa), paisa(input.amountPaisa))),
+  ]);
+  return Math.min(share, left);
+}
+
 export async function writeReturn(
   tx: Tx,
   context: AuthedContext,
@@ -586,6 +615,14 @@ export async function writeReturn(
     lines: lines.map(({ line, item }) => ({ variantId: item.variantId, qtyMilli: line.qtyMilli })),
   });
   const number = await issueNumber(tx, { branchId, docType: "sale_return", businessDate: today });
+  const fundedPaisa = await fundedBack(tx, {
+    saleId,
+    soldAt: anchor.soldAt,
+    saleTotalPaisa: sale.totalPaisa,
+    returnedBeforePaisa: Number(previous.totals?.amount ?? 0),
+    fundedBeforePaisa: Number(previous.totals?.funded ?? 0),
+    amountPaisa: amount,
+  });
   await returnsRepository.insertReturn(tx, {
     id: body.id,
     branchId,
@@ -611,6 +648,7 @@ export async function writeReturn(
     pointsRestored: plan.pointsRestored,
     rewardDeductionPaisa: deductionPaisa,
     rewardDeductions,
+    fundedPaisa,
     reason: body.reason,
     overrideId: window.needsApproval ? body.approvalId : null,
     createdBy: context.actor.id,
@@ -653,6 +691,7 @@ export async function writeReturn(
       codReductionPaisa: plan.codReductionPaisa,
       pointsRestoredValuePaisa: plan.pointsRestoredValuePaisa,
       stockValuePaisa,
+      fundedPaisa,
     }),
   });
   await returnsRepository.insertReturnRefunds(

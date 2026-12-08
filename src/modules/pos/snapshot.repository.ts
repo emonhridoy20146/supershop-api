@@ -268,6 +268,7 @@ export function promotionUsage(
       promotionId: salePromotions.promotionId,
       uses: sql<number>`count(*)::int`,
       discountPaisa: sql<string>`coalesce(sum(${salePromotions.discountPaisa}), 0)::text`,
+      fundedPaisa: sql<string>`coalesce(sum(${salePromotions.fundedPaisa}), 0)::text`,
     })
     .from(salePromotions)
     .where(

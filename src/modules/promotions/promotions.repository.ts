@@ -12,6 +12,7 @@ import {
   promotions,
   promotionTargets,
   salePromotions,
+  promotionFunders,
   suppliers,
   tiers,
   users,
@@ -255,9 +256,22 @@ export async function activeTierIds(
 
 export async function funderExists(
   database: DbOrTx,
-  source: "supplier" | "brand",
+  source: "supplier" | "brand" | "bank" | "mfs",
   id: string,
 ): Promise<boolean> {
+  if (source === "bank" || source === "mfs") {
+    const [funder] = await database
+      .select({ id: promotionFunders.id })
+      .from(promotionFunders)
+      .where(
+        and(
+          eq(promotionFunders.id, id),
+          eq(promotionFunders.kind, source),
+          eq(promotionFunders.isActive, true),
+        ),
+      );
+    return funder !== undefined;
+  }
   const table = source === "supplier" ? suppliers : brands;
   const [row] = await database.select({ id: table.id }).from(table).where(eq(table.id, id));
   return row !== undefined;

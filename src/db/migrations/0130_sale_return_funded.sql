@@ -1,0 +1,1 @@
+ALTER TABLE "sale_returns" ADD COLUMN "funded_paisa" bigint DEFAULT 0 NOT NULL;

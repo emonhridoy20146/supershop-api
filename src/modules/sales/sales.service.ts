@@ -55,6 +55,7 @@ import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { issueNumber } from "../org/number-series.service";
 import * as overridesService from "../overrides/overrides.service";
 import * as fiscal from "../fiscal/fiscal.service";
+import * as funders from "../promotions/promotion-funders.service";
 import * as snapshot from "../pos/snapshot.service";
 import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
 import * as salesRepository from "./sales.repository";
@@ -198,6 +199,31 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
 }
 
 /** The sale, when the reader may see it: their own, or `sale.view` in one of their branches. */
+/**
+ * PRC-16 (D-191): the bank behind each bank reward-point payment, by its index. The card's first
+ * digits must belong to an active bank in the funder register that takes reward points.
+ */
+async function bankPointsFunders(
+  tx: Tx,
+  payments: readonly { readonly method: string; readonly cardBin: string | null }[],
+): Promise<Map<number, string>> {
+  const banks = new Map<number, string>();
+  await payments.reduce(async (previous, payment, index) => {
+    await previous;
+    if (payment.method !== "bank_points") return;
+    const bank = payment.cardBin ? await funders.rewardPointsBankFor(tx, payment.cardBin) : null;
+    if (!bank) {
+      throw ruleError(
+        BUSINESS_RULES.BANK_POINTS_UNKNOWN_BANK,
+        "Bank reward points need the card's first digits, from a bank that takes them",
+        { field: `payments.${index}.cardBin` },
+      );
+    }
+    banks.set(index, bank.id);
+  }, Promise.resolve());
+  return banks;
+}
+
 export async function get(context: AuthedContext, id: string): Promise<SaleDto> {
   const anchor = await salesRepository.findAnchor(db, id);
   if (!anchor) throw notFound("Sale");
@@ -967,6 +993,9 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   // POS-25 (D-170): a Bangla QR payment is the paid QR made for it; it keeps the QR's
   // transaction id as its reference.
   const qrRefs = await qrReferences(tx, input);
+  // PRC-16 (D-191): bank reward points are paid by the bank whose card was used; the payment
+  // keeps that bank so its claim file includes the redemption.
+  const pointBanks = await bankPointsFunders(tx, result.payments);
   let giftCardIndex = 0;
   await salesRepository.insertPayments(
     tx,
@@ -986,6 +1015,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
         reference,
         cardBin: payment.cardBin,
         campaignCode,
+        funderId: pointBanks.get(index) ?? null,
       };
     }),
   );
@@ -1039,6 +1069,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
       vatPaisa: totals.vatPaisa,
       roundingPaisa: totals.roundingPaisa,
       costPaisa,
+      fundedPaisa: addPaisa(...result.promotions.map((applied) => paisa(applied.fundedPaisa))),
     }),
   });
 

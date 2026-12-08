@@ -271,6 +271,8 @@ export const salePayments = pgTable(
     /** Card BIN prefix (tender offers, PRC-14); never the full card number. */
     cardBin: text(),
     campaignCode: text(),
+    /** PRC-16 (D-191): the bank paying a reward-point redemption (no FK: partitioned table). */
+    funderId: uuid(),
     verifiedAt: timestamptz(),
     verifiedBy: uuid().references(() => users.id, restrict),
     createdAt: createdAt(),
@@ -391,6 +393,8 @@ export const saleReturns = pgTable(
      * (negative: given back when the free item comes back too), per deal.
      */
     rewardDeductionPaisa: paisaColumn().notNull().default(0),
+    /** PRC-19 (D-191): the promotion funders' share given back with this return. */
+    fundedPaisa: paisaColumn().notNull().default(0),
     rewardDeductions: jsonb()
       .$type<{ promotionId: string; amountPaisa: number }[]>()
       .notNull()

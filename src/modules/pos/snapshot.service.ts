@@ -5,6 +5,7 @@
  * just the SKUs of a cart and prices it again on the server.
  */
 import {
+  discountAllowedByFunderCap,
   addBusinessDays,
   addPaisa,
   tobaccoSaleBlock,
@@ -193,7 +194,7 @@ export async function pricingPromotions(
           row,
         ]),
       )
-    : new Map<string, { uses: number; discountPaisa: string }>();
+    : new Map<string, { uses: number; discountPaisa: string; fundedPaisa: string }>();
   return rows.map((row) => {
     const used = overall.get(row.id);
     const usedByMe = mine.get(row.id);
@@ -205,6 +206,23 @@ export async function pricingPromotions(
       options.customerId
         ? remaining(row.perCustomerBudgetPaisa, Number(usedByMe?.discountPaisa ?? 0))
         : null,
+      // PRC-15 (D-191): the funder's caps limit the discount through the funder's share.
+      ...(row.fundingSource === "shop"
+        ? []
+        : [
+            row.funderCampaignCapPaisa === null
+              ? null
+              : discountAllowedByFunderCap(
+                  remaining(row.funderCampaignCapPaisa, Number(used?.fundedPaisa ?? 0)) ?? 0,
+                  row.funderShareBp,
+                ),
+            row.funderPerCustomerCapPaisa === null || !options.customerId
+              ? null
+              : discountAllowedByFunderCap(
+                  remaining(row.funderPerCustomerCapPaisa, Number(usedByMe?.fundedPaisa ?? 0)) ?? 0,
+                  row.funderShareBp,
+                ),
+          ]),
     ].filter((value): value is number => value !== null);
     const uses = [
       remaining(row.maxUses, used?.uses ?? 0),

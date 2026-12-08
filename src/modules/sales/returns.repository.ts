@@ -58,6 +58,7 @@ export async function previousReturns(database: DbOrTx, saleId: string) {
       credit: sql<string>`coalesce(sum(${saleReturns.creditReducedPaisa}), 0)::text`,
       reversed: sql<number>`coalesce(sum(${saleReturns.pointsReversed}), 0)::int`,
       restored: sql<number>`coalesce(sum(${saleReturns.pointsRestored}), 0)::int`,
+      funded: sql<string>`coalesce(sum(${saleReturns.fundedPaisa}), 0)::text`,
     })
     .from(saleReturns)
     .where(eq(saleReturns.originalSaleId, saleId));
@@ -320,4 +321,17 @@ export async function previousRewardDeductions(
     }
   }
   return total;
+}
+
+/** PRC-19 (D-191): the promotion funders' share of a sale's discounts. */
+export async function fundedOfSale(
+  database: DbOrTx,
+  saleId: string,
+  soldAt: Date,
+): Promise<number> {
+  const [row] = await database
+    .select({ funded: sql<string>`coalesce(sum(${salePromotions.fundedPaisa}), 0)::text` })
+    .from(salePromotions)
+    .where(and(eq(salePromotions.saleId, saleId), eq(salePromotions.saleSoldAt, soldAt)));
+  return Number(row?.funded ?? 0);
 }

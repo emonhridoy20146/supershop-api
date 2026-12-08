@@ -93,7 +93,13 @@ function definitionOf(loaded: Loaded): PromotionDefinition {
       maxUses: row.maxUses,
       maxUsesPerCustomer: row.maxUsesPerCustomer,
     },
-    funding: { source: row.fundingSource, funderId: row.funderId, shareBp: row.funderShareBp },
+    funding: {
+      source: row.fundingSource,
+      funderId: row.funderId,
+      shareBp: row.funderShareBp,
+      campaignCapPaisa: nullablePaisa(row.funderCampaignCapPaisa),
+      perCustomerCapPaisa: nullablePaisa(row.funderPerCustomerCapPaisa),
+    },
     isActive: row.isActive,
   };
 }
@@ -123,6 +129,8 @@ function columnsOf(definition: PromotionDefinition) {
     fundingSource: definition.funding.source,
     funderId: definition.funding.funderId,
     funderShareBp: definition.funding.shareBp,
+    funderCampaignCapPaisa: definition.funding.campaignCapPaisa,
+    funderPerCustomerCapPaisa: definition.funding.perCustomerCapPaisa,
     isActive: definition.isActive,
   };
 }
@@ -334,19 +342,18 @@ async function checkReferences(database: DbOrTx, definition: PromotionDefinition
   }
 
   const { funding } = definition;
-  if (funding.source === "supplier" || funding.source === "brand") {
-    if (
-      funding.funderId === null ||
-      !(await promotionsRepository.funderExists(database, funding.source, funding.funderId))
-    ) {
-      throw ruleError(BUSINESS_RULES.FUNDER_UNKNOWN, `This ${funding.source} does not exist`, {
-        source: funding.source,
-      });
-    }
-  } else if (funding.source !== "shop") {
+  // Suppliers and brands are their own registers; banks and MFS providers are in the funder
+  // register (PRC-15, D-191) and must be active there.
+  if (
+    funding.source !== "shop" &&
+    (funding.funderId === null ||
+      !(await promotionsRepository.funderExists(database, funding.source, funding.funderId)))
+  ) {
     throw ruleError(
       BUSINESS_RULES.FUNDER_UNKNOWN,
-      "Bank and MFS funders are kept in the funder register, which is not set up yet",
+      funding.source === "bank" || funding.source === "mfs"
+        ? `This ${funding.source === "bank" ? "bank" : "MFS provider"} is not an active funder in the register`
+        : `This ${funding.source} does not exist`,
       { source: funding.source },
     );
   }
