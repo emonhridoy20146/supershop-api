@@ -32,6 +32,7 @@ import { systemContext } from "../lib/request-context";
 import { rebuildRange } from "../modules/analytics/analytics.service";
 import { runForecasts } from "../modules/forecasting/forecasting.service";
 import { customer as posCustomer, catalog as posCatalog } from "../modules/pos/pos.service";
+import { pricingPromotions } from "../modules/pos/snapshot.service";
 import { create as createSale } from "../modules/sales/sales.service";
 import { open as openShift } from "../modules/shifts/shifts.service";
 import { loadAccess } from "../modules/users/access.service";
@@ -282,6 +283,14 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
         qtyMilli: (WEEKDAY_UNITS[weekday % WEEK] ?? 1) * UNIT_MILLI,
       }));
       const onCredit = bill === 0 && creditDays.has(day) ? creditCustomer : null;
+      // The promotions of that moment, as the sale service prices a back-dated bill: one that
+      // has ended since still applied then.
+      const promotions = await pricingPromotions(db, {
+        branchId: branch.id,
+        now: soldAt,
+        until: soldAt,
+        customerId: onCredit,
+      });
       const priced = priceCart(
         {
           branchId: branch.id,
@@ -294,7 +303,7 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
         },
         {
           items: shop.items,
-          promotions: shop.promotions,
+          promotions,
           coupons: [],
           customer: onCredit ? await posCustomer(context, onCredit) : null,
         },

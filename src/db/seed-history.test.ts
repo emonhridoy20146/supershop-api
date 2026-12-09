@@ -6,7 +6,7 @@ import { buildCategory, buildProduct, systemRole } from "../test/builders";
 import { app, crmScene } from "../modules/crm/test-support";
 import { openStock } from "../modules/inventory/doc-test-helpers";
 import { db } from "./client";
-import { customers, sales, shifts, terminals } from "./schema";
+import { customers, promotions, promotionTargets, sales, shifts, terminals } from "./schema";
 import { newId } from "../lib/ids";
 import { seedHistory } from "./seed-history";
 
@@ -45,6 +45,55 @@ describe("development sales history (D-185)", () => {
       .from(sales)
       .where(and(eq(sales.branchId, world.branch.id), lt(sales.businessDate, today)));
     expect(past?.count).toBe(28);
+  });
+
+  it("prices each past bill with the promotions of that day, ended ones included", async () => {
+    const world = await crmScene();
+    const category = await buildCategory(db, { name: `Promo history ${world.branch.code}` });
+    const rice = await buildProduct(db, {
+      name: `Rice ${world.branch.code}`,
+      categoryId: category.id,
+      variant: { pricePaisa: 6_000 },
+    });
+    await openStock(app, world.owner.headers, [
+      { variantId: rice.variant.id, qtyMilli: 500_000, unitCostPaisa: 4_000 },
+    ]);
+    const day = 24 * 3_600_000;
+    const promotionId = newId();
+    await db.insert(promotions).values({
+      id: promotionId,
+      name: `Ended 10 % ${world.branch.code}`,
+      type: "percent",
+      config: { type: "percent", percentBp: 1000 },
+      startsAt: new Date(Date.now() - 30 * day),
+      endsAt: new Date(Date.now() - 5 * day),
+    });
+    await db.insert(promotionTargets).values({
+      id: newId(),
+      promotionId,
+      targetType: "variant",
+      targetId: rice.variant.id,
+    });
+
+    const result = await seedHistory({
+      branch: world.branch.id,
+      days: 10,
+      perDay: 1,
+      skus: [rice.variant.sku],
+    });
+    expect(result.sales).toBe(10);
+    const rows = await db
+      .select({ soldAt: sales.soldAt, discount: sales.discountPaisa })
+      .from(sales)
+      .where(eq(sales.branchId, world.branch.id));
+    // Bills while the promotion ran carry its discount; the ones after it ended do not.
+    const ended = Date.now() - 5 * day;
+    const during = rows.filter((row) => row.soldAt.getTime() < ended);
+    const after = rows.filter((row) => row.soldAt.getTime() >= ended);
+    expect(during.length).toBeGreaterThan(0);
+    expect(after.length).toBeGreaterThan(0);
+    expect(during.every((row) => row.discount > 0)).toBe(true);
+    expect(after.every((row) => row.discount === 0)).toBe(true);
   });
 
   it("puts a few bills of last month on a credit account, so its monthly invoice can be issued", async () => {
