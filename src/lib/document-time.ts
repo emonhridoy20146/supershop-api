@@ -17,6 +17,8 @@ export interface SyncReplay {
   readonly invoiceNo?: string;
   /** The counter's shift the document belongs to (a sale, return or void names it). */
   readonly shiftId?: string;
+  /** D-254: the sale's gift card and wallet payments, each paid by a hold the counter took. */
+  readonly holds?: readonly { readonly paymentIndex: number; readonly holdId: string }[];
   /** Notes the services leave for the sync service to turn into review flags. */
   readonly notes: Record<string, unknown>;
 }

@@ -1,4 +1,6 @@
 import {
+  STORED_VALUE_HOLD_METHODS,
+  STORED_VALUE_HOLD_STATUSES,
   SYNC_DOCUMENT_TYPES,
   SYNC_FLAG_KINDS,
   SYNC_FLAG_STATUSES,
@@ -17,8 +19,10 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import { createdAt, id, restrict, timestamptz } from "./columns";
+import { createdAt, id, paisaColumn, restrict, timestamptz } from "./columns";
+import { customers } from "./customers";
 import { branches, terminals } from "./org";
+import { giftCards } from "./stored-value";
 import { users } from "./users";
 
 export const syncDocumentType = pgEnum("sync_document_type", SYNC_DOCUMENT_TYPES);
@@ -26,6 +30,8 @@ export const syncInboxStatus = pgEnum("sync_inbox_status", ["accepted", "rejecte
 export const syncRejectReason = pgEnum("sync_reject_reason", SYNC_REJECT_REASONS);
 export const syncFlagKind = pgEnum("sync_flag_kind", SYNC_FLAG_KINDS);
 export const syncFlagStatus = pgEnum("sync_flag_status", SYNC_FLAG_STATUSES);
+export const storedValueHoldMethod = pgEnum("stored_value_hold_method", STORED_VALUE_HOLD_METHODS);
+export const storedValueHoldStatus = pgEnum("stored_value_hold_status", STORED_VALUE_HOLD_STATUSES);
 
 /**
  * docs/08 §2 (D-252): one-time codes a manager issues so a desktop counter can register. Only the
@@ -160,4 +166,56 @@ export const syncHorizonSamples = pgTable(
     nextXid: bigint({ mode: "number" }).notNull(),
   },
   (t) => [index("sync_horizon_samples_taken_at_idx").on(t.takenAt)],
+);
+
+/**
+ * D-254: a desktop counter, while online, takes the amount a gift card or a customer's wallet
+ * pays off its spendable balance before the sale commits; the sale names the hold and uses it.
+ * A hold changes no balance: spending elsewhere sees `balance − open holds`. An unused hold is
+ * given back by the counter (`stored_value_release`) or stops counting after
+ * `STORED_VALUE_HOLD_HOURS`. A release that arrives before its hold leaves a `released` row so
+ * the hold cannot be taken later (gift card and customer then unknown).
+ */
+export const storedValueHolds = pgTable(
+  "stored_value_holds",
+  {
+    id: id(),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    terminalId: uuid()
+      .notNull()
+      .references(() => terminals.id, restrict),
+    saleId: uuid(),
+    cashierId: uuid().references(() => users.id, restrict),
+    method: storedValueHoldMethod().notNull(),
+    giftCardId: uuid().references(() => giftCards.id, restrict),
+    customerId: uuid().references(() => customers.id, restrict),
+    amountPaisa: paisaColumn().notNull(),
+    status: storedValueHoldStatus().notNull(),
+    createdAt: createdAt(),
+    usedAt: timestamptz(),
+    releasedAt: timestamptz(),
+  },
+  (t) => [
+    index("stored_value_holds_gift_card_idx")
+      .on(t.giftCardId, t.createdAt)
+      .where(sql`${t.status} = 'held'`),
+    index("stored_value_holds_customer_idx")
+      .on(t.customerId, t.createdAt)
+      .where(sql`${t.status} = 'held'`),
+    index("stored_value_holds_sale_idx").on(t.saleId),
+    index("stored_value_holds_terminal_idx").on(t.terminalId, t.createdAt),
+    index("stored_value_holds_branch_id_idx").on(t.branchId),
+    index("stored_value_holds_cashier_id_idx").on(t.cashierId),
+    check("stored_value_holds_amount_ck", sql`${t.amountPaisa} > 0`),
+    check(
+      "stored_value_holds_status_ck",
+      sql`(${t.status} = 'used') = (${t.usedAt} is not null)
+        and (${t.status} = 'released') = (${t.releasedAt} is not null)
+        and (${t.status} = 'released' or ${t.saleId} is not null)
+        and (${t.status} = 'released' or (${t.method} = 'gift_card') = (${t.giftCardId} is not null))
+        and (${t.status} = 'released' or (${t.method} = 'store_credit') = (${t.customerId} is not null))`,
+    ),
+  ],
 );

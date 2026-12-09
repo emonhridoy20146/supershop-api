@@ -15,7 +15,10 @@ import { db } from "../../db/client";
 import {
   auditLog,
   customers,
+  giftCards,
+  products,
   sales,
+  storedValueHolds,
   syncFlags,
   syncInbox,
   terminals,
@@ -152,6 +155,8 @@ function shiftAndSale(
     shiftId?: string;
     customerId?: string | null;
     payments?: object[];
+    saleId?: string;
+    holds?: { paymentIndex: number; holdId: string }[];
   },
 ) {
   const shiftId = options.shiftId ?? newId();
@@ -162,7 +167,7 @@ function shiftAndSale(
     cashierId,
     payload: { id: shiftId, openingFloatPaisa: 50_000 },
   });
-  const saleId = newId();
+  const saleId = options.saleId ?? newId();
   const sale = signed(key, {
     id: saleId,
     docType: "sale",
@@ -179,6 +184,7 @@ function shiftAndSale(
         payments: options.payments ?? [{ method: "cash", amountPaisa: options.totalPaisa }],
         expectedTotalPaisa: options.totalPaisa,
       },
+      ...(options.holds ? { holds: options.holds } : {}),
     },
   });
   return { shiftId, saleId, opened, sale };
@@ -781,5 +787,183 @@ describe("push (docs/08 §5–6, DSK-04)", () => {
     ]);
     const [stored] = await db.select().from(sales).where(eq(sales.id, fresh.saleId));
     expect(stored?.shiftId).toBe(fresh.shiftId);
+  });
+});
+
+describe("gift card and wallet holds (D-254)", () => {
+  async function hold(key: string, body: object) {
+    return request(app).post("/api/v1/sync/holds").set(device(key)).send(body);
+  }
+
+  it("holds a gift card online, keeps the money from other spending, and the sale uses it", async () => {
+    const { owner, cashier, terminal } = await scene();
+    const tea = await buildProduct(db, { variant: { pricePaisa: 5000 } });
+    await openStock(app, owner.headers, [
+      { variantId: tea.variant.id, qtyMilli: 10_000, unitCostPaisa: 3000 },
+    ]);
+    const sold = await request(app)
+      .post("/api/v1/gift-cards/sales")
+      .set(owner.headers)
+      .send({
+        id: newId(),
+        cards: [{ amountPaisa: 20_000 }],
+        method: "bkash",
+        reference: "TRX-D254",
+      });
+    expect(sold.status, JSON.stringify(sold.body)).toBe(201);
+    const code: string = sold.body.data.cards[0].code;
+    const key = await register(owner.headers, terminal.id);
+    const { meta } = await pullAll(key);
+    if (!meta) throw new Error("no meta");
+
+    const balance = await request(app)
+      .post("/api/v1/sync/gift-cards/balance")
+      .set(device(key))
+      .send({ code });
+    expect(balance.body.data.balancePaisa).toBe(20_000);
+
+    const saleId = newId();
+    const holdId = newId();
+    const body = {
+      id: holdId,
+      saleId,
+      cashierId: cashier.id,
+      method: "gift_card",
+      giftCardCode: code,
+      amountPaisa: 15_000,
+    };
+    const taken = await hold(key, body);
+    expect(taken.status, JSON.stringify(taken.body)).toBe(201);
+    expect(taken.body.data).toMatchObject({ amountPaisa: 15_000, availableAfterPaisa: 5000 });
+    expect(taken.body.data.reference).toMatch(/\d{4}$/);
+    // A retry is the same hold; the same id for another amount is refused.
+    expect((await hold(key, body)).body.data.availableAfterPaisa).toBe(5000);
+    const other = await hold(key, { ...body, amountPaisa: 1000 });
+    expect(other.body.error.details.rule).toBe("STORED_VALUE_HOLD_INVALID");
+    // The held money cannot be taken again, by this counter or anywhere else.
+    const second = await hold(key, { ...body, id: newId(), saleId: newId(), amountPaisa: 10_000 });
+    expect(second.body.error.details.rule).toBe("GIFT_CARD_INSUFFICIENT");
+    expect(
+      (await request(app).post("/api/v1/sync/gift-cards/balance").set(device(key)).send({ code }))
+        .body.data.balancePaisa,
+    ).toBe(5000);
+
+    const at = new Date(Date.now() - 60_000);
+    const docs = shiftAndSale(key, meta, cashier.id, {
+      at,
+      number: 1,
+      saleId,
+      lines: [{ variantId: tea.variant.id, qtyMilli: 3000, counterUnitPricePaisa: 5000 }],
+      totalPaisa: 15_000,
+      payments: [{ method: "gift_card", amountPaisa: 15_000, reference: null }],
+      holds: [{ paymentIndex: 0, holdId }],
+    });
+    const result = await push(key, [docs.opened, docs.sale]);
+    expect(result.results.map((r) => [r.status, r.message])).toEqual([
+      ["accepted", null],
+      ["accepted", null],
+    ]);
+    const [row] = await db.select().from(storedValueHolds).where(eq(storedValueHolds.id, holdId));
+    expect(row?.status).toBe("used");
+    const [card] = await db
+      .select()
+      .from(giftCards)
+      .where(eq(giftCards.id, row?.giftCardId ?? ""));
+    expect(card?.balancePaisa).toBe(5000);
+    // A hold is used once: giving it back now is refused.
+    const late = signed(key, {
+      id: newId(),
+      docType: "stored_value_release",
+      createdAt: new Date().toISOString(),
+      cashierId: cashier.id,
+      payload: { holdId, method: "gift_card", amountPaisa: 15_000 },
+    });
+    expect((await push(key, [late])).results[0]?.status).toBe("rejected");
+  });
+
+  it("gives back an unused wallet hold, and a hold given back first cannot be taken", async () => {
+    const { owner, cashier, terminal } = await scene();
+    const customer = await request(app)
+      .post("/api/v1/customers")
+      .set(owner.headers)
+      .send({ id: newId(), name: "Wallet holder" });
+    expect(customer.status).toBe(201);
+    const customerId: string = customer.body.data.id;
+    const topup = await request(app).post("/api/v1/wallets/topups").set(owner.headers).send({
+      id: newId(),
+      customerId,
+      method: "bkash",
+      reference: "TRX-W254",
+      amountPaisa: 30_000,
+    });
+    expect(topup.status, JSON.stringify(topup.body)).toBe(201);
+    const key = await register(owner.headers, terminal.id);
+    const holdId = newId();
+    const body = {
+      id: holdId,
+      saleId: newId(),
+      cashierId: cashier.id,
+      method: "store_credit",
+      customerId,
+      amountPaisa: 25_000,
+    };
+    const taken = await hold(key, body);
+    expect(taken.status, JSON.stringify(taken.body)).toBe(201);
+    expect(taken.body.data).toMatchObject({ reference: "Wallet", availableAfterPaisa: 5000 });
+    const more = await hold(key, { ...body, id: newId(), saleId: newId(), amountPaisa: 10_000 });
+    expect(more.body.error.details.rule).toBe("STORE_CREDIT_INSUFFICIENT");
+
+    const release = (id: string) =>
+      signed(key, {
+        id: newId(),
+        docType: "stored_value_release",
+        createdAt: new Date().toISOString(),
+        cashierId: cashier.id,
+        payload: { holdId: id, method: "store_credit", amountPaisa: 25_000 },
+      });
+    expect((await push(key, [release(holdId)])).results[0]?.status).toBe("accepted");
+    const [row] = await db.select().from(storedValueHolds).where(eq(storedValueHolds.id, holdId));
+    expect(row?.status).toBe("released");
+    expect((await hold(key, { ...body, id: newId(), saleId: newId() })).status).toBe(201);
+
+    // Given back before the server saw it: the id can never hold money afterwards.
+    const early = newId();
+    expect((await push(key, [release(early)])).results[0]?.status).toBe("accepted");
+    const refused = await hold(key, { ...body, id: early, amountPaisa: 1000 });
+    expect(refused.body.error.details.rule).toBe("STORED_VALUE_HOLD_INVALID");
+  });
+
+  it("accepts an offline sale whose serials the branch does not have, and flags it", async () => {
+    const { owner, cashier, terminal } = await scene();
+    const phone = await buildProduct(db, { variant: { pricePaisa: 50_000 } });
+    await openStock(app, owner.headers, [
+      { variantId: phone.variant.id, qtyMilli: 2000, unitCostPaisa: 30_000 },
+    ]);
+    await db.update(products).set({ trackSerial: true }).where(eq(products.id, phone.product.id));
+    const key = await register(owner.headers, terminal.id);
+    const { meta } = await pullAll(key);
+    if (!meta) throw new Error("no meta");
+    const docs = shiftAndSale(key, meta, cashier.id, {
+      at: new Date(Date.now() - 60_000),
+      number: 1,
+      lines: [{ variantId: phone.variant.id, qtyMilli: 1000, counterUnitPricePaisa: 50_000 }],
+      totalPaisa: 50_000,
+    });
+    const sale = signed(key, {
+      ...docs.sale,
+      payload: {
+        ...docs.sale.payload,
+        body: {
+          ...docs.sale.payload.body,
+          lines: docs.sale.payload.body.lines.map((line) => ({
+            ...line,
+            serialNos: ["IMEI-NOT-HERE"],
+          })),
+        },
+      },
+    });
+    const result = await push(key, [docs.opened, sale]);
+    expect(result.results.map((r) => r.status)).toEqual(["accepted", "accepted"]);
+    expect(result.results[1]?.flags).toContain("serial_mismatch");
   });
 });

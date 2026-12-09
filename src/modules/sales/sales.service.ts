@@ -54,7 +54,8 @@ import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
 import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { acceptIssuedNumber, issueNumber } from "../org/number-series.service";
-import { currentReplay } from "../../lib/document-time";
+import { currentReplay, noteOnReplay } from "../../lib/document-time";
+import * as holdsService from "../sync/holds.service";
 import * as overridesService from "../overrides/overrides.service";
 import * as fiscal from "../fiscal/fiscal.service";
 import * as funders from "../promotions/promotion-funders.service";
@@ -1107,13 +1108,36 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
     })),
     serialsByLine: input.serialsByLine ?? new Map(),
   });
+  // D-254: a desktop counter cannot see the branch's serials offline; gaps go to review.
+  if (serialResult.missing > 0 || serialResult.unknown.length > 0) {
+    noteOnReplay("serials", {
+      serialsMissing: serialResult.missing,
+      serialsNotInStock: serialResult.unknown,
+    });
+  }
+  // D-254: a desktop counter's gift card and wallet payments were held while it was online;
+  // the holds are used first, so the postings below see the money the holds kept for them.
+  const holdCards =
+    replay?.holds && replay.holds.length > 0
+      ? await holdsService.useForSale(tx, {
+          saleId: body.id,
+          terminalId: replay.terminalId,
+          customerId: body.customerId ?? null,
+          payments: result.payments,
+          holds: replay.holds,
+        })
+      : new Map<number, string>();
   // POS-23 (D-169): gift card payments come off their cards here; only masked numbers are kept.
   const giftCardRefs = await giftCardsService.redeemForSale(tx, {
     saleId: body.id,
     branchId,
     businessDate,
     createdBy: context.actor.id,
-    payments: result.payments.filter((payment) => payment.method === "gift_card"),
+    payments: result.payments.flatMap((payment, index) => {
+      if (payment.method !== "gift_card") return [];
+      const giftCardId = holdCards.get(index);
+      return [giftCardId ? { ...payment, giftCardId } : payment];
+    }),
   });
   // POS-25 (D-170): a Bangla QR payment is the paid QR made for it; it keeps the QR's
   // transaction id as its reference.

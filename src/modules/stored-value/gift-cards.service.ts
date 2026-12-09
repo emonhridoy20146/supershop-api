@@ -44,6 +44,7 @@ import { isBranchVisible, resolveBranchId } from "../inventory/scope";
 import { issueNumber } from "../org/number-series.service";
 import { assertMethodsEnabled, getSetting } from "../org/settings.service";
 import { lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
+import * as holdsRepository from "../sync/holds.repository";
 import * as repository from "./gift-cards.repository";
 import type { GiftCardRow } from "./gift-cards.repository";
 
@@ -96,11 +97,14 @@ async function post(
     throw new AppError("INTERNAL", `invalid gift card ${entry.kind}: ${entry.amountPaisa}`);
   }
   const balanceAfterPaisa = card.balancePaisa + entry.amountPaisa;
-  if (balanceAfterPaisa < 0) {
+  // D-254: a desktop counter's open holds are already promised to its bills.
+  const heldPaisa =
+    entry.kind === "redeem" ? await holdsRepository.heldOnGiftCard(tx, card.id, new Date()) : 0;
+  if (balanceAfterPaisa < heldPaisa) {
     throw ruleError(
       BUSINESS_RULES.GIFT_CARD_INSUFFICIENT,
       `The gift card ${maskGiftCardCode(card.last4)} holds less than this`,
-      { balancePaisa: card.balancePaisa, neededPaisa: -entry.amountPaisa },
+      { balancePaisa: card.balancePaisa, heldPaisa, neededPaisa: -entry.amountPaisa },
     );
   }
   await repository.insertEntry(tx, {
@@ -651,24 +655,25 @@ export async function redeemForSale(
     readonly branchId: string;
     readonly businessDate: string;
     readonly createdBy: string;
-    readonly payments: readonly { reference: string | null; amountPaisa: number }[];
+    readonly payments: readonly {
+      reference: string | null;
+      amountPaisa: number;
+      /** D-254: the card a desktop counter's hold named (the counter never keeps the number). */
+      giftCardId?: string;
+    }[];
   },
 ): Promise<string[]> {
   const masked: string[] = [];
   for (const [index, payment] of sale.payments.entries()) {
-    const parsed = giftCardCodeSchema.safeParse(payment.reference ?? "");
-    if (!parsed.success) throw invalidCard("Enter the gift card's 16-digit number", { index });
-    const card = await repository.lockByHash(tx, hashCode(parsed.data));
-    if (!card || card.status === "inactive") {
-      throw invalidCard("No sold gift card has this number", { index });
+    let card: GiftCardRow | null;
+    if (payment.giftCardId) {
+      card = await repository.lockById(tx, payment.giftCardId);
+    } else {
+      const parsed = giftCardCodeSchema.safeParse(payment.reference ?? "");
+      if (!parsed.success) throw invalidCard("Enter the gift card's 16-digit number", { index });
+      card = await repository.lockByHash(tx, hashCode(parsed.data));
     }
-    if (card.status === "blocked") throw invalidCard("This gift card is blocked", { index });
-    if (
-      card.status === "expired" ||
-      (card.expiresOn !== null && card.expiresOn < sale.businessDate)
-    ) {
-      throw invalidCard("This gift card has expired", { index, expiresOn: card.expiresOn });
-    }
+    assertUsable(card, sale.businessDate, index);
     await post(tx, card, {
       kind: "redeem",
       amountPaisa: -payment.amountPaisa,
@@ -681,6 +686,21 @@ export async function redeemForSale(
     masked.push(maskGiftCardCode(card.last4));
   }
   return masked;
+}
+
+/** A card pays only when sold, not blocked and not past its expiry (07 §15). */
+export function assertUsable(
+  card: GiftCardRow | null,
+  businessDate: string,
+  index = 0,
+): asserts card is GiftCardRow {
+  if (!card || card.status === "inactive") {
+    throw invalidCard("No sold gift card has this number", { index });
+  }
+  if (card.status === "blocked") throw invalidCard("This gift card is blocked", { index });
+  if (card.status === "expired" || (card.expiresOn !== null && card.expiresOn < businessDate)) {
+    throw invalidCard("This gift card has expired", { index, expiresOn: card.expiresOn });
+  }
 }
 
 /** A void gives each card back what the sale took from it. */

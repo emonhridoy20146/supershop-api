@@ -124,6 +124,8 @@ const SELF_SERVICE = new Set([
   "GET /api/v1/sync/changes",
   "GET /api/v1/sync/catalog",
   "POST /api/v1/sync/push",
+  "POST /api/v1/sync/gift-cards/balance",
+  "POST /api/v1/sync/holds",
 ]);
 
 const key = (operation: { method: string; path: string }) =>

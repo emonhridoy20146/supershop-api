@@ -52,6 +52,7 @@ import * as sales from "../sales/sales.service";
 import * as shifts from "../shifts/shifts.service";
 import { loadAccess } from "../users/access.service";
 import { signatureMatches, type DeviceContext } from "./device";
+import * as holds from "./holds.service";
 import * as syncRepository from "./sync.repository";
 
 /** Each document's minimum permission; a document made without it is accepted and flagged. */
@@ -67,6 +68,7 @@ const NEEDS: Readonly<Record<SyncDocumentType, Permission>> = {
   customer_payment: "credit.collect",
   pos_events: "pos.access",
   shift_close: "pos.access",
+  stored_value_release: "pos.access",
 };
 
 interface FlagInput {
@@ -516,6 +518,7 @@ async function apply(
         notes,
         ...(invoiceNo ? { invoiceNo } : {}),
         ...(shiftId ? { shiftId } : {}),
+        ...(doc.docType === "sale" && doc.payload.holds ? { holds: doc.payload.holds } : {}),
       },
       work,
     );
@@ -614,6 +617,10 @@ async function apply(
         await posEvents.record(context, doc.payload);
         return { number: null, customerId: null, flags: [] };
       }
+      case "stored_value_release": {
+        await holds.release(device, doc.payload);
+        return { number: null, customerId: null, flags: [] };
+      }
     }
   }, invoiceNo);
   // Notes the services left while replaying (D-252).
@@ -623,6 +630,13 @@ async function apply(
       message:
         "The counter's earlier shift was still open on the server and was closed at its expected cash: count that drawer",
       details: { closedShift: notes.shiftClosedBySync },
+    });
+  }
+  if (notes.serials) {
+    flags.push({
+      kind: "serial_mismatch",
+      message: SYNC_FLAG_KIND_LABELS.serial_mismatch,
+      details: notes.serials as Record<string, unknown>,
     });
   }
   if (notes.cashierHadOpenShift) {

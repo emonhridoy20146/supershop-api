@@ -142,6 +142,17 @@ export const customerSearchLimiter = limiter({
   message: "Too many customer searches. Wait a few minutes and try again.",
 });
 
+/**
+ * D-254: 30 gift card checks and holds per 5 minutes per desktop counter: enough for a queue of
+ * card payers, too few to walk through card numbers.
+ */
+export const deviceStoredValueLimiter = limiter({
+  windowMs: 5 * MINUTE,
+  limit: 30,
+  keyGenerator: (req) => `device-stored-value:${req.device?.terminalId ?? clientIp(req)}`,
+  message: "Too many gift card checks from this counter. Wait a few minutes and try again.",
+});
+
 /** 60 requests per minute per network address on the public purchase-order share links. */
 export const shareLinkLimiter = limiter({
   windowMs: MINUTE,

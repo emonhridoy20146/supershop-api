@@ -7,6 +7,7 @@ import { addPaisa, BUSINESS_RULES, paisa, type StoreCreditEntryType } from "@sup
 import type { DbOrTx, Tx } from "../../db/client";
 import { AppError, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
+import * as holdsRepository from "../sync/holds.repository";
 import * as storeCreditRepository from "./store-credit.repository";
 
 const SIGN: Readonly<Record<StoreCreditEntryType, 1 | -1 | 0>> = {
@@ -50,11 +51,16 @@ export async function post(
   }
   const balance = await storeCreditRepository.lockBalance(tx, posting.customerId);
   const balanceAfterPaisa = addPaisa(paisa(balance), paisa(posting.amountPaisa));
-  if (balanceAfterPaisa < 0) {
+  // D-254: a desktop counter's open wallet holds are already promised to its bills.
+  const heldPaisa =
+    posting.type === "spend" || posting.type === "withdraw"
+      ? await holdsRepository.heldOnWallet(tx, posting.customerId, new Date())
+      : 0;
+  if (balanceAfterPaisa < heldPaisa) {
     throw ruleError(
       BUSINESS_RULES.STORE_CREDIT_INSUFFICIENT,
       "The customer's store credit does not cover this",
-      { balancePaisa: balance, neededPaisa: -posting.amountPaisa },
+      { balancePaisa: balance, heldPaisa, neededPaisa: -posting.amountPaisa },
     );
   }
   await storeCreditRepository.insertEntry(tx, {

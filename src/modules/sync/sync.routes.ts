@@ -5,9 +5,11 @@ import {
   resolveSyncFlagBodySchema,
   resolveSyncFlagsBodySchema,
   revokeTerminalKeyBodySchema,
+  storedValueHoldBodySchema,
   syncCatalogQuerySchema,
   syncChangesQuerySchema,
   syncFlagListQuerySchema,
+  syncGiftCardBalanceBodySchema,
   syncPushBodySchema,
   unsentExportBodySchema,
   type SyncHelloDto,
@@ -18,12 +20,13 @@ import { db } from "../../db/client";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx, ctx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
-import { registrationLimiter } from "../../middleware/rate-limit";
+import { deviceStoredValueLimiter, registrationLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import { getSetting } from "../org/settings.service";
 import * as changes from "./changes.service";
 import { deviceOf, requireDevice } from "./device";
 import * as flags from "./flags.service";
+import * as holds from "./holds.service";
 import * as pushService from "./push.service";
 import * as registration from "./registration.service";
 import * as syncRepository from "./sync.repository";
@@ -78,6 +81,31 @@ syncRouter.post("/push", requireDevice(), validate(pushSchemas), async (req, res
   const { body } = input(req, pushSchemas);
   res.json({ data: await pushService.push(deviceOf(req), body, ctx(req)) });
 });
+
+// D-254: gift cards and the wallet are checked and held online, before the counter's sale.
+const giftCardBalanceSchemas = { body: syncGiftCardBalanceBodySchema };
+syncRouter.post(
+  "/gift-cards/balance",
+  requireDevice(),
+  deviceStoredValueLimiter,
+  validate(giftCardBalanceSchemas),
+  async (req, res) => {
+    const { body } = input(req, giftCardBalanceSchemas);
+    res.json({ data: await holds.giftCardBalance(body.code) });
+  },
+);
+
+const holdSchemas = { body: storedValueHoldBodySchema };
+syncRouter.post(
+  "/holds",
+  requireDevice(),
+  deviceStoredValueLimiter,
+  validate(holdSchemas),
+  async (req, res) => {
+    const { body } = input(req, holdSchemas);
+    res.status(201).json({ data: await holds.take(deviceOf(req), body) });
+  },
+);
 
 /** /api/v1/desktop-terminals — desktop counters' sync health (back office, task 9.10). */
 export const desktopTerminalsRouter: Router = Router();
