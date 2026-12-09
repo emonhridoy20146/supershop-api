@@ -5,7 +5,7 @@ import { systemRole } from "../test/builders";
 import { crmScene } from "../modules/crm/test-support";
 import { db } from "./client";
 import { newId } from "../lib/ids";
-import { products, sales, stockMovements, units, users } from "./schema";
+import { products, sales, stockMovements, units, users, variants } from "./schema";
 import { SEED_UNITS } from "./seed";
 import { DEMO_ITEMS, DEMO_STAFF, seedDemo } from "./seed-demo";
 
@@ -52,6 +52,18 @@ describe("demo shop seed (D-248)", () => {
         ),
       );
     expect(demo).toHaveLength(DEMO_ITEMS.length);
+    // The till shows the variant's name: each demo product's one variant carries its own name.
+    const named = await db
+      .select({ product: products.name, variant: variants.name })
+      .from(variants)
+      .innerJoin(products, eq(products.id, variants.productId))
+      .where(
+        inArray(
+          products.id,
+          demo.map((row) => row.id),
+        ),
+      );
+    expect(named.every((row) => row.variant === row.product)).toBe(true);
     const opened = await db
       .select({ count: sql<number>`count(distinct ${stockMovements.variantId})::int` })
       .from(stockMovements)

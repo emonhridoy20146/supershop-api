@@ -239,7 +239,9 @@ async function ensureProducts(owner: AuthedContext): Promise<number> {
       variants: [
         {
           id: newId(),
-          name: "Default",
+          // A product with one variant names it after itself, as the product form does, so the
+          // till and receipts show "Sugar 1 kg", not "Default".
+          name: entry.name,
           pricePaisa: entry.price,
           mrpPaisa: entry.mrp,
           isDefault: true,
