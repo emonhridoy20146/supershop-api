@@ -15,6 +15,8 @@ import { db } from "../../db/client";
 import { newId } from "../../lib/ids";
 import { systemContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { notHeld } from "../legal-holds/hold-scope";
+import { countActive } from "../legal-holds/legal-holds.repository";
 import { getSetting } from "../org/settings.service";
 import { archiveState } from "./archive.service";
 import * as repo from "./system.repository";
@@ -54,9 +56,13 @@ const kept = (
   tables: readonly string[],
 ): Policy => ({ key, dataClass, label, description, tables, action: "keep", settingField: null });
 
-/** The ids of one batch of `table` matching `condition`, the same set within a transaction. */
+/**
+ * The ids of one batch of `table` matching `condition`, the same set within a transaction. Rows an
+ * active legal hold covers are never in a batch (VAT-21, D-241).
+ */
 const batchIds = (table: string, condition: SQL): SQL =>
-  sql`select id from ${sql.identifier(table)} where ${condition} order by id limit ${BATCH_ROWS}`;
+  sql`select id from ${sql.identifier(table)} where ${condition} and ${notHeld(table)}
+    order by id limit ${BATCH_ROWS}`;
 
 /** Deletes a batch of rows of `table` matching `condition`. */
 const deleteBatch = (table: string, condition: SQL): Step => ({
@@ -380,6 +386,7 @@ export async function overview(): Promise<RetentionOverviewDto> {
       settingField: policy.settingField,
     })),
     archive: await archiveState(settings.archiveAfterMonths),
+    activeLegalHolds: await countActive(db),
     lastRun: last ? { at: last.startedAt.toISOString(), status: last.status, counts } : null,
   };
 }

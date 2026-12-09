@@ -12,6 +12,8 @@ import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import { systemContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
+import { monthHeld } from "../legal-holds/hold-scope";
+import { activePeriods } from "../legal-holds/legal-holds.repository";
 import { getSetting } from "../org/settings.service";
 import * as repo from "./system.repository";
 
@@ -30,7 +32,8 @@ export function partitionMonth(table: string, partition: string): Date | null {
   const prefix = `${table}_p`;
   if (!partition.startsWith(prefix)) return null;
   const digits = partition.slice(prefix.length);
-  // e.g. "202611"; https://regex101.com/r/Wd3dVt/1
+  // Matches "202611"; rejects "20261" and "2026-11".
+  // https://regex101.com/?regex=%5E%5Cd%7B6%7D%24&testString=202611
   if (!/^\d{6}$/.test(digits)) return null;
   const year = Number(digits.slice(0, -MONTH_DIGITS));
   const month = Number(digits.slice(-MONTH_DIGITS));
@@ -45,11 +48,34 @@ export function isDue(monthStart: Date, afterMonths: number, now: Date): boolean
   return due.getTime() <= now.getTime();
 }
 
-/** The partitions to move to `tablespace`, oldest first. */
+type HoldPeriod = Parameters<typeof monthHeld>[1][number];
+
+/** `YYYY-MM` of a month's first day. */
+const monthKey = (month: Date): string => month.toISOString().slice(0, "YYYY-MM".length);
+
+/**
+ * The partitions to move to `tablespace`, oldest first. A month an active legal hold touches stays
+ * where it is until the hold is released (VAT-21, D-241).
+ */
 export function archivePlan(
   partitions: readonly repo.PartitionRow[],
-  options: { readonly tablespace: string; readonly afterMonths: number; readonly now: Date },
+  options: {
+    readonly tablespace: string;
+    readonly afterMonths: number;
+    readonly now: Date;
+    readonly held?: readonly HoldPeriod[];
+  },
 ): repo.PartitionRow[] {
+  return dueMonths(partitions, options)
+    .filter(({ month }) => !monthHeld(monthKey(month), options.held ?? []))
+    .map(({ row }) => row);
+}
+
+/** Due partitions not yet in `tablespace`, oldest first, with their month. */
+function dueMonths(
+  partitions: readonly repo.PartitionRow[],
+  options: { readonly tablespace: string; readonly afterMonths: number; readonly now: Date },
+): { row: repo.PartitionRow; month: Date }[] {
   return partitions
     .flatMap((row) => {
       const month = partitionMonth(row.table, row.partition);
@@ -62,8 +88,7 @@ export function archivePlan(
     .sort(
       (a, b) =>
         a.month.getTime() - b.month.getTime() || a.row.partition.localeCompare(b.row.partition),
-    )
-    .map(({ row }) => row);
+    );
 }
 
 /** Job `partition-archive`: moves due partitions; nothing to do without `ARCHIVE_TABLESPACE`. */
@@ -84,6 +109,7 @@ export async function archivePartitions(
     tablespace,
     afterMonths: archiveAfterMonths,
     now,
+    held: await activePeriods(db),
   });
   const batch = plan.slice(0, MAX_MOVES_PER_RUN);
   await batch.reduce(async (previous, row) => {
@@ -112,11 +138,16 @@ export async function archiveState(
   now = new Date(),
   tablespace: string | undefined = env.ARCHIVE_TABLESPACE,
 ): Promise<PartitionArchiveDto> {
+  if (!tablespace) return { tablespace: null, afterMonths, archived: 0, waiting: 0, held: 0 };
   const partitions = await repo.partitionsOf(db, PARTITIONED_TABLES);
+  const due = dueMonths(partitions, { tablespace, afterMonths, now }).length;
+  const held = await activePeriods(db);
+  const waiting = archivePlan(partitions, { tablespace, afterMonths, now, held }).length;
   return {
-    tablespace: tablespace ?? null,
+    tablespace,
     afterMonths,
-    archived: tablespace ? partitions.filter((row) => row.tablespace === tablespace).length : 0,
-    waiting: tablespace ? archivePlan(partitions, { tablespace, afterMonths, now }).length : 0,
+    archived: partitions.filter((row) => row.tablespace === tablespace).length,
+    waiting,
+    held: due - waiting,
   };
 }
