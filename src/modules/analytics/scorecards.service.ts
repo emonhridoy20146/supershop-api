@@ -17,6 +17,7 @@ import {
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx } from "../../db/client";
+import { reportDb } from "../../db/replica";
 import type { AuthedContext } from "../../lib/request-context";
 import { assertBranchInScope } from "../inventory/scope";
 import { getSetting } from "../org/settings.service";
@@ -194,7 +195,7 @@ export async function warehouseRows(input: {
   readonly to: string;
   readonly branchIds: Branches;
 }): Promise<WarehouseScorecardRowDto[]> {
-  const rows = await repo.warehouseFacts(db, input);
+  const rows = await repo.warehouseFacts(await reportDb(), input);
   return rows.map((row) => {
     const lines = num(row.lines);
     const ordered = num(row.ordered);
@@ -236,7 +237,7 @@ export async function staffRows(input: {
   readonly branchIds: Branches;
   readonly userId: string | undefined;
 }): Promise<StaffPerformanceRowDto[]> {
-  const rows = await repo.staffFacts(db, input);
+  const rows = await repo.staffFacts(await reportDb(), input);
   return rows.map((row) => {
     const minutes = num(row.minutes);
     const bills = num(row.bills);

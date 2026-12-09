@@ -59,6 +59,13 @@ groups:
         annotations:
           summary: "A trivial query takes over 500 ms"
 
+      - alert: SupershopReplicaLagging
+        expr: supershop_db_replica_lag_seconds > 120 or supershop_db_replica_lag_seconds == -1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The reports replica is behind or silent; reports read the main database"
+
   - name: supershop-health
     rules:
       - alert: SupershopHealthCritical

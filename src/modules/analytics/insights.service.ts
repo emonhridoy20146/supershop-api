@@ -31,7 +31,7 @@ import {
   type SaleChannel,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db } from "../../db/client";
+import { reportDb } from "../../db/replica";
 import { notFound } from "../../lib/errors";
 import { likePattern, pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
@@ -125,7 +125,12 @@ export async function lossPrevention(
 ): Promise<LossPreventionDto> {
   const branchIds = branchesOf(context, query.branchId);
   const subjects = tallies(
-    await repo.lossFacts(db, { by: query.by, from: query.from, to: query.to, branchIds }),
+    await repo.lossFacts(await reportDb(), {
+      by: query.by,
+      from: query.from,
+      to: query.to,
+      branchIds,
+    }),
   );
   const all = [...subjects.values()];
   const overall = lossRates({
@@ -221,8 +226,8 @@ export async function likeForLike(
   const branchIds = listBranchScope(context, undefined);
   const { priorFrom, priorTo } = priorPeriod(query.from, query.to, query.compare);
   const [current, prior] = await Promise.all([
-    repo.branchSales(db, { from: query.from, to: query.to, branchIds }),
-    repo.branchSales(db, { from: priorFrom, to: priorTo, branchIds }),
+    repo.branchSales(await reportDb(), { from: query.from, to: query.to, branchIds }),
+    repo.branchSales(await reportDb(), { from: priorFrom, to: priorTo, branchIds }),
   ]);
   const priorById = new Map(prior.map((row) => [String(row.id), row]));
   const rows = current.map((row) => {
@@ -260,7 +265,7 @@ export async function categoryContribution(
 ): Promise<CategoryContributionRowDto[]> {
   const branchIds = branchesOf(context, query.branchId);
   const seesCost = context.actor.permissions.has("report.profit");
-  const rows = await repo.categorySales(db, {
+  const rows = await repo.categorySales(await reportDb(), {
     from: query.from,
     to: query.to,
     branchIds,
@@ -303,7 +308,7 @@ export async function priceElasticity(
 ): Promise<PriceElasticityRowDto[]> {
   const branchIds = branchesOf(context, query.branchId);
   const now = today();
-  const rows = await repo.priceChangeEffects(db, {
+  const rows = await repo.priceChangeEffects(await reportDb(), {
     since: addBusinessDays(now, -query.days),
     today: now,
     window: ELASTICITY_WINDOW_DAYS,
@@ -367,7 +372,7 @@ export async function cohorts(
   const branchIds = branchesOf(context, query.branchId);
   const current = shiftMonth(today(), 0);
   const first = shiftMonth(current, 1 - query.months);
-  const rows = await repo.cohortActivity(db, { since: `${first}-01`, branchIds });
+  const rows = await repo.cohortActivity(await reportDb(), { since: `${first}-01`, branchIds });
   const byCohort = rows.reduce((map, row) => {
     const cohort = String(row.cohort);
     return map.set(cohort, [...(map.get(cohort) ?? []), row]);
@@ -420,7 +425,7 @@ export async function churn(
 ): Promise<{ rows: ChurnRowDto[]; total: number }> {
   const branchIds = branchesOf(context, query.branchId);
   const { limit, offset } = pageWindow(query);
-  const { rows, total } = await repo.churnRows(db, {
+  const { rows, total } = await repo.churnRows(await reportDb(), {
     today: today(),
     branchIds,
     risk: query.risk,
@@ -445,12 +450,18 @@ export async function customerInsights(
 ): Promise<CustomerInsightsDto> {
   const branchIds = listBranchScope(context, undefined);
   const now = today();
-  if (!(await repo.customerExists(db, customerId))) throw notFound("Customer");
-  const pattern = (await repo.customerPattern(db, { customerId, today: now, branchIds })) ?? {};
+  if (!(await repo.customerExists(await reportDb(), customerId))) throw notFound("Customer");
+  const pattern =
+    (await repo.customerPattern(await reportDb(), { customerId, today: now, branchIds })) ?? {};
   const yearAgo = addBusinessDays(now, 1 - YEAR_DAYS);
   const [top, risk] = await Promise.all([
-    repo.customerTopItems(db, { customerId, since: yearAgo, branchIds, limit: TOP_ITEMS }),
-    repo.churnRows(db, {
+    repo.customerTopItems(await reportDb(), {
+      customerId,
+      since: yearAgo,
+      branchIds,
+      limit: TOP_ITEMS,
+    }),
+    repo.churnRows(await reportDb(), {
       today: now,
       branchIds,
       risk: undefined,

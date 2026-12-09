@@ -3,9 +3,9 @@
  * Table names come only from `MASTER_DATA_TABLES` (a fixed list) and are quoted as identifiers.
  */
 import { JOB_NAMES, type BackupKind, type BackupRunInput } from "@supershop/shared";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
-import { backupRuns, branches, terminals } from "../../db/schema";
+import { backupRuns, branches, jobRuns, terminals } from "../../db/schema";
 import { newId } from "../../lib/ids";
 
 export type BackupRunRow = typeof backupRuns.$inferSelect;
@@ -213,4 +213,85 @@ export async function insertBackupRun(
     .returning();
   if (!row) throw new Error("backup run insert returned no row");
   return row;
+}
+
+/** The latest run of a job, if any (OPS-09 retention overview). */
+export async function lastJobRun(database: DbOrTx, job: string) {
+  const [last] = await database
+    .select()
+    .from(jobRuns)
+    .where(eq(jobRuns.job, job))
+    .orderBy(desc(jobRuns.startedAt))
+    .limit(1);
+  return last ?? null;
+}
+
+/** Runs one retention statement (built from the fixed policy list); the rows it touched. */
+export async function executeStatement(database: DbOrTx, statement: SQL): Promise<number> {
+  const result = await database.execute(statement);
+  return result.rowCount ?? 0;
+}
+
+export interface PartitionRow {
+  readonly table: string;
+  readonly partition: string;
+  /** `pg_default` when the partition sits on the database's default tablespace. */
+  readonly tablespace: string;
+}
+
+/** The monthly partitions of the named tables, with the tablespace each one is on. */
+export async function partitionsOf(
+  database: DbOrTx,
+  tables: readonly string[],
+): Promise<PartitionRow[]> {
+  const result = await database.execute<{ table: string; partition: string; tablespace: string }>(
+    sql`select parent.relname as "table", child.relname as "partition",
+        coalesce(space.spcname, 'pg_default') as tablespace
+      from pg_inherits link
+      join pg_class child on child.oid = link.inhrelid and child.relkind = 'r'
+      join pg_class parent on parent.oid = link.inhparent and parent.relkind = 'p'
+      join pg_namespace ns on ns.oid = parent.relnamespace and ns.nspname = current_schema()
+      left join pg_tablespace space on space.oid = child.reltablespace
+      where parent.relname in (${sql.join(
+        tables.map((table) => sql`${table}`),
+        sql`, `,
+      )})
+      order by child.relname`,
+  );
+  return result.rows;
+}
+
+export async function tablespaceExists(database: DbOrTx, name: string): Promise<boolean> {
+  const result = await database.execute<{ found: boolean }>(
+    sql`select exists (select 1 from pg_tablespace where spcname = ${name}) as found`,
+  );
+  return result.rows[0]?.found === true;
+}
+
+/**
+ * Moves a partition and its indexes to a tablespace (names come from the catalogue and the
+ * validated `ARCHIVE_TABLESPACE`). Waits at most `lockTimeoutMs` for the partition's lock.
+ */
+export async function moveToTablespace(
+  database: DbOrTx,
+  partition: string,
+  tablespace: string,
+  lockTimeoutMs: number,
+): Promise<void> {
+  await database.execute(sql.raw(`set local lock_timeout = ${Math.trunc(lockTimeoutMs)}`));
+  await database.execute(
+    sql`alter table ${sql.identifier(partition)} set tablespace ${sql.identifier(tablespace)}`,
+  );
+  const indexes = await database.execute<{ name: string }>(
+    sql`select index_class.relname as name from pg_index idx
+      join pg_class index_class on index_class.oid = idx.indexrelid
+      where idx.indrelid = ${partition}::regclass`,
+  );
+  await Promise.all(
+    indexes.rows.map((index) =>
+      database.execute(
+        sql`alter index ${sql.identifier(index.name)} set tablespace ${sql.identifier(tablespace)}`,
+      ),
+    ),
+  );
 }

@@ -14,7 +14,7 @@ import {
   type PromotionType,
 } from "@supershop/shared";
 import type { z } from "zod";
-import { db } from "../../db/client";
+import { reportDb } from "../../db/replica";
 import type { AuthedContext } from "../../lib/request-context";
 import { listBranchScope } from "../purchasing/common";
 import { num } from "../reports/report-kit";
@@ -36,7 +36,7 @@ export async function promotionEffectiveness(
   query: z.output<typeof promotionEffectivenessQuerySchema>,
 ): Promise<PromotionEffectivenessRowDto[]> {
   const seesCost = context.actor.permissions.has("report.profit");
-  const rows = await repo.promotionFacts(db, {
+  const rows = await repo.promotionFacts(await reportDb(), {
     from: query.from,
     to: query.to,
     today: businessDateOf(new Date()),
@@ -90,7 +90,7 @@ export async function campaignEffectiveness(
   context: AuthedContext,
   query: z.output<typeof campaignEffectivenessQuerySchema>,
 ): Promise<CampaignEffectivenessRowDto[]> {
-  const rows = await repo.campaignFacts(db, {
+  const rows = await repo.campaignFacts(await reportDb(), {
     from: query.from,
     to: query.to,
     windowDays: query.windowDays,

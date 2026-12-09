@@ -74,6 +74,8 @@ import { rebuildAffinities } from "../modules/store/recommendations.service";
 import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
+import { applyRetention } from "../modules/system/retention.service";
+import { archivePartitions } from "../modules/system/archive.service";
 
 export interface JobData {
   readonly branchId?: string;
@@ -209,6 +211,24 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "40 10 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await sendDueReminders()) }),
+  },
+  {
+    name: "data-retention",
+    label: "Data retention",
+    description:
+      "Deletes or redacts expired personal and operational data by the retention settings; financial, audit and compliance records are kept (OPS-09).",
+    schedule: "25 3 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await applyRetention()) }),
+  },
+  {
+    name: "partition-archive",
+    label: "Partition archive",
+    description:
+      "Moves months of the large tables older than the archive setting to the archive tablespace, when the server has one; they stay readable (OPS-06).",
+    schedule: "55 2 * * 0",
+    retryLimit: 1,
+    run: async () => ({ ...(await archivePartitions()) }),
   },
   {
     name: "credit-month-invoices",

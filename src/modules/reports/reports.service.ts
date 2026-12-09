@@ -17,7 +17,7 @@ import {
   type ReportKey,
   type ReportQuery,
 } from "@supershop/shared";
-import { db } from "../../db/client";
+import { reportDb } from "../../db/replica";
 import { AppError, forbidden, notFound } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import { assertBranchInScope } from "../inventory/scope";
@@ -144,7 +144,7 @@ export async function run(
   const definition = definitionFor(context, key);
   const scope = scopeOf(context, definition, query);
   const runner = RUNNERS[definition.key];
-  const result = await runner(db, scope);
+  const result = await runner(await reportDb(), scope);
   const sums = result.noColumnTotals ? {} : columnTotals(result.columns, result.rows);
   const totals = { ...sums, ...(result.totals ?? {}) };
   const takes = (filter: ReportDefinition["filters"][number]) =>

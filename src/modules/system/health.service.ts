@@ -17,6 +17,7 @@ import { performance } from "node:perf_hooks";
 import { sql } from "drizzle-orm";
 import { env } from "../../config/env";
 import { db } from "../../db/client";
+import { replicaState, type ReplicaState } from "../../db/replica";
 import { systemContext, type AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { notify } from "../notifications/notify";
@@ -47,6 +48,18 @@ export interface HealthFacts {
   readonly latestBackupFailed: boolean;
   readonly lastRestoreTestAt: Date | null;
   readonly terminals: readonly Pick<TerminalHealthDto, "code" | "state" | "syncStale">[];
+  /** OPS-06 (D-235): the reports replica; absent = not set up. */
+  readonly replica?: ReplicaState;
+}
+
+/** OPS-06: a set-up replica that lags or does not answer sends reports to the main database. */
+function replicaProblems(replica: ReplicaState | undefined): HealthProblemDto[] {
+  if (!replica?.configured || replica.usedForReports) return [];
+  const message =
+    replica.lagSeconds === null
+      ? "The reports replica does not answer; reports read the main database"
+      : `The reports replica is ${Math.round(replica.lagSeconds)} s behind; reports read the main database`;
+  return [problem("database", "warning", "replica_lagging", message)];
 }
 
 const ageMs = (now: Date, at: Date | null): number =>
@@ -161,6 +174,7 @@ export function healthProblems(facts: HealthFacts, limits: Thresholds): HealthPr
           ),
         ]
       : []),
+    ...replicaProblems(facts.replica),
     ...workerProblems(facts, limits),
     ...backupProblems(facts, limits),
     ...terminalProblems(facts),
@@ -224,6 +238,7 @@ export async function systemHealth(
 ): Promise<SystemHealthDto> {
   const limits = await getSetting("security.healthThresholds");
   const latency = await databaseLatencyMs();
+  const replica = await replicaState();
   const [facts, journal, jobs, recent, lastBackupAt, lastRestoreTestAt, terminalRows] =
     await Promise.all([
       repository.databaseFacts(db),
@@ -266,6 +281,7 @@ export async function systemHealth(
     {
       now,
       databaseLatencyMs: latency,
+      replica,
       workerLastRunAt: lastRunAt,
       failingJobs,
       lastBackupAt,
@@ -292,6 +308,7 @@ export async function systemHealth(
       sizeBytes: facts.sizeBytes,
       migrationsApplied: journal?.applied ?? null,
       lastMigrationAt: iso(journal?.lastAt ?? null),
+      replica,
     },
     worker: {
       lastRunAt: iso(lastRunAt),
@@ -323,6 +340,7 @@ const ALERTED: ReadonlySet<string> = new Set([
   "backup_never",
   "restore_test_due",
   "database_slow",
+  "replica_lagging",
 ]);
 
 /** Job `system-health-watch`: alerts the owner once a day for each problem still open. */

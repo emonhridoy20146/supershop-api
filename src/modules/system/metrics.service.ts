@@ -82,6 +82,17 @@ new Gauge({
 });
 
 new Gauge({
+  name: `${METRIC_PREFIX}db_replica_lag_seconds`,
+  help: "Seconds the reports replica is behind; -1 when set up but not answering (absent when none)",
+  registers: [registry],
+  async collect() {
+    this.reset();
+    const { replica } = (await currentHealth()).database;
+    if (replica.configured) this.set(replica.lagSeconds ?? -1);
+  },
+});
+
+new Gauge({
   name: `${METRIC_PREFIX}db_size_bytes`,
   help: "Size of the database",
   registers: [registry],

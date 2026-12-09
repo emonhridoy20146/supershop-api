@@ -11,6 +11,24 @@ const schema = z.object({
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.url(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  /**
+   * OPS-06 (D-235): a streaming read replica that reports and analytics read from; unset = the
+   * main database. Its sessions are read-only.
+   */
+  DATABASE_REPLICA_URL: blankIsUnset(z.url().optional()),
+  /** Past this lag (seconds) reports go back to the main database until the replica catches up. */
+  DATABASE_REPLICA_MAX_LAG_SECONDS: z.coerce.number().int().min(5).max(3600).default(120),
+  /**
+   * OPS-06 (D-235): a tablespace on cheaper storage, made by the DBA, that old monthly partitions
+   * move to (job `partition-archive`); unset = partitions stay where they are.
+   */
+  ARCHIVE_TABLESPACE: blankIsUnset(
+    z
+      .string()
+      // e.g. "archive_hdd"; https://regex101.com/r/0d7kXo/1
+      .regex(/^[a-z_][a-z0-9_]{0,62}$/, { error: "A lower-case Postgres name" })
+      .optional(),
+  ),
   CORS_ORIGINS: z
     .string()
     .default("http://localhost:3000")

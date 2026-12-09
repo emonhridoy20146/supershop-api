@@ -3,6 +3,7 @@
  * schedules. Started next to the API from the same codebase: `pnpm worker`.
  */
 import { closeDatabase } from "./db/client";
+import { closeReplica } from "./db/replica";
 import { getBoss, JOB_TIME_ZONE, stopBoss } from "./jobs/boss";
 import { JOB_DEFINITIONS, type JobData } from "./jobs/definitions";
 import { runJob } from "./jobs/runner";
@@ -27,6 +28,7 @@ function shutdown(signal: string): void {
   logger.info(`${signal} received, stopping the worker`);
   void stopBoss()
     .then(() => closeDatabase())
+    .then(() => closeReplica())
     .then(() => flushErrorTracking())
     .then(() => process.exit(0));
 }

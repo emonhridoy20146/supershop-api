@@ -6,6 +6,7 @@ import { dataExportLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as dataExport from "./data-export.service";
 import * as health from "./health.service";
+import * as retention from "./retention.service";
 
 /** /api/v1/data-exports — ADM-03 (D-230): all master data, owner-level, audited. */
 export const dataExportsRouter: Router = Router();
@@ -32,4 +33,9 @@ systemRouter.use(requireAuth(), requirePermission("system.health.view"));
 
 systemRouter.get("/health", async (req, res) => {
   res.json({ data: await health.systemHealth(authedCtx(req)) });
+});
+
+/** OPS-09 (D-235): what is kept, for how long, and the last retention run. */
+systemRouter.get("/retention", async (_req, res) => {
+  res.json({ data: await retention.overview() });
 });

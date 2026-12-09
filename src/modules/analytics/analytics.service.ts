@@ -19,6 +19,7 @@ import {
   type ReportColumnDto,
 } from "@supershop/shared";
 import { db } from "../../db/client";
+import { reportDb } from "../../db/replica";
 import { AppError, forbidden } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { Actor, AuthedContext, RequestContext } from "../../lib/request-context";
@@ -189,7 +190,10 @@ export async function ask(actor: Actor, query: AnalyticsQuery): Promise<Analytic
   if (to < query.from) {
     return { ...base, rows: [], totals: {}, totalRows: 0, truncated: false, refreshedThrough };
   }
-  const result = await runQuery(db, query, { branchIds: branchScope(actor, query), to });
+  const result = await runQuery(await reportDb(), query, {
+    branchIds: branchScope(actor, query),
+    to,
+  });
   const rows = result.rows.map((row) => ({
     keys: Object.fromEntries(
       query.dimensions.map((key, index) => [
