@@ -15,6 +15,8 @@ export interface SyncReplay {
   readonly terminalId: string;
   /** The invoice number the counter printed (sales only, docs/08 §3). */
   readonly invoiceNo?: string;
+  /** The counter's shift the document belongs to (a sale, return or void names it). */
+  readonly shiftId?: string;
   /** Notes the services leave for the sync service to turn into review flags. */
   readonly notes: Record<string, unknown>;
 }

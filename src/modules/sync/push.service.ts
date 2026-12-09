@@ -510,11 +510,23 @@ async function apply(
   const notes: Record<string, unknown> = {};
   const replay = (work: () => Promise<Outcome>, invoiceNo?: string) =>
     replayDocument(
-      { at, terminalId: device.terminalId, notes, ...(invoiceNo ? { invoiceNo } : {}) },
+      {
+        at,
+        terminalId: device.terminalId,
+        notes,
+        ...(invoiceNo ? { invoiceNo } : {}),
+        ...(shiftId ? { shiftId } : {}),
+      },
       work,
     );
   const mapped = await customerMap(doc);
   const invoiceNo = doc.docType === "sale" ? doc.payload.invoiceNo : undefined;
+  const shiftId =
+    doc.docType === "sale" || doc.docType === "sale_return" || doc.docType === "sale_void"
+      ? doc.payload.shiftId
+      : doc.docType === "cash_movement" || doc.docType === "shift_close"
+        ? doc.payload.shiftId
+        : undefined;
   const outcome = await replay(async () => {
     switch (doc.docType) {
       case "override": {
@@ -604,6 +616,22 @@ async function apply(
       }
     }
   }, invoiceNo);
+  // Notes the services left while replaying (D-252).
+  if (notes.shiftClosedBySync) {
+    flags.push({
+      kind: "other",
+      message:
+        "The counter's earlier shift was still open on the server and was closed at its expected cash: count that drawer",
+      details: { closedShift: notes.shiftClosedBySync },
+    });
+  }
+  if (notes.cashierHadOpenShift) {
+    flags.push({
+      kind: "other",
+      message: "The cashier also had a shift open on another counter",
+      details: { otherShift: notes.cashierHadOpenShift },
+    });
+  }
   return { ...outcome, flags: [...flags, ...outcome.flags] };
 }
 

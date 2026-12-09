@@ -26,7 +26,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
-import { documentNow } from "../../lib/document-time";
+import { currentReplay, documentNow, noteOnReplay } from "../../lib/document-time";
 import { issueNumber } from "../org/number-series.service";
 import * as shiftsRepository from "./shifts.repository";
 import type { ShiftRow, ShiftView } from "./shifts.repository";
@@ -102,7 +102,9 @@ export async function lockOpenShiftOf(
   cashierId: string,
   terminalId?: string | null,
 ): Promise<ShiftRow> {
-  const open = await shiftsRepository.openShiftOf(tx, { cashierId });
+  // A pushed document names its own shift (D-252): the cashier may have had another open.
+  const named = currentReplay()?.shiftId;
+  const open = named ? { id: named } : await shiftsRepository.openShiftOf(tx, { cashierId });
   const locked = open ? await shiftsRepository.lockShift(tx, open.id) : undefined;
   if (!locked || locked.status !== "open" || (terminalId && locked.terminalId !== terminalId)) {
     throw ruleError(BUSINESS_RULES.SHIFT_NOT_OPEN, "Open a shift on this counter first");
@@ -286,13 +288,24 @@ export async function open(
       throw ruleError(BUSINESS_RULES.TERMINAL_INACTIVE, `Counter ${terminal.code} is deactivated`);
     }
     const onTerminal = await shiftsRepository.openShiftOf(tx, { terminalId });
-    if (onTerminal) {
+    const replay = currentReplay();
+    if (onTerminal && replay) {
+      // D-252: the desktop counter opened this shift, so the counter's earlier shift still
+      // open on the server (a replaced PC, a re-registration) ended before it. It is closed at
+      // its expected cash and flagged for a manager to count.
+      await closeLeftOpen(tx, context, onTerminal.id, documentNow());
+    } else if (onTerminal) {
       throw ruleError(BUSINESS_RULES.SHIFT_ALREADY_OPEN, "This counter already has an open shift", {
         shiftId: onTerminal.id,
       });
     }
     const ofCashier = await shiftsRepository.openShiftOf(tx, { cashierId: context.actor.id });
-    if (ofCashier) {
+    if (ofCashier && replay) {
+      noteOnReplay("cashierHadOpenShift", {
+        shiftId: ofCashier.id,
+        terminalId: ofCashier.terminalId,
+      });
+    } else if (ofCashier) {
       throw ruleError(BUSINESS_RULES.SHIFT_ALREADY_OPEN, "You already have an open shift", {
         shiftId: ofCashier.id,
       });
@@ -346,6 +359,69 @@ export async function open(
     });
   });
   return { shift: await dtoOf(db, context, body.id), created: true };
+}
+
+/**
+ * D-252: closes a shift the desktop counter has moved on from (its new shift was pushed), at the
+ * expected cash with no variance, noting it for a manager. Inside the opening transaction.
+ */
+async function closeLeftOpen(
+  tx: Tx,
+  context: AuthedContext,
+  id: string,
+  closedAt: Date,
+): Promise<void> {
+  const shift = await shiftsRepository.lockShift(tx, id);
+  const view = await shiftsRepository.findView(tx, id);
+  if (!shift || !view || shift.status !== "open") return;
+  const expected = await shiftsRepository.expectedCash(tx, id);
+  const note = "Closed when the counter's next shift reached the server; count the drawer";
+  const closedView: ShiftView = {
+    ...view,
+    closedByName: context.actor.name,
+    shift: {
+      ...view.shift,
+      status: "closed",
+      closedAt,
+      closedBy: context.actor.id,
+      expectedCashPaisa: expected,
+      countedCashPaisa: expected,
+      variancePaisa: 0,
+      denominations: {},
+      closeNote: note,
+    },
+  };
+  const report = await buildReport(tx, "z", toDto(context, closedView, expected), expected);
+  await shiftsRepository.updateShift(tx, id, {
+    status: "closed",
+    closedAt,
+    closedBy: context.actor.id,
+    expectedCashPaisa: expected,
+    countedCashPaisa: expected,
+    variancePaisa: 0,
+    denominations: {},
+    closeNote: note,
+    zReport: report,
+    updatedAt: new Date(),
+  });
+  await audit.record(tx, context, {
+    action: "shift.closed",
+    entityType: "shift",
+    entityId: id,
+    branchId: shift.branchId,
+    after: {
+      expectedCashPaisa: expected,
+      countedCashPaisa: expected,
+      variancePaisa: 0,
+      bySync: true,
+    },
+    reason: note,
+  });
+  noteOnReplay("shiftClosedBySync", {
+    shiftId: id,
+    number: shift.number,
+    expectedCashPaisa: expected,
+  });
 }
 
 async function lockWorkableShift(tx: Tx, context: AuthedContext, id: string): Promise<ShiftRow> {

@@ -729,4 +729,48 @@ describe("push (docs/08 §5–6, DSK-04)", () => {
     expect(open.body.data.map((flag: { kind: string }) => flag.kind)).toEqual(["approval_offline"]);
     expect(mine).toMatchObject({ registered: true, deviceName: "TILL-PC-1", openFlags: 1 });
   });
+
+  it("closes the counter's earlier shift still open on the server when its next shift arrives", async () => {
+    const { owner, cashier, terminal } = await scene();
+    const tea = await buildProduct(db, { variant: { pricePaisa: 5000 } });
+    await openStock(app, owner.headers, [
+      { variantId: tea.variant.id, qtyMilli: 5000, unitCostPaisa: 3000 },
+    ]);
+    const key = await register(owner.headers, terminal.id);
+    const { meta } = await pullAll(key);
+    if (!meta) throw new Error("no meta");
+    // An old installation of this counter left a shift open, then the PC was replaced.
+    const old = shiftAndSale(key, meta, cashier.id, {
+      at: new Date(Date.now() - 3 * HOUR),
+      number: 1,
+      lines: [{ variantId: tea.variant.id, qtyMilli: 1000, counterUnitPricePaisa: 5000 }],
+      totalPaisa: 5000,
+    });
+    expect((await push(key, [old.opened, old.sale])).results.map((r) => r.status)).toEqual([
+      "accepted",
+      "accepted",
+    ]);
+    const fresh = shiftAndSale(key, meta, cashier.id, {
+      at: new Date(Date.now() - HOUR),
+      number: 2,
+      lines: [{ variantId: tea.variant.id, qtyMilli: 1000, counterUnitPricePaisa: 5000 }],
+      totalPaisa: 5000,
+    });
+    const sale = signed(key, {
+      ...fresh.sale,
+      payload: { ...fresh.sale.payload, shiftId: fresh.shiftId },
+    });
+    const out = await push(key, [fresh.opened, sale]);
+    expect(out.results.map((r) => r.status)).toEqual(["accepted", "accepted"]);
+    expect(out.results[0]?.flags).toContain("other");
+    const rows = await db.execute<{ id: string; status: string; variance_paisa: string | null }>(
+      sql`select id, status, variance_paisa::text from shifts where id in (${old.shiftId}, ${fresh.shiftId}) order by opened_at`,
+    );
+    expect(rows.rows.map((row) => [row.status, row.variance_paisa])).toEqual([
+      ["closed", "0"],
+      ["open", null],
+    ]);
+    const [stored] = await db.select().from(sales).where(eq(sales.id, fresh.saleId));
+    expect(stored?.shiftId).toBe(fresh.shiftId);
+  });
 });
