@@ -164,3 +164,71 @@ export async function autoHoldCandidates(database: DbOrTx): Promise<string[]> {
     );
   return rows.map((row) => row.customerId);
 }
+
+export interface DueStateRow {
+  readonly customerId: string;
+  readonly name: string;
+  readonly phone: string | null;
+  /** The earliest due date of an open invoice. */
+  readonly dueDate: string;
+  /** What is open on invoices due on or before the later of that date and today. */
+  readonly amountPaisa: number;
+  readonly balancePaisa: number;
+}
+
+/**
+ * CRD-08 (D-228): per customer with an open invoice, the earliest due date, the amount due by
+ * then (or by today, when already overdue) and the whole balance.
+ */
+export async function dueStates(
+  database: DbOrTx,
+  today: string,
+  customerId?: string,
+): Promise<DueStateRow[]> {
+  const only = customerId ? sql`and i.customer_id = ${customerId}::uuid` : sql``;
+  const result = await database.execute<{
+    customer_id: string;
+    name: string;
+    phone: string | null;
+    due_date: string;
+    amount: string;
+    balance: string;
+  }>(sql`
+    with open_items as (
+      select i.customer_id, i.due_date,
+        i.amount_paisa - i.paid_paisa - i.credited_paisa as remaining
+      from credit_invoices i
+      where i.status = 'open' and i.amount_paisa - i.paid_paisa - i.credited_paisa > 0 ${only}
+    ), firsts as (
+      select customer_id, min(due_date) as earliest from open_items group by customer_id
+    )
+    select f.customer_id, c.name, c.phone, f.earliest::text as due_date,
+      (select sum(o.remaining) from open_items o where o.customer_id = f.customer_id
+        and o.due_date <= greatest(f.earliest, ${today}::date))::text as amount,
+      coalesce((select sum(l.debit_paisa - l.credit_paisa) from customer_ledger l
+        where l.customer_id = f.customer_id), 0)::text as balance
+    from firsts f join customers c on c.id = f.customer_id
+    order by c.code`);
+  return result.rows.map((row) => ({
+    customerId: String(row.customer_id),
+    name: String(row.name),
+    phone: row.phone === null ? null : String(row.phone),
+    dueDate: String(row.due_date),
+    amountPaisa: Number(row.amount),
+    balancePaisa: Number(row.balance),
+  }));
+}
+
+/** CRD-08: the customers already reminded between two instants (one scheduled reminder a day). */
+export async function remindedCustomers(
+  database: DbOrTx,
+  from: Date,
+  to: Date,
+): Promise<Set<string>> {
+  const result = await database.execute<{ id: string }>(sql`
+    select distinct related_id as id from sms_messages
+    where template = 'due_reminder' and related_type = 'customer'
+      and created_at >= ${from.toISOString()}::timestamptz
+      and created_at < ${to.toISOString()}::timestamptz`);
+  return new Set(result.rows.map((row) => String(row.id)));
+}

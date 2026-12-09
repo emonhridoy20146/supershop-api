@@ -33,7 +33,12 @@ import {
   requirePermission,
 } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
-import { statementSendAccountLimiter, statementSendUserLimiter } from "../../middleware/rate-limit";
+import {
+  dueReminderAccountLimiter,
+  dueReminderUserLimiter,
+  statementSendAccountLimiter,
+  statementSendUserLimiter,
+} from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as accountsService from "./credit-accounts.service";
 import * as notifyService from "./credit-notify.service";
@@ -128,6 +133,21 @@ creditAccountsRouter.post(
   async (req, res) => {
     const { params, body } = input(req, sendStatementSchemas);
     res.json({ data: await notifyService.sendStatementNow(authedCtx(req), params.id, body) });
+  },
+);
+
+/** CRD-08 (D-228): a due reminder by SMS now, with the amount, due date and balance. */
+const dueReminderSchemas = { params: idParamSchema };
+creditAccountsRouter.post(
+  "/:id/due-reminder",
+  requireAuth(),
+  requirePermission("credit.collect"),
+  dueReminderUserLimiter,
+  dueReminderAccountLimiter,
+  validate(dueReminderSchemas),
+  async (req, res) => {
+    const { params } = input(req, dueReminderSchemas);
+    res.json({ data: await notifyService.sendDueReminderNow(authedCtx(req), params.id) });
   },
 );
 

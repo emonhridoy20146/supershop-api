@@ -7,6 +7,8 @@ import { auditLog, sessions, users } from "../../db/schema";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, buildSession, buildUser, TEST_PASSWORD } from "../../test/builders";
 import { bearerHeaders, cookieHeaders, TEST_ORIGIN } from "../../test/http";
+import { lastCodeTo } from "../../test/sms";
+import { devOutbox } from "../sms/provider";
 
 const app = createApp();
 
@@ -39,7 +41,8 @@ async function auditActions(entityId: string) {
 
 describe("POST /auth/login", () => {
   it("signs a web user in with an httpOnly cookie and returns the profile", async () => {
-    const { user, branchIds } = await buildUser(db, { roles: ["manager"] });
+    // A supervisor signs in with the password alone (no role that needs the SMS code, AUTH-03).
+    const { user, branchIds } = await buildUser(db, { roles: ["supervisor"] });
     const res = await login({ identifier: user.username ?? "", password: TEST_PASSWORD });
 
     expect(res.status).toBe(200);
@@ -54,7 +57,7 @@ describe("POST /auth/login", () => {
       mustChangePassword: false,
       hasPin: false,
     });
-    expect(res.body.data.roles.map((role: { key: string }) => role.key)).toEqual(["manager"]);
+    expect(res.body.data.roles.map((role: { key: string }) => role.key)).toEqual(["supervisor"]);
     expect(res.body.data.permissions).toContain("sale.void");
     expect(res.body.data.branches.map((branch: { id: string }) => branch.id)).toEqual(branchIds);
     expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|pinHash|tokenHash/);
@@ -415,5 +418,170 @@ describe("audit chain", () => {
       if (index > 0) expect(row.prevHash).toBe(rows[index - 1]?.hash);
     });
     expect(rows[0]?.prevHash).toBe("0".repeat(64));
+  });
+});
+
+describe("SMS second factor for owners and managers (AUTH-03, D-228)", () => {
+  const verify = (
+    body: Record<string, unknown>,
+    headers: Record<string, string> = { Origin: TEST_ORIGIN },
+  ) =>
+    request(app)
+      .post("/api/v1/auth/login/verify")
+      .set(headers)
+      .send({ audience: "staff", ...body });
+  const cookieOf = (res: request.Response, name: string) => {
+    const header = res.headers["set-cookie"];
+    const cookies = Array.isArray(header) ? header : [String(header)];
+    return cookies.find((cookie) => cookie.startsWith(`${name}=`));
+  };
+  const sentTo = (phone: string) => devOutbox().filter((message) => message.to === phone).length;
+
+  it("asks a manager for a code by SMS, then remembers the browser for 30 days", async () => {
+    const { user } = await buildUser(db, { roles: ["manager"] });
+    const phone = user.phone ?? "";
+    const identifier = user.username ?? "";
+
+    const first = await login({ identifier, password: TEST_PASSWORD });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data).toMatchObject({ twoStep: true, rememberDeviceDays: 30 });
+    expect(first.body.data.phoneHint).not.toContain(phone);
+    expect(first.headers["set-cookie"]).toBeUndefined();
+    expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
+
+    const code = lastCodeTo(phone);
+    const wrong = await verify({ identifier, code: code === "000000" ? "111111" : "000000" });
+    expect(wrong.status).toBe(401);
+    // The wrong guess used one attempt; the right code still works.
+    const ok = await verify({ identifier, code, rememberDevice: true });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.data.user.id).toBe(user.id);
+    expect(ok.body.data.deviceToken).toBeUndefined();
+    const device = cookieOf(ok, "tdv") ?? "";
+    expect(device).toContain("HttpOnly");
+    expect(device).toContain("SameSite=Strict");
+    expect(device).toContain("Path=/api/v1/auth");
+    expect(cookieOf(ok, "sid")).toBeDefined();
+
+    // With the remembered browser, the password alone signs in; no code is sent.
+    const before = sentTo(phone);
+    const deviceCookie = device.split(";")[0] ?? "";
+    const again = await login(
+      { identifier, password: TEST_PASSWORD },
+      { Origin: TEST_ORIGIN, Cookie: deviceCookie },
+    );
+    expect(again.status).toBe(200);
+    expect(again.body.data.twoStep).toBeUndefined();
+    expect(again.body.data.user.id).toBe(user.id);
+    expect(sentTo(phone)).toBe(before);
+    // The cookie is bound to its user: another manager still gets a code.
+    const other = await buildUser(db, { roles: ["manager"] });
+    const theirs = await login(
+      { identifier: other.user.username ?? "", password: TEST_PASSWORD },
+      { Origin: TEST_ORIGIN, Cookie: deviceCookie },
+    );
+    expect(theirs.body.data.twoStep).toBe(true);
+
+    const actions = (await auditActions(user.id)).map((row) => row.action);
+    expect(actions).toEqual(
+      expect.arrayContaining(["auth.second_step_sent", "auth.login_failed", "auth.device_trusted"]),
+    );
+    // Neither the code nor the device token is ever stored or audited.
+    const deviceToken = deviceCookie.slice("tdv=".length);
+    const audited = JSON.stringify(await auditActions(user.id));
+    expect(audited).not.toContain(deviceToken);
+    expect(audited).not.toContain(code);
+  });
+
+  it("gives the apps a device token, lists and forgets remembered devices", async () => {
+    const { user } = await buildUser(db, { roles: ["owner"] });
+    const identifier = user.username ?? "";
+    const desktop = { identifier, password: TEST_PASSWORD, client: "desktop" };
+    const first = await login(desktop, {});
+    expect(first.body.data.twoStep).toBe(true);
+    const ok = await verify(
+      { identifier, code: lastCodeTo(user.phone ?? ""), client: "desktop", rememberDevice: true },
+      {},
+    );
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const deviceToken = ok.body.data.deviceToken as string;
+    expect(deviceToken).toHaveLength(43);
+    expect(ok.body.data.deviceExpiresAt).toBeDefined();
+    const token = ok.body.data.token as string;
+
+    const remembered = await login({ ...desktop, deviceToken }, {});
+    expect(remembered.status).toBe(200);
+    expect(remembered.body.data.token).toBeDefined();
+    // A made-up token is no device at all.
+    const madeUp = await login({ ...desktop, deviceToken: "x".repeat(43) }, {});
+    expect(madeUp.body.data.twoStep).toBe(true);
+
+    const listed = await request(app).get("/api/v1/auth/trusted-devices").set(bearerHeaders(token));
+    expect(listed.status).toBe(200);
+    expect(listed.body.data).toHaveLength(1);
+    expect(listed.body.data[0].lastUsedAt).not.toBeNull();
+    expect(JSON.stringify(listed.body)).not.toContain(deviceToken);
+    const forgot = await request(app)
+      .delete("/api/v1/auth/trusted-devices")
+      .set(bearerHeaders(token));
+    expect(forgot.body.data).toEqual({ forgotten: 1 });
+    expect((await login({ ...desktop, deviceToken }, {})).body.data.twoStep).toBe(true);
+  });
+
+  it("forgets remembered devices when the password changes or on sign out everywhere", async () => {
+    const { user } = await buildUser(db, { roles: ["manager"] });
+    const identifier = user.username ?? "";
+    const remember = async () => {
+      await login({ identifier, password: TEST_PASSWORD, client: "mobile" }, {});
+      const ok = await verify(
+        { identifier, code: lastCodeTo(user.phone ?? ""), client: "mobile", rememberDevice: true },
+        {},
+      );
+      return { token: ok.body.data.token as string, device: ok.body.data.deviceToken as string };
+    };
+    const one = await remember();
+    await request(app)
+      .post("/api/v1/auth/sessions/revoke-all")
+      .set(bearerHeaders(one.token))
+      .send({})
+      .expect(200);
+    const afterSignOut = await login(
+      { identifier, password: TEST_PASSWORD, client: "mobile", deviceToken: one.device },
+      {},
+    );
+    expect(afterSignOut.body.data.twoStep).toBe(true);
+    expect((await auditActions(user.id)).map((row) => row.after)).toEqual(
+      expect.arrayContaining([{ forgotten: 1, reason: "signed_out_everywhere" }]),
+    );
+    const two = await remember();
+    const newPassword = "Kingfisher-river-2026";
+    const changed = await request(app)
+      .post("/api/v1/auth/password")
+      .set(bearerHeaders(two.token))
+      .send({ currentPassword: TEST_PASSWORD, newPassword });
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    const afterChange = await login(
+      { identifier, password: newPassword, client: "mobile", deviceToken: two.device },
+      {},
+    );
+    expect(afterChange.body.data.twoStep).toBe(true);
+    expect((await auditActions(user.id)).map((row) => row.after)).toEqual(
+      expect.arrayContaining([{ forgotten: 1, reason: "password_changed" }]),
+    );
+  });
+
+  it("refuses a manager without a mobile number and never asks a supervisor", async () => {
+    const { user } = await buildUser(db, { roles: ["manager"], phone: null });
+    const refused = await login({ identifier: user.username ?? "", password: TEST_PASSWORD });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.details.rule).toBe("SECOND_STEP_UNAVAILABLE");
+    expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
+    // A supervisor's roles need no code.
+    const supervisor = await buildUser(db, { roles: ["supervisor"] });
+    const signedIn = await login({
+      identifier: supervisor.user.username ?? "",
+      password: TEST_PASSWORD,
+    });
+    expect(signedIn.body.data.twoStep).toBeUndefined();
   });
 });

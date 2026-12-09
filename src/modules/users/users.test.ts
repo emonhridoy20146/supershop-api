@@ -17,6 +17,7 @@ import {
   uniqueUsername,
 } from "../../test/builders";
 import { cookieHeaders, TEST_ORIGIN } from "../../test/http";
+import { lastCodeTo } from "../../test/sms";
 
 const app = createApp();
 
@@ -46,10 +47,18 @@ describe("POST /users", () => {
     const manager = await systemRole(db, "manager");
     const id = newId();
     const username = uniqueUsername();
+    const phone = uniquePhone();
     const res = await request(app)
       .post("/api/v1/users")
       .set(owner.headers)
-      .send({ id, name: "Nasrin Akter", username, roleIds: [manager.id], branchIds: [branch.id] });
+      .send({
+        id,
+        name: "Nasrin Akter",
+        username,
+        phone,
+        roleIds: [manager.id],
+        branchIds: [branch.id],
+      });
 
     expect(res.status).toBe(201);
     expect(res.body.data.user).toMatchObject({
@@ -64,11 +73,18 @@ describe("POST /users", () => {
     const temporary = res.body.data.temporaryPassword as string;
     expect(temporary).toMatch(/^[\w-]{20}$/);
 
-    const signIn = await request(app)
+    // A manager confirms the sign-in with a code by SMS (AUTH-03), then must change the password.
+    const first = await request(app)
       .post("/api/v1/auth/login")
       .set("Origin", TEST_ORIGIN)
       .send({ identifier: username, password: temporary });
-    expect(signIn.status).toBe(200);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data.twoStep).toBe(true);
+    const signIn = await request(app)
+      .post("/api/v1/auth/login/verify")
+      .set("Origin", TEST_ORIGIN)
+      .send({ identifier: username, code: lastCodeTo(phone), audience: "staff" });
+    expect(signIn.status, JSON.stringify(signIn.body)).toBe(200);
     expect(signIn.body.data.user.mustChangePassword).toBe(true);
 
     const [audit] = await db.select().from(auditLog).where(eq(auditLog.entityId, id));

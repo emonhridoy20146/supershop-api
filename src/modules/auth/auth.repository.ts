@@ -1,6 +1,15 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
-import { branches, investors, otpCodes, roles, suppliers, userRoles, users } from "../../db/schema";
+import {
+  branches,
+  investors,
+  otpCodes,
+  roles,
+  suppliers,
+  trustedDevices,
+  userRoles,
+  users,
+} from "../../db/schema";
 
 export const LOCKOUT_THRESHOLD = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -160,7 +169,7 @@ export async function activeBranchesOf(database: DbOrTx, branchIds: ReadonlySet<
 export async function lockActiveCode(
   tx: Tx,
   phone: string,
-  purpose: "customer_login" | "supplier_login" | "investor_login" = "customer_login",
+  purpose: (typeof otpCodes.$inferSelect)["purpose"] = "customer_login",
 ) {
   const [row] = await tx
     .select()
@@ -212,4 +221,59 @@ export async function insertCustomerUser(
 ): Promise<void> {
   await tx.insert(users).values(values);
   await tx.insert(userRoles).values({ userId: values.id, roleId });
+}
+
+export type TrustedDeviceRow = typeof trustedDevices.$inferSelect;
+
+/** AUTH-03: the user's remembered device with this token hash, while it lasts. */
+export async function findTrustedDevice(
+  database: DbOrTx,
+  userId: string,
+  deviceHash: string,
+  now: Date,
+): Promise<TrustedDeviceRow | undefined> {
+  const [row] = await database
+    .select()
+    .from(trustedDevices)
+    .where(
+      and(
+        eq(trustedDevices.userId, userId),
+        eq(trustedDevices.deviceHash, deviceHash),
+        gt(trustedDevices.expiresAt, now),
+      ),
+    );
+  return row;
+}
+
+export async function touchTrustedDevice(tx: Tx, id: string, at: Date): Promise<void> {
+  await tx.update(trustedDevices).set({ lastUsedAt: at }).where(eq(trustedDevices.id, id));
+}
+
+export async function insertTrustedDevice(
+  tx: Tx,
+  values: typeof trustedDevices.$inferInsert,
+): Promise<void> {
+  await tx.insert(trustedDevices).values(values);
+}
+
+/** The user's remembered devices still in force, newest first. */
+export async function listTrustedDevices(
+  database: DbOrTx,
+  userId: string,
+  now: Date,
+): Promise<TrustedDeviceRow[]> {
+  return database
+    .select()
+    .from(trustedDevices)
+    .where(and(eq(trustedDevices.userId, userId), gt(trustedDevices.expiresAt, now)))
+    .orderBy(desc(trustedDevices.createdAt));
+}
+
+/** Forgets every remembered device of the user; returns how many were in force. */
+export async function clearTrustedDevices(tx: Tx, userId: string, now: Date): Promise<number> {
+  const removed = await tx
+    .delete(trustedDevices)
+    .where(eq(trustedDevices.userId, userId))
+    .returning({ expiresAt: trustedDevices.expiresAt });
+  return removed.filter((row) => row.expiresAt.getTime() > now.getTime()).length;
 }

@@ -8,11 +8,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   addBusinessDays,
+  BUSINESS_RULES,
+  businessDateEnd,
   businessDateOf,
+  businessDateStart,
   daysBetween,
   maskPhone,
   MAX_SENT_STATEMENT_DAYS,
   type CustomerStatementDto,
+  type DueReminderSentDto,
   type StatementLinkSentDto,
   type sendStatementLinkBodySchema,
 } from "@supershop/shared";
@@ -22,7 +26,7 @@ import { env } from "../../config/env";
 import { db } from "../../db/client";
 import { isPgError, PG_ERROR } from "../../db/errors";
 import { statementLinks } from "../../db/schema";
-import { AppError, notFound } from "../../lib/errors";
+import { AppError, notFound, ruleError } from "../../lib/errors";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as customersRepository from "../customers/customers.repository";
@@ -372,5 +376,113 @@ export async function publicStatement(token: string): Promise<CustomerStatementD
   return {
     ...report,
     entries: report.entries.map((entry) => ({ ...entry, createdBy: null, note: null })),
+  };
+}
+
+// CRD-08 (D-228): due reminders -----------------------------------------------------------------
+
+const DUE_REMINDER = "customer";
+
+/** Whether a due state is reminded today under the settings (pure, for the job and its tests). */
+export function dueReminderToday(
+  dueDate: string,
+  today: string,
+  rules: { readonly daysBefore: number; readonly overdueEveryDays: number },
+): boolean {
+  if (dueDate >= today) return addBusinessDays(today, rules.daysBefore) === dueDate;
+  const late = daysBetween(dueDate, today);
+  return late === 1 || (rules.overdueEveryDays > 0 && (late - 1) % rules.overdueEveryDays === 0);
+}
+
+function reminderSms(state: ledgerRepository.DueStateRow, phone: string) {
+  return {
+    to: phone,
+    template: "due_reminder" as const,
+    values: {
+      name: state.name,
+      amount: smsMoney(state.amountPaisa),
+      due_date: state.dueDate,
+      balance: smsMoney(state.balancePaisa),
+    },
+    related: { type: DUE_REMINDER, id: state.customerId },
+  };
+}
+
+/**
+ * CRD-08: each morning, a reminder to every credit customer whose earliest open invoice falls due
+ * in `daysBefore` days, became overdue yesterday, or has stayed overdue another
+ * `overdueEveryDays`; one scheduled reminder a customer a day.
+ */
+export async function sendDueReminders(
+  now = new Date(),
+): Promise<{ due: number; sent: number; failed: number; skipped: number }> {
+  const result = { due: 0, sent: 0, failed: 0, skipped: 0 };
+  const rules = await getSetting("credit.dueReminders");
+  if (!rules.enabled) return result;
+  const today = businessDateOf(now);
+  const [states, reminded] = await Promise.all([
+    ledgerRepository.dueStates(db, today),
+    ledgerRepository.remindedCustomers(db, businessDateStart(today), businessDateEnd(today)),
+  ]);
+  const due = states.filter((state) => dueReminderToday(state.dueDate, today, rules));
+  result.due = due.length;
+  await due.reduce(async (previous, state) => {
+    await previous;
+    if (!state.phone || reminded.has(state.customerId)) {
+      result.skipped += 1;
+      return;
+    }
+    try {
+      const sms = await sendSms(reminderSms(state, state.phone));
+      if (sms.status === "failed") result.failed += 1;
+      else result.sent += 1;
+    } catch (error) {
+      result.failed += 1;
+      logger.error({ err: error, customerId: state.customerId }, "due reminder failed");
+    }
+  }, Promise.resolve());
+  return result;
+}
+
+/** CRD-08: staff send a customer a due reminder now (audited; rate-limited at the route). */
+export async function sendDueReminderNow(
+  context: AuthedContext,
+  customerId: string,
+  now = new Date(),
+): Promise<DueReminderSentDto> {
+  const today = businessDateOf(now);
+  const [account, customer, states] = await Promise.all([
+    ledgerRepository.findAccount(db, customerId),
+    customersRepository.findCustomer(db, customerId),
+    ledgerRepository.dueStates(db, today, customerId),
+  ]);
+  if (!account || !customer) throw notFound("Credit account");
+  const [state] = states;
+  if (!state) throw ruleError(BUSINESS_RULES.NOTHING_DUE, "Nothing is open on this account");
+  if (!customer.phone) {
+    throw ruleError(BUSINESS_RULES.CUSTOMER_NO_PHONE, "The customer has no mobile number");
+  }
+  const sms = await sendSms(reminderSms(state, customer.phone));
+  const overdue = state.dueDate < today;
+  await db.transaction((tx) =>
+    audit.record(tx, context, {
+      action: "credit.due_reminder_sent",
+      entityType: "customer",
+      entityId: customerId,
+      branchId: null,
+      after: {
+        amountPaisa: state.amountPaisa,
+        dueDate: state.dueDate,
+        balancePaisa: state.balancePaisa,
+        sms: sms.status,
+      },
+    }),
+  );
+  return {
+    amountPaisa: state.amountPaisa,
+    dueDate: state.dueDate,
+    overdue,
+    balancePaisa: state.balancePaisa,
+    sms: { to: maskPhone(customer.phone), status: sms.status },
   };
 }

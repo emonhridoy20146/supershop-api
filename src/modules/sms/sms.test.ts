@@ -1,3 +1,4 @@
+import { businessDateOf, businessDateStart } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ import { notifications, smsMessages, users } from "../../db/schema";
 import { buildBranch } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 import { devOutbox, setSmsProviderForTests, sslWirelessProvider } from "./provider";
-import { sendOwnerDailySummary, sendSms } from "./sms.service";
+import { ownerSummaryDue, sendOwnerDailySummary, sendSms } from "./sms.service";
 
 const app = createApp();
 type Headers = Record<string, string>;
@@ -186,15 +187,22 @@ describe("owner's daily summary (NTF-02)", () => {
     const branch = await buildBranch(db);
     const owner = await actor({ roles: ["owner"] }, branch.id);
     await db.update(users).set({ phone: "01799000555" }).where(eq(users.id, owner.id));
-    expect(await sendOwnerDailySummary()).toEqual({ sent: 0, skipped: 0 });
+    expect(await sendOwnerDailySummary()).toEqual({ sent: 0, skipped: 0, waiting: false });
     await setSetting(owner.headers, "sms.ownerDailySummary", true);
+    // 23:50 in Dhaka: due even if some shift was left open (RPT-08 fallback).
+    const late = new Date(businessDateStart(businessDateOf(new Date())).getTime() + 1_430 * 60_000);
     try {
-      const result = await sendOwnerDailySummary();
+      const result = await sendOwnerDailySummary(late);
       expect(result.sent).toBeGreaterThanOrEqual(1);
-      const [row] = await db
-        .select()
-        .from(smsMessages)
-        .where(and(eq(smsMessages.relatedType, "user"), eq(smsMessages.relatedId, owner.id)));
+      const texts = () =>
+        db
+          .select()
+          .from(smsMessages)
+          .where(and(eq(smsMessages.relatedType, "user"), eq(smsMessages.relatedId, owner.id)));
+      const [row] = await texts();
+      // Once a day: the next run leaves this owner out.
+      await sendOwnerDailySummary(late);
+      expect(await texts()).toHaveLength(1);
       expect(row).toMatchObject({
         template: "owner_daily_summary",
         toPhone: "01799000555",
@@ -204,6 +212,20 @@ describe("owner's daily summary (NTF-02)", () => {
     } finally {
       await setSetting(owner.headers, "sms.ownerDailySummary", false);
     }
+  });
+});
+
+describe("when the owner's summary is due (RPT-08, D-228)", () => {
+  const day = businessDateStart("2026-12-09").getTime();
+  const at = (minutes: number) => new Date(day + minutes * 60_000);
+  it("waits for the day's last shift to close, then sends; 23:45 at the latest", () => {
+    expect(ownerSummaryDue({ today: 3, open: 1 }, at(21 * 60))).toBe(false);
+    expect(ownerSummaryDue({ today: 3, open: 0 }, at(21 * 60))).toBe(true);
+    // No shift opened yet today: wait (a shop that has not opened, or opens late).
+    expect(ownerSummaryDue({ today: 0, open: 0 }, at(19 * 60))).toBe(false);
+    expect(ownerSummaryDue({ today: 3, open: 2 }, at(23 * 60 + 44))).toBe(false);
+    expect(ownerSummaryDue({ today: 3, open: 2 }, at(23 * 60 + 45))).toBe(true);
+    expect(ownerSummaryDue({ today: 0, open: 0 }, at(23 * 60 + 45))).toBe(true);
   });
 });
 

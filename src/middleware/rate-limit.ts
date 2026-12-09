@@ -238,6 +238,20 @@ export const statementSendUserLimiter = limiter({
   message: "Too many statements sent. Try again later.",
 });
 
+/** CRD-08 (D-228): due reminders sent by staff — 3 a day per customer, 60 an hour per user. */
+export const dueReminderAccountLimiter = limiter({
+  windowMs: 24 * 60 * MINUTE,
+  limit: 3,
+  keyGenerator: (req) => `due-reminder:account:${String(req.params.id)}`,
+  message: "This customer was reminded several times today already. Try again tomorrow.",
+});
+export const dueReminderUserLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 60,
+  keyGenerator: (req) => `due-reminder:user:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many reminders sent. Try again later.",
+});
+
 /** PAY-12 (D-204): an order's pay link sent by staff — 5 an hour per order, 60 per user. */
 export const payLinkOrderLimiter = limiter({
   windowMs: 60 * MINUTE,

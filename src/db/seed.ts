@@ -10,7 +10,7 @@ import {
   SETTING_DEFINITIONS,
   SETTING_KEYS,
 } from "@supershop/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { newId } from "../lib/ids";
 import { createDefaultCashAccounts } from "../modules/accounting/default-cash-accounts";
@@ -47,7 +47,8 @@ export interface SeedOptions {
   readonly owner: {
     readonly name: string;
     readonly username: string;
-    readonly phone: string | null;
+    /** The owner always confirms sign-in with an SMS code (AUTH-03, D-228), so a mobile is needed. */
+    readonly phone: string;
     /** `null`: generate one, print it once, and require a change at first login. */
     readonly password: string | null;
   };
@@ -66,6 +67,8 @@ export interface SeedResult {
   readonly cashAccountsCreated: number;
   readonly settingsCreated: number;
   readonly ownerCreated: boolean;
+  /** D-228: an existing owner without a mobile number got the seed's (never overwritten). */
+  readonly ownerPhoneAdded: boolean;
   readonly generatedOwnerPassword: string | null;
 }
 
@@ -99,22 +102,45 @@ export async function seedNumberSeries(
   await tx.insert(numberSeries).values(rows).onConflictDoNothing();
 }
 
-async function findOwner(tx: DbOrTx): Promise<string | undefined> {
+async function findOwner(tx: DbOrTx): Promise<{ id: string; phone: string | null } | undefined> {
   const [row] = await tx
-    .select({ id: users.id })
+    .select({ id: users.id, phone: users.phone })
     .from(users)
     .innerJoin(userRoles, eq(userRoles.userId, users.id))
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
     .where(and(eq(roles.key, OWNER_ROLE), eq(users.isActive, true)))
     .limit(1);
-  return row?.id;
+  return row;
+}
+
+/**
+ * D-228: gives an existing owner without a mobile number the seed's, so they can receive the
+ * sign-in code; a number already set is never changed, nor one another staff account uses.
+ */
+async function addOwnerPhone(tx: DbOrTx, ownerId: string, phone: string): Promise<boolean> {
+  const [taken] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.type, "staff"), eq(users.phone, phone)));
+  if (taken) return false;
+  const updated = await tx
+    .update(users)
+    .set({ phone, updatedAt: new Date() })
+    .where(and(eq(users.id, ownerId), isNull(users.phone)))
+    .returning({ id: users.id });
+  return updated.length > 0;
 }
 
 async function seedOwner(
   tx: DbOrTx,
   owner: SeedOptions["owner"],
-): Promise<{ created: boolean; generatedPassword: string | null }> {
-  if (await findOwner(tx)) return { created: false, generatedPassword: null };
+): Promise<{ created: boolean; phoneAdded: boolean; generatedPassword: string | null }> {
+  const existing = await findOwner(tx);
+  if (existing) {
+    const phoneAdded =
+      existing.phone === null && (await addOwnerPhone(tx, existing.id, owner.phone));
+    return { created: false, phoneAdded, generatedPassword: null };
+  }
 
   const [taken] = await tx
     .select({ id: users.id })
@@ -144,7 +170,7 @@ async function seedOwner(
     mustChangePassword: generatedPassword !== null,
   });
   await tx.insert(userRoles).values({ userId: id, roleId: ownerRole.id });
-  return { created: true, generatedPassword };
+  return { created: true, phoneAdded: false, generatedPassword };
 }
 
 export { syncPermissions };
@@ -222,6 +248,7 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     cashAccountsCreated,
     settingsCreated: settingsCreated.length,
     ownerCreated: owner.created,
+    ownerPhoneAdded: owner.phoneAdded,
     generatedOwnerPassword: owner.generatedPassword,
   };
   const changed =
@@ -235,7 +262,8 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
     result.accountsCreated > 0 ||
     result.cashAccountsCreated > 0 ||
     result.settingsCreated > 0 ||
-    result.ownerCreated;
+    result.ownerCreated ||
+    result.ownerPhoneAdded;
   if (changed) {
     await audit.record(tx, systemContext(newId()), {
       action: "system.seeded",
@@ -246,6 +274,9 @@ export async function seedDatabase(tx: Tx, options: SeedOptions): Promise<SeedRe
   }
   return result;
 }
+
+const OWNER_PHONE_NEEDED =
+  "Set SEED_OWNER_PHONE: the owner confirms every sign-in with an SMS code";
 
 /** Seed options from SEED_* environment variables (documented in .env.example). */
 export function seedOptionsFromEnv(source: NodeJS.ProcessEnv): SeedOptions {
@@ -266,7 +297,12 @@ export function seedOptionsFromEnv(source: NodeJS.ProcessEnv): SeedOptions {
       .string()
       .regex(/^[a-z0-9][a-z0-9._-]{2,31}$/)
       .default("owner"),
-    SEED_OWNER_PHONE: optional.pipe(bdMobileSchema.optional()),
+    // AUTH-03 (D-228): the owner signs in with an SMS code, so the seed needs their mobile.
+    SEED_OWNER_PHONE: z
+      .string({ error: OWNER_PHONE_NEEDED })
+      .trim()
+      .min(1, { error: OWNER_PHONE_NEEDED })
+      .pipe(bdMobileSchema),
     SEED_OWNER_PASSWORD: optional.pipe(passwordSchema.optional()),
   });
   const env = schema.parse(source);
@@ -277,7 +313,7 @@ export function seedOptionsFromEnv(source: NodeJS.ProcessEnv): SeedOptions {
     owner: {
       name: env.SEED_OWNER_NAME,
       username: env.SEED_OWNER_USERNAME,
-      phone: env.SEED_OWNER_PHONE ?? null,
+      phone: env.SEED_OWNER_PHONE,
       password: env.SEED_OWNER_PASSWORD ?? null,
     },
   };

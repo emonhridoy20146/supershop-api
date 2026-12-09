@@ -147,6 +147,23 @@ describe("seedDatabase", () => {
       expect(assigned).toEqual([{ key: "owner" }]);
     }));
 
+  it("gives an existing owner without a mobile the seed's number, never changing one (D-228)", () =>
+    withRollback(async (tx) => {
+      await seedDatabase(tx, OPTIONS);
+      await tx.update(users).set({ phone: null }).where(eq(users.username, "owner"));
+      const filled = await seedDatabase(tx, OPTIONS);
+      expect(filled).toMatchObject({ ownerCreated: false, ownerPhoneAdded: true });
+      const [owner] = await tx.select().from(users).where(eq(users.username, "owner"));
+      expect(owner?.phone).toBe("01711111111");
+      const other = await seedDatabase(tx, {
+        ...OPTIONS,
+        owner: { ...OPTIONS.owner, phone: "01811111111" },
+      });
+      expect(other.ownerPhoneAdded).toBe(false);
+      const [kept] = await tx.select().from(users).where(eq(users.username, "owner"));
+      expect(kept?.phone).toBe("01711111111");
+    }));
+
   it("uses a supplied owner password without forcing a change", () =>
     withRollback(async (tx) => {
       const result = await seedDatabase(tx, {
@@ -190,6 +207,7 @@ describe("seedDatabase", () => {
         unitsCreated: 0,
         settingsCreated: 0,
         ownerCreated: false,
+        ownerPhoneAdded: false,
         generatedOwnerPassword: null,
       });
       expect({
@@ -310,21 +328,24 @@ describe("seed audit trail", () => {
 });
 
 describe("seedOptionsFromEnv", () => {
-  it("applies defaults", () => {
-    expect(seedOptionsFromEnv({})).toEqual({
+  it("applies defaults, and needs the owner's mobile for the sign-in code (D-228)", () => {
+    expect(seedOptionsFromEnv({ SEED_OWNER_PHONE: "01711111111" })).toEqual({
       businessName: "SuperShop",
       branch: { code: "MN", name: "Main branch" },
       terminal: { code: "W1", name: "Web POS 1" },
-      owner: { name: "Owner", username: "owner", phone: null, password: null },
+      owner: { name: "Owner", username: "owner", phone: "01711111111", password: null },
     });
+    expect(() => seedOptionsFromEnv({})).toThrow("SEED_OWNER_PHONE");
+    expect(() => seedOptionsFromEnv({ SEED_OWNER_PHONE: "" })).toThrow("SEED_OWNER_PHONE");
   });
 
   it("normalises the owner phone and validates the password policy", () => {
     expect(seedOptionsFromEnv({ SEED_OWNER_PHONE: "+880 1712-345678" }).owner.phone).toBe(
       "01712345678",
     );
-    expect(() => seedOptionsFromEnv({ SEED_OWNER_PASSWORD: "1234567890" })).toThrow();
-    expect(() => seedOptionsFromEnv({ SEED_BRANCH_CODE: "main" })).toThrow();
-    expect(seedOptionsFromEnv({ SEED_OWNER_PASSWORD: "" }).owner.password).toBeNull();
+    const phone = { SEED_OWNER_PHONE: "01711111111" };
+    expect(() => seedOptionsFromEnv({ ...phone, SEED_OWNER_PASSWORD: "1234567890" })).toThrow();
+    expect(() => seedOptionsFromEnv({ ...phone, SEED_BRANCH_CODE: "main" })).toThrow();
+    expect(seedOptionsFromEnv({ ...phone, SEED_OWNER_PASSWORD: "" }).owner.password).toBeNull();
   });
 });

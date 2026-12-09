@@ -1,4 +1,4 @@
-import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import {
   BUSINESS_RULES,
   isBdMobile,
@@ -8,9 +8,10 @@ import {
   type SecondStepRequiredDto,
   type SessionClient,
   type SessionDto,
+  type TrustedDeviceDto,
 } from "@supershop/shared";
 import { env } from "../../config/env";
-import { db, type DbOrTx } from "../../db/client";
+import { db, type DbOrTx, type Tx } from "../../db/client";
 import { AppError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import {
@@ -22,6 +23,7 @@ import {
 import type { AuthedContext, RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { summary as businessSummary } from "../org/business.service";
+import { getSetting } from "../org/settings.service";
 import { findCustomer } from "../customers/customers.repository";
 import { sendSms } from "../sms/sms.service";
 import { loadAccess } from "../users/access.service";
@@ -83,17 +85,25 @@ async function findInvestorAccount(identifier: string) {
   return row.investorActive ? row.user : { ...row.user, isActive: false };
 }
 
-/** External portals whose sign-in has a second step by SMS (AUTH-13, FRN-05). */
+/**
+ * Sign-ins with a second step by SMS: the external portals always (AUTH-13, FRN-05), staff of the
+ * roles in `security.staffSecondFactorRoles` (AUTH-03, D-228).
+ */
 type PortalAudience = "supplier" | "investor";
+type SecondStepAudience = PortalAudience | "staff";
 const PORTAL_ACCOUNT: Readonly<
-  Record<PortalAudience, (identifier: string) => ReturnType<typeof findSupplierAccount>>
+  Record<SecondStepAudience, (identifier: string) => ReturnType<typeof findSupplierAccount>>
 > = {
   supplier: findSupplierAccount,
   investor: findInvestorAccount,
+  staff: findStaffAccount,
 };
-const SECOND_STEP_PURPOSE: Readonly<Record<PortalAudience, "supplier_login" | "investor_login">> = {
+const SECOND_STEP_PURPOSE: Readonly<
+  Record<SecondStepAudience, "supplier_login" | "investor_login" | "staff_second_factor">
+> = {
   supplier: "supplier_login",
   investor: "investor_login",
+  staff: "staff_second_factor",
 };
 
 export async function buildMe(
@@ -147,6 +157,8 @@ export interface LoginOutcome {
   readonly me: MeDto;
   readonly token: string;
   readonly expiresAt: Date;
+  /** AUTH-03: a device remembered after the code, for the client to keep and send back. */
+  readonly trustedDevice?: { readonly token: string; readonly expiresAt: Date };
 }
 
 /**
@@ -160,6 +172,8 @@ export async function login(
     password: string;
     client: SessionClient;
     audience?: "staff" | PortalAudience | undefined;
+    /** AUTH-03: a remembered-device token (body for apps, cookie for the browser). */
+    deviceToken?: string | undefined;
   },
 ): Promise<LoginOutcome | SecondStepRequiredDto> {
   const now = new Date();
@@ -227,8 +241,100 @@ export async function login(
   if (user.type === "supplier" || user.type === "investor") {
     return sendSecondStep(context, user, input.identifier, now, user.type);
   }
+  // AUTH-03: owners and managers confirm with a code, unless this device was remembered.
+  if (await needsSecondFactor(user)) {
+    const device = input.deviceToken
+      ? await authRepository.findTrustedDevice(db, user.id, deviceHash(input.deviceToken), now)
+      : undefined;
+    if (!device) return sendSecondStep(context, user, input.identifier, now, "staff");
+    await db.transaction((tx) => authRepository.touchTrustedDevice(tx, device.id, now));
+  }
   const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
   return openSession(context, user, input.client, now, rehashed);
+}
+
+/** AUTH-03: whether the staff account has a role that must confirm sign-in by SMS. */
+async function needsSecondFactor(user: SignInUser): Promise<boolean> {
+  if (user.type !== "staff") return false;
+  const required: readonly string[] = await getSetting("security.staffSecondFactorRoles");
+  if (required.length === 0) return false;
+  const access = await loadAccess(user);
+  return access.roles.some((role) => required.includes(role.key));
+}
+
+/** AUTH-03: the stored form of a remembered-device token (the token itself is never stored). */
+function deviceHash(token: string): string {
+  return createHmac("sha256", env.SESSION_SECRET).update(`trusted-device:${token}`).digest("hex");
+}
+
+const TRUSTED_DEVICE_TOKEN_BYTES = 32;
+const DAY_MS = 86_400_000;
+
+/** AUTH-03: remembers the device the code was entered on; returns the token for the client. */
+async function trustDevice(
+  context: RequestContext,
+  actor: { readonly id: string; readonly roleKeys: readonly string[] },
+  now: Date,
+): Promise<LoginOutcome["trustedDevice"]> {
+  const userId = actor.id;
+  const days = await getSetting("security.trustedDeviceDays");
+  if (days === 0) return undefined;
+  const token = randomBytes(TRUSTED_DEVICE_TOKEN_BYTES).toString("base64url");
+  const expiresAt = new Date(now.getTime() + days * DAY_MS);
+  await db.transaction(async (tx) => {
+    const id = newId();
+    await authRepository.insertTrustedDevice(tx, {
+      id,
+      userId,
+      deviceHash: deviceHash(token),
+      expiresAt,
+    });
+    await audit.record(tx, context, {
+      action: "auth.device_trusted",
+      entityType: "user",
+      entityId: userId,
+      actor,
+      after: { trustedDeviceId: id, expiresAt: expiresAt.toISOString() },
+    });
+  });
+  return { token, expiresAt };
+}
+
+/** AUTH-03: the caller's remembered devices. */
+export async function trustedDevices(context: AuthedContext): Promise<TrustedDeviceDto[]> {
+  const rows = await authRepository.listTrustedDevices(db, context.actor.id, new Date());
+  return rows.map((row) => ({
+    id: row.id,
+    createdAt: row.createdAt.toISOString(),
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt.toISOString(),
+  }));
+}
+
+/** AUTH-03: forgets every device the caller asked to be remembered (audited). */
+export async function forgetTrustedDevices(context: AuthedContext): Promise<{ forgotten: number }> {
+  const forgotten = await db.transaction((tx) =>
+    clearDevices(tx, context, context.actor.id, "asked"),
+  );
+  return { forgotten };
+}
+
+async function clearDevices(
+  tx: Tx,
+  context: RequestContext,
+  userId: string,
+  reason: "asked" | "password_changed" | "signed_out_everywhere",
+): Promise<number> {
+  const forgotten = await authRepository.clearTrustedDevices(tx, userId, new Date());
+  if (forgotten > 0) {
+    await audit.record(tx, context, {
+      action: "auth.trusted_devices_cleared",
+      entityType: "user",
+      entityId: userId,
+      after: { forgotten, reason },
+    });
+  }
+  return forgotten;
 }
 
 export function me(context: AuthedContext): Promise<MeDto> {
@@ -311,6 +417,7 @@ export async function revokeAllSessions(
       entityId: context.actor.id,
       after: { ended: revoked.length, keptCurrent: keepCurrent },
     });
+    await clearDevices(tx, context, context.actor.id, "signed_out_everywhere");
     return revoked.length;
   });
   return { ended, endedCurrent: !keepCurrent };
@@ -355,6 +462,7 @@ export async function changePassword(
       entityId: user.id,
       after: { otherSessionsEnded: ended.length, wasRequired: user.mustChangePassword },
     });
+    await clearDevices(tx, context, user.id, "password_changed");
     return { endedSessions: ended.length };
   });
 }
@@ -435,24 +543,25 @@ const SECOND_STEP_TTL_MINUTES = 5;
 const SECOND_STEP_MAX_ATTEMPTS = 5;
 const WRONG_CODE = "The code is wrong or has expired. Sign in again.";
 
-const SECOND_STEP_HASH_PREFIX: Readonly<Record<PortalAudience, string>> = {
+const SECOND_STEP_HASH_PREFIX: Readonly<Record<SecondStepAudience, string>> = {
   supplier: "supplier-login",
   investor: "investor-login",
+  staff: "staff-login",
 };
 
-function secondStepHash(audience: PortalAudience, phone: string, code: string): string {
+function secondStepHash(audience: SecondStepAudience, phone: string, code: string): string {
   return createHmac("sha256", env.SESSION_SECRET)
     .update(`${SECOND_STEP_HASH_PREFIX[audience]}:${phone}:${code}`)
     .digest("hex");
 }
 
-/** AUTH-13: after the password, a 6-digit code by SMS to the account's own mobile. */
+/** AUTH-13, AUTH-03: after the password, a 6-digit code by SMS to the account's own mobile. */
 async function sendSecondStep(
   context: RequestContext,
   user: SignInUser,
   identifier: string,
   now: Date,
-  audience: PortalAudience,
+  audience: SecondStepAudience,
 ): Promise<SecondStepRequiredDto> {
   const purpose = SECOND_STEP_PURPOSE[audience];
   const phone = user.phone;
@@ -501,13 +610,20 @@ async function sendSecondStep(
     phoneHint: maskPhone(phone),
     expiresAt: expiresAt.toISOString(),
     resendAfterSeconds: 60,
+    rememberDeviceDays: audience === "staff" ? await getSetting("security.trustedDeviceDays") : 0,
   };
 }
 
-/** AUTH-13: the second step of a supplier- or investor-portal sign-in. */
+/** AUTH-13, AUTH-03: the second step of a portal or staff sign-in. */
 export async function verifyLogin(
   context: RequestContext,
-  input: { identifier: string; code: string; client: SessionClient; audience: PortalAudience },
+  input: {
+    identifier: string;
+    code: string;
+    client: SessionClient;
+    audience: SecondStepAudience;
+    rememberDevice: boolean;
+  },
 ): Promise<LoginOutcome> {
   const now = new Date();
   const purpose = SECOND_STEP_PURPOSE[input.audience];
@@ -545,5 +661,9 @@ export async function verifyLogin(
     );
     throw new AppError("UNAUTHENTICATED", WRONG_CODE);
   }
-  return openSession(context, user, input.client, now, null);
+  const opened = await openSession(context, user, input.client, now, null);
+  const remember = input.audience === "staff" && input.rememberDevice;
+  const actor = { id: user.id, roleKeys: opened.me.roles.map((role) => role.key) };
+  const trustedDevice = remember ? await trustDevice(context, actor, now) : undefined;
+  return trustedDevice ? { ...opened, trustedDevice } : opened;
 }

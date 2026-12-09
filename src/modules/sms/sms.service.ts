@@ -414,16 +414,48 @@ export async function updateTemplate(
   return updated;
 }
 
-/** NTF-02, each evening when `sms.ownerDailySummary` is on: the day's figures to every owner. */
+/** RPT-08: from this time (Dhaka) the summary goes even if a shift was left open. */
+const SUMMARY_FALLBACK_MINUTES = 23 * 60 + 45;
+const MINUTE_MS = 60_000;
+
+/**
+ * RPT-08 (D-228): the summary is due once the day's last shift has closed — every shift of the
+ * day, and any left over from earlier days, is closed and at least one was opened — or, failing
+ * that, at 23:45 so the owner always gets it.
+ */
+export function ownerSummaryDue(
+  state: { readonly today: number; readonly open: number },
+  now: Date,
+): boolean {
+  const minutes = (now.getTime() - businessDateStart(businessDateOf(now)).getTime()) / MINUTE_MS;
+  return (state.today > 0 && state.open === 0) || minutes >= SUMMARY_FALLBACK_MINUTES;
+}
+
+/**
+ * NTF-02, RPT-08: when `sms.ownerDailySummary` is on, the day's figures to every owner with a
+ * mobile, after the last shift of the day closes (checked every 15 minutes in the evening); each
+ * owner gets it once a day.
+ */
 export async function sendOwnerDailySummary(
   now = new Date(),
-): Promise<{ sent: number; skipped: number }> {
-  if (!(await getSetting("sms.ownerDailySummary", undefined, db))) return { sent: 0, skipped: 0 };
+): Promise<{ sent: number; skipped: number; waiting: boolean }> {
+  const idle = { sent: 0, skipped: 0, waiting: false };
+  if (!(await getSetting("sms.ownerDailySummary", undefined, db))) return idle;
   const date = businessDateOf(now);
+  if (!ownerSummaryDue(await smsRepository.dayShiftState(db, date), now)) {
+    return { ...idle, waiting: true };
+  }
+  const done = await smsRepository.summarisedOwners(
+    db,
+    businessDateStart(date),
+    businessDateEnd(date),
+  );
+  const owners = (await smsRepository.ownerPhones(db)).filter((owner) => !done.has(owner.id));
+  if (owners.length === 0) return idle;
   const figures = await smsRepository.daySummary(db, date);
   let sent = 0;
   let skipped = 0;
-  for (const owner of await smsRepository.ownerPhones(db)) {
+  for (const owner of owners) {
     const result = await sendSms({
       to: owner.phone,
       template: "owner_daily_summary",
@@ -439,5 +471,5 @@ export async function sendOwnerDailySummary(
     if (result.status === "sent") sent += 1;
     else skipped += 1;
   }
-  return { sent, skipped };
+  return { sent, skipped, waiting: false };
 }

@@ -7,10 +7,9 @@ import {
   otpVerifyBodySchema,
   revokeAllSessionsBodySchema,
   setOwnPinBodySchema,
-  type MeDto,
   type SessionClient,
 } from "@supershop/shared";
-import { Router, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { forbidden } from "../../lib/errors";
 import { authedCtx, ctx } from "../../lib/request-context";
 import { clearSessionCookie, requireAuth } from "../../middleware/auth";
@@ -26,7 +25,13 @@ import {
 import { input, validate } from "../../middleware/validate";
 import * as authService from "./auth.service";
 import * as customerAuth from "./customer-auth.service";
-import { SESSION_COOKIE, sessionCookieOptions } from "./session-tokens";
+import {
+  SESSION_COOKIE,
+  sessionCookieOptions,
+  TRUSTED_DEVICE_COOKIE,
+  TRUSTED_DEVICE_COOKIE_PATH,
+  trustedDeviceCookieOptions,
+} from "./session-tokens";
 
 /**
  * /api/v1/auth — sign-in is public (docs/06-security.md §3); everything else acts only on the
@@ -46,7 +51,8 @@ authRouter.post(
     if (body.client !== "web" && req.get("origin")) {
       throw forbidden("Bearer tokens are issued to the desktop and mobile apps only");
     }
-    const result = await authService.login(ctx(req), body);
+    const deviceToken = body.deviceToken ?? (body.client === "web" ? deviceCookie(req) : undefined);
+    const result = await authService.login(ctx(req), { ...body, deviceToken });
     // AUTH-13: a supplier account gets a code by SMS first; no session yet.
     if ("twoStep" in result) {
       res.json({ data: result });
@@ -56,17 +62,38 @@ authRouter.post(
   },
 );
 
-function sendSession(
-  res: Response,
-  client: SessionClient,
-  result: { me: MeDto; token: string; expiresAt: Date },
-): void {
+/** AUTH-03: the browser's remembered-device cookie, if any. */
+function deviceCookie(req: Request): string | undefined {
+  const cookies: unknown = req.cookies;
+  const value =
+    typeof cookies === "object" && cookies !== null && TRUSTED_DEVICE_COOKIE in cookies
+      ? (cookies as Record<string, unknown>)[TRUSTED_DEVICE_COOKIE]
+      : undefined;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function clearDeviceCookie(res: Response): void {
+  res.clearCookie(TRUSTED_DEVICE_COOKIE, { path: TRUSTED_DEVICE_COOKIE_PATH });
+}
+
+/**
+ * The browser gets httpOnly cookies (session, and a remembered device); the apps get the session
+ * token and the device token (AUTH-03) in the body, to keep in their secure storage.
+ */
+function sendSession(res: Response, client: SessionClient, result: authService.LoginOutcome): void {
+  const device = result.trustedDevice;
   if (client === "web") {
     res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(result.expiresAt));
+    if (device) {
+      res.cookie(TRUSTED_DEVICE_COOKIE, device.token, trustedDeviceCookieOptions(device.expiresAt));
+    }
     res.json({ data: result.me });
     return;
   }
-  res.json({ data: { ...result.me, token: result.token } });
+  const deviceFields = device
+    ? { deviceToken: device.token, deviceExpiresAt: device.expiresAt.toISOString() }
+    : {};
+  res.json({ data: { ...result.me, token: result.token, ...deviceFields } });
 }
 
 // AUTH-13: the second step of a supplier-portal sign-in (public, rate-limited like sign-in).
@@ -138,9 +165,21 @@ authRouter.post(
     const { body } = input(req, revokeAllSchemas);
     const result = await authService.revokeAllSessions(authedCtx(req), body.keepCurrent);
     if (result.endedCurrent) clearSessionCookie(res);
+    clearDeviceCookie(res);
     res.json({ data: { ended: result.ended } });
   },
 );
+
+/** AUTH-03: the caller's remembered devices, and forgetting them all. */
+authRouter.get("/trusted-devices", requireAuth(), async (req, res) => {
+  res.json({ data: await authService.trustedDevices(authedCtx(req)) });
+});
+
+authRouter.delete("/trusted-devices", requireAuth(), async (req, res) => {
+  const result = await authService.forgetTrustedDevices(authedCtx(req));
+  clearDeviceCookie(res);
+  res.json({ data: result });
+});
 
 const revokeSchemas = { params: idParamSchema };
 authRouter.post(
@@ -163,7 +202,9 @@ authRouter.post(
   validate(passwordSchemas),
   async (req, res) => {
     const { body } = input(req, passwordSchemas);
-    res.json({ data: await authService.changePassword(authedCtx(req), body) });
+    const result = await authService.changePassword(authedCtx(req), body);
+    clearDeviceCookie(res);
+    res.json({ data: result });
   },
 );
 

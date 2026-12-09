@@ -32,7 +32,11 @@ import { systemContext } from "../lib/request-context";
 import { sendOwnerDailySummary } from "../modules/sms/sms.service";
 import { takeBackUnpaid } from "../modules/vat/input-credit.service";
 import { applyAutoHolds, refreshAllOverdue } from "../modules/credit/credit-ledger.service";
-import { sendActivitySms, sendMonthlyStatements } from "../modules/credit/credit-notify.service";
+import {
+  sendActivitySms,
+  sendDueReminders,
+  sendMonthlyStatements,
+} from "../modules/credit/credit-notify.service";
 import { chargeDue } from "../modules/credit/mandates.service";
 import { issueLastMonth } from "../modules/credit/month-invoices.service";
 import { expireAllDue } from "../modules/customers/points.service";
@@ -184,6 +188,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "30 9 1 * *",
     retryLimit: 3,
     run: async () => ({ ...(await sendMonthlyStatements()) }),
+  },
+  {
+    name: "credit-due-reminders",
+    label: "Credit due reminders",
+    description:
+      "Texts credit customers the amount due, the due date and their balance before an invoice falls due and while it is overdue (CRD-08).",
+    schedule: "40 10 * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await sendDueReminders()) }),
   },
   {
     name: "credit-month-invoices",
@@ -624,8 +637,9 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
   {
     name: "owner-daily-sms",
     label: "Owner's daily SMS",
-    description: "Sends each owner the day's sales, bills, cash and receivable (NTF-02).",
-    schedule: "5 21 * * *",
+    description:
+      "Sends each owner the day's sales, bills, cash and receivable once the day's last shift has closed, at the latest 23:45 (NTF-02, RPT-08).",
+    schedule: "*/15 18-23 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await sendOwnerDailySummary()) }),
   },

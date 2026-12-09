@@ -152,3 +152,34 @@ export async function daySummary(database: DbOrTx, date: string) {
     receivablePaisa: Number(row?.receivable ?? 0),
   };
 }
+
+/**
+ * RPT-08 (D-228): the day's shifts across every branch — how many were opened for the date and
+ * how many shifts (of the date or earlier) are still open.
+ */
+export async function dayShiftState(
+  database: DbOrTx,
+  date: string,
+): Promise<{ today: number; open: number }> {
+  const result = await database.execute<{ today: number; open: number }>(sql`
+    select
+      (select count(*) from shifts where business_date = ${date}::date)::int as today,
+      (select count(*) from shifts
+        where status = 'open' and business_date <= ${date}::date)::int as open`);
+  const row = result.rows[0];
+  return { today: Number(row?.today ?? 0), open: Number(row?.open ?? 0) };
+}
+
+/** RPT-08: the owners who already got the summary between two instants (one text a day each). */
+export async function summarisedOwners(
+  database: DbOrTx,
+  from: Date,
+  to: Date,
+): Promise<Set<string>> {
+  const result = await database.execute<{ id: string }>(sql`
+    select distinct related_id as id from sms_messages
+    where template = 'owner_daily_summary' and related_type = 'user'
+      and created_at >= ${from.toISOString()}::timestamptz
+      and created_at < ${to.toISOString()}::timestamptz`);
+  return new Set(result.rows.map((row) => String(row.id)));
+}

@@ -41,6 +41,20 @@ export const SESSION_LIFETIMES: Readonly<
 /** `last_seen_at` is written at most this often per session, not on every request. */
 export const SESSION_TOUCH_INTERVAL_MS = 60_000;
 
+/** AUTH-03 (D-228): the browser's remembered-device token, sent only to the sign-in routes. */
+export const TRUSTED_DEVICE_COOKIE = "tdv";
+export const TRUSTED_DEVICE_COOKIE_PATH = "/api/v1/auth";
+
+export function trustedDeviceCookieOptions(expiresAt: Date): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: TRUSTED_DEVICE_COOKIE_PATH,
+    expires: expiresAt,
+  };
+}
+
 export function sessionCookieOptions(expiresAt: Date): CookieOptions {
   return {
     httpOnly: true,
