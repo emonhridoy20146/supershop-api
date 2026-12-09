@@ -1,0 +1,431 @@
+{
+  "_note": "Demo shop for pnpm db:seed:demo (D-248). Prices are paisa (৳1 = 100), VAT included, per piece or per kg. Customer numbers use the 01300 range, which is not issued to people.",
+  "items": [
+    {
+      "name": "Miniket rice (loose)",
+      "aisle": "Rice and grains",
+      "unit": "kg",
+      "price": 7800,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Nazirshail rice (loose)",
+      "aisle": "Rice and grains",
+      "unit": "kg",
+      "price": 8600,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Chinigura aromatic rice 1 kg",
+      "aisle": "Rice and grains",
+      "unit": "pc",
+      "price": 16500,
+      "mrp": 16500,
+      "exempt": true
+    },
+    {
+      "name": "Atta (whole wheat flour) 2 kg",
+      "aisle": "Rice and grains",
+      "unit": "pc",
+      "price": 13000,
+      "mrp": 13000,
+      "exempt": true
+    },
+    {
+      "name": "Maida (white flour) 1 kg",
+      "aisle": "Rice and grains",
+      "unit": "pc",
+      "price": 7500,
+      "mrp": 7500,
+      "exempt": true
+    },
+    {
+      "name": "Flattened rice (chira) 500 g",
+      "aisle": "Rice and grains",
+      "unit": "pc",
+      "price": 5500,
+      "mrp": 5500,
+      "exempt": true
+    },
+    {
+      "name": "Red lentils (masoor, loose)",
+      "aisle": "Pulses",
+      "unit": "kg",
+      "price": 11000,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Mung dal 1 kg",
+      "aisle": "Pulses",
+      "unit": "pc",
+      "price": 16000,
+      "mrp": 16000,
+      "exempt": true
+    },
+    {
+      "name": "Chickpeas (boot) 1 kg",
+      "aisle": "Pulses",
+      "unit": "pc",
+      "price": 12500,
+      "mrp": 12500,
+      "exempt": true
+    },
+    {
+      "name": "Soybean oil 1 L",
+      "aisle": "Oil and ghee",
+      "unit": "pc",
+      "price": 18500,
+      "mrp": 18500,
+      "exempt": false
+    },
+    {
+      "name": "Soybean oil 5 L",
+      "aisle": "Oil and ghee",
+      "unit": "pc",
+      "price": 89500,
+      "mrp": 89500,
+      "exempt": false
+    },
+    {
+      "name": "Mustard oil 500 ml",
+      "aisle": "Oil and ghee",
+      "unit": "pc",
+      "price": 15500,
+      "mrp": 15500,
+      "exempt": false
+    },
+    {
+      "name": "Ghee 200 g",
+      "aisle": "Oil and ghee",
+      "unit": "pc",
+      "price": 38000,
+      "mrp": 38000,
+      "exempt": false
+    },
+    {
+      "name": "Sugar 1 kg",
+      "aisle": "Sugar and salt",
+      "unit": "pc",
+      "price": 13500,
+      "mrp": 13500,
+      "exempt": false
+    },
+    {
+      "name": "Iodised salt 1 kg",
+      "aisle": "Sugar and salt",
+      "unit": "pc",
+      "price": 4200,
+      "mrp": 4200,
+      "exempt": false
+    },
+    {
+      "name": "Turmeric powder 100 g",
+      "aisle": "Spices",
+      "unit": "pc",
+      "price": 6000,
+      "mrp": 6000,
+      "exempt": false
+    },
+    {
+      "name": "Chilli powder 100 g",
+      "aisle": "Spices",
+      "unit": "pc",
+      "price": 6500,
+      "mrp": 6500,
+      "exempt": false
+    },
+    {
+      "name": "Coriander powder 100 g",
+      "aisle": "Spices",
+      "unit": "pc",
+      "price": 4500,
+      "mrp": 4500,
+      "exempt": false
+    },
+    {
+      "name": "Cumin powder 50 g",
+      "aisle": "Spices",
+      "unit": "pc",
+      "price": 6000,
+      "mrp": 6000,
+      "exempt": false
+    },
+    {
+      "name": "Garam masala 50 g",
+      "aisle": "Spices",
+      "unit": "pc",
+      "price": 7000,
+      "mrp": 7000,
+      "exempt": false
+    },
+    {
+      "name": "Potatoes",
+      "aisle": "Fresh vegetables",
+      "unit": "kg",
+      "price": 4500,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Onions (local)",
+      "aisle": "Fresh vegetables",
+      "unit": "kg",
+      "price": 9500,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Garlic",
+      "aisle": "Fresh vegetables",
+      "unit": "kg",
+      "price": 22000,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Ginger",
+      "aisle": "Fresh vegetables",
+      "unit": "kg",
+      "price": 24000,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Green chillies",
+      "aisle": "Fresh vegetables",
+      "unit": "kg",
+      "price": 12000,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Farm eggs (dozen)",
+      "aisle": "Dairy and eggs",
+      "unit": "pc",
+      "price": 15000,
+      "mrp": null,
+      "exempt": true
+    },
+    {
+      "name": "Pasteurised milk 1 L",
+      "aisle": "Dairy and eggs",
+      "unit": "pc",
+      "price": 9500,
+      "mrp": 9500,
+      "exempt": true
+    },
+    {
+      "name": "Full-cream milk powder 500 g",
+      "aisle": "Dairy and eggs",
+      "unit": "pc",
+      "price": 46000,
+      "mrp": 46000,
+      "exempt": false
+    },
+    {
+      "name": "Sweet yoghurt (doi) 500 g",
+      "aisle": "Dairy and eggs",
+      "unit": "pc",
+      "price": 13000,
+      "mrp": 13000,
+      "exempt": false
+    },
+    {
+      "name": "Black tea 400 g",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 22000,
+      "mrp": 22000,
+      "exempt": false
+    },
+    {
+      "name": "Instant coffee 50 g",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 29000,
+      "mrp": 29000,
+      "exempt": false
+    },
+    {
+      "name": "Mineral water 500 ml",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 2000,
+      "mrp": 2000,
+      "exempt": false
+    },
+    {
+      "name": "Mineral water 1.5 L",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 3500,
+      "mrp": 3500,
+      "exempt": false
+    },
+    {
+      "name": "Mango juice 250 ml",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 3000,
+      "mrp": 3000,
+      "exempt": false
+    },
+    {
+      "name": "Cola 1 L",
+      "aisle": "Tea and drinks",
+      "unit": "pc",
+      "price": 8000,
+      "mrp": 8000,
+      "exempt": false
+    },
+    {
+      "name": "Instant noodles (pack of 8)",
+      "aisle": "Snacks",
+      "unit": "pc",
+      "price": 18000,
+      "mrp": 18000,
+      "exempt": false
+    },
+    {
+      "name": "Cream biscuits 150 g",
+      "aisle": "Snacks",
+      "unit": "pc",
+      "price": 4000,
+      "mrp": 4000,
+      "exempt": false
+    },
+    {
+      "name": "Toast biscuits 300 g",
+      "aisle": "Snacks",
+      "unit": "pc",
+      "price": 9000,
+      "mrp": 9000,
+      "exempt": false
+    },
+    {
+      "name": "Potato chips 50 g",
+      "aisle": "Snacks",
+      "unit": "pc",
+      "price": 3000,
+      "mrp": 3000,
+      "exempt": false
+    },
+    {
+      "name": "Chanachur 250 g",
+      "aisle": "Snacks",
+      "unit": "pc",
+      "price": 6500,
+      "mrp": 6500,
+      "exempt": false
+    },
+    {
+      "name": "Bath soap 100 g",
+      "aisle": "Personal care",
+      "unit": "pc",
+      "price": 5500,
+      "mrp": 5500,
+      "exempt": false
+    },
+    {
+      "name": "Shampoo 180 ml",
+      "aisle": "Personal care",
+      "unit": "pc",
+      "price": 32000,
+      "mrp": 32000,
+      "exempt": false
+    },
+    {
+      "name": "Toothpaste 100 g",
+      "aisle": "Personal care",
+      "unit": "pc",
+      "price": 12000,
+      "mrp": 12000,
+      "exempt": false
+    },
+    {
+      "name": "Toothbrush",
+      "aisle": "Personal care",
+      "unit": "pc",
+      "price": 6000,
+      "mrp": 6000,
+      "exempt": false
+    },
+    {
+      "name": "Coconut hair oil 200 ml",
+      "aisle": "Personal care",
+      "unit": "pc",
+      "price": 17000,
+      "mrp": 17000,
+      "exempt": false
+    },
+    {
+      "name": "Washing powder 1 kg",
+      "aisle": "Household",
+      "unit": "pc",
+      "price": 21000,
+      "mrp": 21000,
+      "exempt": false
+    },
+    {
+      "name": "Dishwashing bar 300 g",
+      "aisle": "Household",
+      "unit": "pc",
+      "price": 3500,
+      "mrp": 3500,
+      "exempt": false
+    },
+    {
+      "name": "Floor cleaner 1 L",
+      "aisle": "Household",
+      "unit": "pc",
+      "price": 19500,
+      "mrp": 19500,
+      "exempt": false
+    },
+    {
+      "name": "Mosquito coil (10)",
+      "aisle": "Household",
+      "unit": "pc",
+      "price": 9000,
+      "mrp": 9000,
+      "exempt": false
+    },
+    {
+      "name": "Toilet tissue (4 rolls)",
+      "aisle": "Household",
+      "unit": "pc",
+      "price": 15000,
+      "mrp": 15000,
+      "exempt": false
+    }
+  ],
+  "customers": [
+    "Abdul Karim",
+    "Rahima Begum",
+    "Mohammad Hasan",
+    "Fatema Khatun",
+    "Jahangir Alam",
+    "Nasrin Akter",
+    "Shafiqul Islam",
+    "Taslima Sultana",
+    "Rafiqul Haque",
+    "Ayesha Siddika",
+    "Kamrul Hasan",
+    "Shirin Akhter",
+    "Mizanur Rahman",
+    "Rokeya Parvin",
+    "Habibur Rahman",
+    "Salma Khatun",
+    "Anwar Hossain",
+    "Momena Begum",
+    "Delwar Hossain",
+    "Sharmin Sultana",
+    "Golam Mostafa",
+    "Parvin Akter",
+    "Nurul Amin",
+    "Jesmin Nahar"
+  ]
+}
