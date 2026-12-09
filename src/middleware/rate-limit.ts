@@ -244,6 +244,14 @@ export const payLinkUserLimiter = limiter({
   message: "Too many payment links sent. Try again later.",
 });
 
+/** AIA-01 (D-226): questions to the staff assistant — 10 a minute per user. */
+export const assistantAskLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `assistant:user:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many questions at once. Wait a minute and ask again.",
+});
+
 /** Provider webhooks (WhatsApp delivery reports and replies): 600 a minute per address. */
 export const webhookLimiter = limiter({
   windowMs: MINUTE,

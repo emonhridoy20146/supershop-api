@@ -10,6 +10,7 @@ import {
   type AnalyticsQuery,
 } from "@supershop/shared";
 import { sql, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "../../db/client";
 import { inBranches, rowsOf, type SqlRow } from "../reports/report-kit";
 
@@ -169,11 +170,14 @@ export interface AnalyticsQueryRows {
 const dimensionAlias = (index: number, part: "id" | "label") => sql.raw(`d${index}_${part}`);
 const measureAlias = (index: number) => sql.raw(`m${index}`);
 
-export async function runQuery(
-  database: DbOrTx,
-  query: AnalyticsQuery,
-  scope: { readonly branchIds: readonly string[] | "all"; readonly to: string },
-): Promise<AnalyticsQueryRows> {
+interface BuiltQuery {
+  readonly rows: SQL;
+  readonly totals: SQL;
+}
+
+type QueryScope = { readonly branchIds: readonly string[] | "all"; readonly to: string };
+
+function buildQuery(query: AnalyticsQuery, scope: QueryScope): BuiltQuery {
   const dimensions = query.dimensions.map((key) => DIMENSIONS[key]);
   const measureTable = MEASURES[query.dataset];
   const measures = query.measures.map((key) => measureTable[key] ?? sql`null`);
@@ -209,27 +213,51 @@ export async function runQuery(
   order.push(...dimensions.map((dimension) => sql`${dimension.order} asc`));
   order.push(...dimensions.map((dimension) => sql`${dimension.id} asc nulls last`));
 
-  const rows = await rowsOf(
-    database,
-    sql`
+  const rows = sql`
     select ${sql.join([...dimensionColumns, ...measureColumns], sql`, `)},
       count(*) over () as total_rows
     from ${SOURCES[query.dataset]}
     where ${sql.join(where, sql` and `)}
     ${groupBy.length > 0 ? sql`group by ${sql.join(groupBy, sql`, `)}` : sql``}
     ${order.length > 0 ? sql`order by ${sql.join(order, sql`, `)}` : sql``}
-    limit ${query.limit}`,
-  );
+    limit ${query.limit}`;
 
   // Totals over every matching row; stock totals are the position on the period's last day.
   const totalWhere =
     query.dataset === "stock" ? [...where, sql`f.business_date = ${scope.to}::date`] : where;
-  const [totals] = await rowsOf(
-    database,
-    sql`
+  const totals = sql`
     select ${sql.join(measureColumns, sql`, `)}
     from ${SOURCES[query.dataset]}
-    where ${sql.join(totalWhere, sql` and `)}`,
-  );
+    where ${sql.join(totalWhere, sql` and `)}`;
+  return { rows, totals };
+}
+
+export async function runQuery(
+  database: DbOrTx,
+  query: AnalyticsQuery,
+  scope: QueryScope,
+): Promise<AnalyticsQueryRows> {
+  const built = buildQuery(query, scope);
+  const rows = await rowsOf(database, built.rows);
+  const [totals] = await rowsOf(database, built.totals);
   return { rows, totals: totals ?? null };
+}
+
+const dialect = new PgDialect();
+
+/**
+ * AIA-02 (D-226): the statement `runQuery` sends for its rows, as text with numbered parameters,
+ * so an answer can show exactly what ran.
+ */
+export function querySqlText(
+  query: AnalyticsQuery,
+  scope: QueryScope,
+): { readonly sql: string; readonly params: string[] } {
+  const compiled = dialect.sqlToQuery(buildQuery(query, scope).rows);
+  const text = compiled.sql
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
+  return { sql: text, params: compiled.params.map((value) => String(value)) };
 }

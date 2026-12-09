@@ -158,6 +158,13 @@ const schema = z.object({
   BARIKOI_API_KEY: blankIsUnset(z.string().min(1).optional()),
   /** INT-15 (D-216): reads addresses into admin levels; works beside either map service. */
   GEOCODER_MODE: z.enum(["none", "fake", "barikoi"]).default("none"),
+  /**
+   * AIA-01, 02 (D-226): the staff assistant. `anthropic` calls the Claude API from this server
+   * only (D-026); the key never reaches a client. `none` = the assistant is unavailable.
+   */
+  AI_PROVIDER: z.enum(["none", "anthropic"]).default("none"),
+  ANTHROPIC_API_KEY: blankIsUnset(z.string().min(1).optional()),
+  AI_MODEL: z.string().min(1).default("claude-opus-5-5"),
 });
 
 const REQUIRED_FOR: readonly {
@@ -176,7 +183,8 @@ const REQUIRED_FOR: readonly {
     | "PAPERFLY_MODE"
     | "ECOURIER_MODE"
     | "MAPS_MODE"
-    | "GEOCODER_MODE";
+    | "GEOCODER_MODE"
+    | "AI_PROVIDER";
   readonly value: string;
   readonly needs: readonly (keyof z.infer<typeof schema>)[];
 }[] = [
@@ -273,6 +281,7 @@ const REQUIRED_FOR: readonly {
   { key: "MAPS_MODE", value: "google", needs: ["GOOGLE_MAPS_API_KEY"] },
   { key: "MAPS_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
   { key: "GEOCODER_MODE", value: "barikoi", needs: ["BARIKOI_API_KEY"] },
+  { key: "AI_PROVIDER", value: "anthropic", needs: ["ANTHROPIC_API_KEY"] },
 ];
 
 const checked = schema.superRefine((value, ctx) => {

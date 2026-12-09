@@ -25,7 +25,7 @@ import type { Actor, AuthedContext, RequestContext } from "../../lib/request-con
 import * as audit from "../audit/audit.service";
 import { getSetting } from "../org/settings.service";
 import { tableXlsx } from "../reports/report-export";
-import { runQuery } from "./analytics-query.repository";
+import { querySqlText, runQuery } from "./analytics-query.repository";
 import * as store from "./fact-refresh.repository";
 
 // Reporting store -------------------------------------------------------------------------------
@@ -152,14 +152,31 @@ function branchScope(actor: Actor, query: AnalyticsQuery): readonly string[] | "
 const cell = (value: unknown): number | null =>
   value === null || value === undefined ? null : Number(value);
 
+/** Stock is a position: never ask for a day the store has not closed yet. */
+function periodEnd(query: AnalyticsQuery, refreshedThrough: string | null): string {
+  return query.dataset === "stock" && refreshedThrough && refreshedThrough < query.to
+    ? refreshedThrough
+    : query.to;
+}
+
+/**
+ * AIA-02 (D-226): a question with the SQL that answered it. The same checks and scope as the
+ * workspace; an empty period ran nothing, so its SQL is the statement it would have sent.
+ */
+export async function askWithSql(
+  actor: Actor,
+  query: AnalyticsQuery,
+): Promise<{ result: AnalyticsResultDto; sql: string; params: string[] }> {
+  const result = await ask(actor, query);
+  const to = periodEnd(query, result.refreshedThrough);
+  const text = querySqlText(query, { branchIds: branchScope(actor, query), to });
+  return { result, sql: text.sql, params: text.params };
+}
+
 export async function ask(actor: Actor, query: AnalyticsQuery): Promise<AnalyticsResultDto> {
   assertCanAsk(actor, query);
   const { refreshedThrough } = await store.storeStatus(db);
-  // Stock is a position: never ask for a day the store has not closed yet.
-  const to =
-    query.dataset === "stock" && refreshedThrough && refreshedThrough < query.to
-      ? refreshedThrough
-      : query.to;
+  const to = periodEnd(query, refreshedThrough);
   const measures = query.measures.map((key) => {
     const definition = measureDefinition(query.dataset, key);
     return { key, label: definition?.label ?? key, kind: definition?.kind ?? "int" };
