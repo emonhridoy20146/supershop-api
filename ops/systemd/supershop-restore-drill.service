@@ -1,0 +1,9 @@
+# D-245: on the isolated drill server only.
+[Unit]
+Description=SuperShop monthly restore drill (point-in-time restore from the off-site repository)
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/opt/supershop/restore-drill.sh --repo 2
+TimeoutStartSec=5h

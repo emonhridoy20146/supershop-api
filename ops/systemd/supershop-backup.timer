@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily SuperShop database backup, 02:30 Asia/Dhaka
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Dhaka
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

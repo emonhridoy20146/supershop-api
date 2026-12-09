@@ -90,6 +90,29 @@ export async function databaseFacts(database: DbOrTx): Promise<{ sizeBytes: numb
   return { sizeBytes: Number(result.rows[0]?.size ?? 0) };
 }
 
+export interface WalArchiveState {
+  readonly lastArchivedAt: Date | null;
+  readonly lastFailedAt: Date | null;
+}
+
+/** OPS-07 (D-245): the WAL archiver's last success and failure; null when archiving is off. */
+export async function walArchiveState(database: DbOrTx): Promise<WalArchiveState | null> {
+  const result = await database.execute<{
+    archiving: boolean;
+    last_archived: string | null;
+    last_failed: string | null;
+  }>(sql`
+    select current_setting('archive_mode') <> 'off' as archiving,
+      last_archived_time::text as last_archived, last_failed_time::text as last_failed
+    from pg_stat_archiver`);
+  const row = result.rows[0];
+  if (!row?.archiving) return null;
+  return {
+    lastArchivedAt: row.last_archived ? new Date(row.last_archived) : null,
+    lastFailedAt: row.last_failed ? new Date(row.last_failed) : null,
+  };
+}
+
 /** The migration journal; null when this database role may not read it. */
 export async function migrationJournal(
   database: DbOrTx,
@@ -270,7 +293,8 @@ export async function tablespaceExists(database: DbOrTx, name: string): Promise<
 
 /**
  * Moves a partition and its indexes to a tablespace (names come from the catalogue and the
- * validated `ARCHIVE_TABLESPACE`). Waits at most `lockTimeoutMs` for the partition's lock.
+ * validated `ARCHIVE_TABLESPACE`). Waits at most `lockTimeoutMs` for the partition's lock. The
+ * runtime role owns no table, so `archive_partition()` does the move as the owner (D-245).
  */
 export async function moveToTablespace(
   database: DbOrTx,
@@ -280,18 +304,6 @@ export async function moveToTablespace(
 ): Promise<void> {
   await database.execute(sql.raw(`set local lock_timeout = ${Math.trunc(lockTimeoutMs)}`));
   await database.execute(
-    sql`alter table ${sql.identifier(partition)} set tablespace ${sql.identifier(tablespace)}`,
-  );
-  const indexes = await database.execute<{ name: string }>(
-    sql`select index_class.relname as name from pg_index idx
-      join pg_class index_class on index_class.oid = idx.indexrelid
-      where idx.indrelid = ${partition}::regclass`,
-  );
-  await Promise.all(
-    indexes.rows.map((index) =>
-      database.execute(
-        sql`alter index ${sql.identifier(index.name)} set tablespace ${sql.identifier(tablespace)}`,
-      ),
-    ),
+    sql`select archive_partition(${partition}::regclass, ${tablespace}::name)`,
   );
 }

@@ -1,0 +1,27 @@
+# D-245: the edge of the app server: Caddy, shared by both colours. Started once:
+#   docker network create supershop
+#   docker compose -p supershop-edge -f compose.edge.yml --env-file /etc/supershop/edge.env up -d
+name: supershop-edge
+services:
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in edge.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in edge.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/supershop/caddy:/etc/caddy/live:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [supershop]
+networks:
+  supershop:
+    external: true
+volumes:
+  caddy_data:
+  caddy_config:

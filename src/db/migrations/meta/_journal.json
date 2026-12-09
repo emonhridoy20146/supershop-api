@@ -1233,6 +1233,13 @@
       "when": 1796819211753,
       "tag": "0175_sealed_customer_data",
       "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1796822973759,
+      "tag": "0176_runtime_role_definer",
+      "breakpoints": true
     }
   ]
 }

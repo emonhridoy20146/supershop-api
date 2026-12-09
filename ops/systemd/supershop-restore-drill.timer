@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly SuperShop restore drill, the 2nd Saturday at 10:00 Asia/Dhaka
+
+[Timer]
+OnCalendar=Sat *-*-08..14 10:00:00 Asia/Dhaka
+Persistent=true
+
+[Install]
+WantedBy=timers.target

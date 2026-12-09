@@ -37,3 +37,31 @@ describe("environment (D-227 sign-in budget for test runs)", () => {
     ).toEqual([]);
   });
 });
+
+describe("environment (D-245 file storage)", () => {
+  const s3 = {
+    STORAGE_DRIVER: "s3",
+    S3_BUCKET: "supershop-files",
+    S3_ACCESS_KEY_ID: "key-id",
+    S3_SECRET_ACCESS_KEY: "secret",
+  };
+
+  it("needs the bucket and both keys for the s3 driver", () => {
+    for (const key of ["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"]) {
+      expect(issuesOn({ ...s3, [key]: undefined }, key)).not.toEqual([]);
+    }
+    const parsed = envSchema.parse({ ...process.env, ...s3 });
+    expect(parsed.S3_FORCE_PATH_STYLE).toBe(true);
+    expect(parsed.S3_SERVER_SIDE_ENCRYPTION).toBe("AES256");
+    expect(envSchema.parse({ ...process.env, ...s3, S3_FORCE_PATH_STYLE: "false" })).toMatchObject({
+      S3_FORCE_PATH_STYLE: false,
+    });
+  });
+
+  it("refuses local disk storage in production", () => {
+    expect(
+      issuesOn({ NODE_ENV: "production", STORAGE_DRIVER: "local" }, "STORAGE_DRIVER"),
+    ).not.toEqual([]);
+    expect(issuesOn({ NODE_ENV: "production", ...s3 }, "STORAGE_DRIVER")).toEqual([]);
+  });
+});

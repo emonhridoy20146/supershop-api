@@ -1,0 +1,74 @@
+# D-245: one colour (blue or green) of the app: API, worker and web. deploy.sh starts the new
+# colour next to the live one, moves Caddy to it, then stops the old one:
+#   COLOR=green API_IMAGE=… WEB_IMAGE=… docker compose -p supershop-green -f compose.app.yml up -d
+# Secrets come from /etc/supershop/*.env (mode 600, filled from the secret store).
+services:
+  api:
+    image: ${API_IMAGE:?set API_IMAGE}
+    restart: unless-stopped
+    env_file: /etc/supershop/api.env
+    volumes: &db_ca
+      - /etc/supershop/db-ca.crt:/etc/supershop/db-ca.crt:ro
+    environment:
+      API_PORT: "4000"
+      APP_VERSION: ${RELEASE:-}
+    stop_signal: SIGTERM
+    stop_grace_period: 40s
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks:
+      supershop:
+        aliases: ["api-${COLOR:?set COLOR}"]
+    logging: &logging
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  worker:
+    image: ${API_IMAGE}
+    restart: unless-stopped
+    env_file: /etc/supershop/api.env
+    volumes: *db_ca
+    command: ["node", "dist/worker.js"]
+    environment:
+      APP_VERSION: ${RELEASE:-}
+    stop_grace_period: 120s
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [supershop]
+    logging: *logging
+
+  web:
+    image: ${WEB_IMAGE:?set WEB_IMAGE}
+    restart: unless-stopped
+    env_file: /etc/supershop/web.env
+    stop_grace_period: 30s
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks:
+      supershop:
+        aliases: ["web-${COLOR}"]
+    logging: *logging
+
+  # The migration step: as the table owner, before the new colour starts (profile: never up -d).
+  migrate:
+    image: ${API_IMAGE}
+    profiles: [migrate]
+    # api.env first, then the owner's DATABASE_URL and DATABASE_APP_ROLE over it.
+    env_file: [/etc/supershop/api.env, /etc/supershop/migrate.env]
+    volumes: *db_ca
+    command: ["node", "dist/ops-cli.js", "migrate"]
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [supershop]
+
+networks:
+  supershop:
+    external: true

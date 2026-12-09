@@ -1,0 +1,33 @@
+# D-245: the edge on the app server. HTTPS certificates are automatic (ACME); /api goes to the
+# live API colour, everything else to the live web colour. deploy.sh rewrites
+# /etc/caddy/live/upstreams.caddy and reloads; Caddy keeps in-flight requests while it switches.
+{
+	email {$ACME_EMAIL}
+	servers {
+		# The real client address for rate limits and audit (the API trusts one proxy hop).
+		trusted_proxies static private_ranges
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+{$SITE_DOMAIN} {
+	import security_headers
+	encode zstd gzip
+	# Uploads are limited by the API per route; this is the outer bound.
+	request_body {
+		max_size 25MB
+	}
+	import /etc/caddy/live/upstreams.caddy
+	log {
+		output stdout
+		format json
+	}
+}

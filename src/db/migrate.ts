@@ -3,6 +3,9 @@ import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { PgBoss } from "pg-boss";
+import { QUEUE_SCHEMA } from "../jobs/queue-schema";
+import { grantRuntimeRole } from "./grants";
 import { syncCatalogue } from "./permission-catalogue";
 import * as schema from "./schema/index";
 import {
@@ -45,8 +48,29 @@ async function sealLegacyIfAny(database: NodePgDatabase<typeof schema>): Promise
   await database.transaction((tx) => sealLegacyColumns(tx));
 }
 
-/** Applies pending migrations (each run is one transaction), then tops up partitions. */
-export async function runMigrations(connectionString: string): Promise<void> {
+/**
+ * Installs or upgrades pg-boss's own schema, as the owner (D-245): the API and worker start it
+ * with `migrate: false` in production. The queues themselves are rows the API creates.
+ */
+export async function installQueueSchema(connectionString: string): Promise<void> {
+  const boss = new PgBoss({
+    connectionString,
+    schema: QUEUE_SCHEMA,
+    application_name: "supershop-migrate",
+    supervise: false,
+    schedule: false,
+    migrate: true,
+  });
+  boss.on("error", (error: unknown) => console.error("Queue schema:", error));
+  await boss.start();
+  await boss.stop({ graceful: false });
+}
+
+/**
+ * Applies pending migrations (each run is one transaction), then tops up partitions. With a
+ * runtime role (D-245: `DATABASE_APP_ROLE`), gives it its rights on the tables as they now are.
+ */
+export async function runMigrations(connectionString: string, runtimeRole?: string): Promise<void> {
   const pool = new pg.Pool({ connectionString, max: 1, application_name: "supershop-migrate" });
   try {
     const database = drizzle(pool, { schema, casing: "snake_case" });
@@ -55,6 +79,8 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // New permission keys and system roles of this release (seed does the same).
     await database.transaction((tx) => syncCatalogue(tx));
     await sealLegacyIfAny(database);
+    await installQueueSchema(connectionString);
+    if (runtimeRole) await database.transaction((tx) => grantRuntimeRole(tx, runtimeRole));
   } finally {
     await pool.end();
   }
@@ -68,7 +94,7 @@ if (invokedDirectly) {
     console.error("DATABASE_URL is not set");
     process.exit(1);
   }
-  runMigrations(url).then(
+  runMigrations(url, process.env.DATABASE_APP_ROLE || undefined).then(
     () => console.warn("Migrations applied."),
     (error: unknown) => {
       console.error("Migration failed:", error);

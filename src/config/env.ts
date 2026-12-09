@@ -39,9 +39,26 @@ const schema = z.object({
         .filter(Boolean),
     ),
   SESSION_SECRET: z.string().min(32),
-  /** Where uploaded files live (local driver). Production storage arrives with task 8.6. */
-  STORAGE_DRIVER: z.enum(["local"]).default("local"),
+  /**
+   * Where uploaded files live (D-037, D-245): `local` disk (development, tests) or an
+   * S3-compatible bucket (`s3`, required in production). The bucket stays private: every file,
+   * public ones too, is served through the API.
+   */
+  STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
   STORAGE_DIR: z.string().min(1).default("./storage"),
+  /** The S3-compatible service; unset = Amazon S3 itself. */
+  S3_ENDPOINT: blankIsUnset(z.url().optional()),
+  S3_REGION: z.string().trim().min(1).default("us-east-1"),
+  S3_BUCKET: blankIsUnset(z.string().trim().min(3).max(63).optional()),
+  S3_ACCESS_KEY_ID: blankIsUnset(z.string().min(1).optional()),
+  S3_SECRET_ACCESS_KEY: blankIsUnset(z.string().min(1).optional()),
+  /** Most S3-compatible services want `bucket` in the path, not the host name. */
+  S3_FORCE_PATH_STYLE: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((value) => value === "true"),
+  /** Encryption at rest by the storage service; `none` only for a service that refuses it. */
+  S3_SERVER_SIDE_ENCRYPTION: z.enum(["AES256", "none"]).default("AES256"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   /** Where customers open links sent to them (receipt links in SMS). */
   PUBLIC_WEB_URL: z.url().default("http://localhost:3000"),
@@ -404,6 +421,18 @@ export const envSchema = schema.superRefine((value, ctx) => {
       code: "custom",
       path: ["OTP_IP_HOURLY_LIMIT"],
       message: "the test-run sign-in budget is refused in production: unset it",
+    });
+  }
+  if (value.STORAGE_DRIVER === "s3") {
+    for (const key of ["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"] as const) {
+      if (!value[key]) ctx.addIssue({ code: "custom", path: [key], message: "required for s3" });
+    }
+  }
+  if (value.NODE_ENV === "production" && value.STORAGE_DRIVER === "local") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["STORAGE_DRIVER"],
+      message: "production keeps files in an S3-compatible bucket (s3), not on one server's disk",
     });
   }
   if (value.NODE_ENV === "production" && value.SMS_PROVIDER === "log") {

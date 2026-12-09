@@ -6,6 +6,7 @@
 import { PgBoss } from "pg-boss";
 import { env } from "../config/env";
 import { JOB_DEFINITIONS } from "./definitions";
+import { QUEUE_SCHEMA } from "./queue-schema";
 
 export const DEAD_LETTER_QUEUE = "dead-letter";
 export const JOB_TIME_ZONE = "Asia/Dhaka";
@@ -19,8 +20,11 @@ export function getBoss(options: { worker?: boolean } = {}): Promise<PgBoss> {
   if (!starting) {
     const instance = new PgBoss({
       connectionString: env.DATABASE_URL,
-      schema: "pgboss",
+      schema: QUEUE_SCHEMA,
       application_name: options.worker ? "supershop-worker" : "supershop-api",
+      // D-245: in production the migration step installs and upgrades the queue schema; the
+      // runtime role may not change it, so the API and worker only check its version.
+      migrate: env.NODE_ENV !== "production",
       schedule: options.worker === true,
       supervise: options.worker === true,
     });

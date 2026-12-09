@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly SuperShop full backup, the 1st at 03:30 Asia/Dhaka
+
+[Timer]
+OnCalendar=*-*-01 03:30:00 Asia/Dhaka
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -34,6 +34,11 @@ export function backupRunFromArgs(args: readonly string[]): BackupRunInput {
   });
 }
 
+/** One run sent as JSON (`{ "kind", "status", "startedAt", "finishedAt", … }`). */
+export function backupRunFromJson(text: string): BackupRunInput {
+  return backupRunInputSchema.parse(JSON.parse(text) as unknown);
+}
+
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (invokedDirectly) {

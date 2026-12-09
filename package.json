@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",
+    "@aws-sdk/client-s3": "^3.1187.0",
     "@sentry/node": "^11.24.0",
     "@supershop/shared": "file:../shared",
     "argon2": "^0.45.2",

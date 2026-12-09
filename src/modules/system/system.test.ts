@@ -8,7 +8,7 @@ import { auditLog, notifications, suppliers, terminals } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch } from "../../test/builders";
-import { backupRunFromArgs } from "../../db/record-backup";
+import { backupRunFromArgs, backupRunFromJson } from "../../db/record-backup";
 import { actor } from "../inventory/doc-test-helpers";
 import { healthLevel, healthProblems, recordBackup, terminalState } from "./health.service";
 
@@ -83,6 +83,19 @@ describe("health rules (ADM-05, D-230)", () => {
     ).toEqual(["backup_failed", "backup_stale"]);
   });
 
+  it("raises a critical problem while WAL archiving fails (OPS-07, D-245)", () => {
+    const codes = (walArchive: { lastArchivedAt: Date | null; lastFailedAt: Date | null }) =>
+      healthProblems({ ...healthy, walArchive }, limits).map((item) => item.code);
+    expect(codes({ lastArchivedAt: minutesAgo(1), lastFailedAt: null })).toEqual([]);
+    expect(codes({ lastArchivedAt: minutesAgo(1), lastFailedAt: minutesAgo(30) })).toEqual([]);
+    expect(codes({ lastArchivedAt: minutesAgo(30), lastFailedAt: minutesAgo(1) })).toEqual([
+      "wal_archiving_failed",
+    ]);
+    expect(codes({ lastArchivedAt: null, lastFailedAt: minutesAgo(1) })).toEqual([
+      "wal_archiving_failed",
+    ]);
+  });
+
   it("reads a till as online, offline or never seen, and a desktop till as behind on sync", () => {
     expect(terminalState({ type: "web", lastSeenAt: null, lastSyncAt: null }, now, limits)).toEqual(
       {
@@ -129,6 +142,22 @@ describe("backup log (ADM-04/05, D-230)", () => {
       ]),
     ).toThrow();
     expect(() => backupRunFromArgs(["--status", "succeeded", "--password", "x"])).toThrow();
+  });
+
+  it("checks a run the database server sends as JSON (D-245)", () => {
+    const run = backupRunFromJson(
+      JSON.stringify({
+        kind: "restore_test",
+        status: "failed",
+        startedAt: "2026-12-09T20:00:00Z",
+        finishedAt: "2026-12-09T21:10:00Z",
+        destination: "repo2 (off-site)",
+        note: "pgbackrest restore exited 1; see restore-drill log",
+      }),
+    );
+    expect(run).toMatchObject({ kind: "restore_test", status: "failed" });
+    expect(() => backupRunFromJson('{"status":"succeeded","secret":"x"}')).toThrow();
+    expect(() => backupRunFromJson("not json")).toThrow();
   });
 
   it("shows recorded runs on the health page and alerts the owner about a failure", async () => {

@@ -1,0 +1,14 @@
+# Build context: the workspace root. Only api/ and shared/ go in, without local state.
+*
+!api/
+!shared/
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/.git
+**/dist
+**/storage
+**/.eslintcache
+**/coverage
+**/*.log

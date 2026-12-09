@@ -23,6 +23,7 @@ import * as audit from "../audit/audit.service";
 import { notify } from "../notifications/notify";
 import { getSetting } from "../org/settings.service";
 import * as repository from "./system.repository";
+import type { WalArchiveState } from "./system.repository";
 
 type Thresholds = SettingValue<"security.healthThresholds">;
 
@@ -50,6 +51,22 @@ export interface HealthFacts {
   readonly terminals: readonly Pick<TerminalHealthDto, "code" | "state" | "syncStale">[];
   /** OPS-06 (D-235): the reports replica; absent = not set up. */
   readonly replica?: ReplicaState;
+  /** OPS-07 (D-245): continuous WAL archiving; absent = archive_mode is off (development). */
+  readonly walArchive?: WalArchiveState;
+}
+
+/** OPS-07: a failed WAL archive attempt not followed by a success means PITR falls behind. */
+function walArchiveProblems(archive: WalArchiveState | undefined): HealthProblemDto[] {
+  if (!archive?.lastFailedAt) return [];
+  if (archive.lastArchivedAt && archive.lastArchivedAt > archive.lastFailedAt) return [];
+  return [
+    problem(
+      "backup",
+      "critical",
+      "wal_archiving_failed",
+      "WAL archiving is failing: point-in-time recovery falls behind the 15-minute objective",
+    ),
+  ];
 }
 
 /** OPS-06: a set-up replica that lags or does not answer sends reports to the main database. */
@@ -175,6 +192,7 @@ export function healthProblems(facts: HealthFacts, limits: Thresholds): HealthPr
         ]
       : []),
     ...replicaProblems(facts.replica),
+    ...walArchiveProblems(facts.walArchive),
     ...workerProblems(facts, limits),
     ...backupProblems(facts, limits),
     ...terminalProblems(facts),
@@ -239,6 +257,7 @@ export async function systemHealth(
   const limits = await getSetting("security.healthThresholds");
   const latency = await databaseLatencyMs();
   const replica = await replicaState();
+  const walArchive = await repository.walArchiveState(db);
   const [facts, journal, jobs, recent, lastBackupAt, lastRestoreTestAt, terminalRows] =
     await Promise.all([
       repository.databaseFacts(db),
@@ -282,6 +301,7 @@ export async function systemHealth(
       now,
       databaseLatencyMs: latency,
       replica,
+      ...(walArchive ? { walArchive } : {}),
       workerLastRunAt: lastRunAt,
       failingJobs,
       lastBackupAt,
@@ -341,6 +361,7 @@ const ALERTED: ReadonlySet<string> = new Set([
   "restore_test_due",
   "database_slow",
   "replica_lagging",
+  "wal_archiving_failed",
 ]);
 
 /** Job `system-health-watch`: alerts the owner once a day for each problem still open. */
