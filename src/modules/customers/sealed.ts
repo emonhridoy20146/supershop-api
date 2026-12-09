@@ -142,7 +142,8 @@ type SealedAddressKeys =
   | "lineEnc"
   | "areaEnc"
   | "areaHash"
-  | "locationEnc";
+  | "locationEnc"
+  | "landmarkEnc";
 
 export interface AddressParts {
   line: string;
@@ -150,6 +151,8 @@ export interface AddressParts {
   /** Six decimals, as text (the numeric column's shape before D-244). */
   lat: string | null;
   lng: string | null;
+  /** APP-03 (D-260): sealed like the line. */
+  landmark: string | null;
 }
 export type CustomerAddressRow = Omit<RawAddress, SealedAddressKeys> & AddressParts;
 export type CustomerAddressInsert = Omit<RawAddressInsert, SealedAddressKeys> &
@@ -186,14 +189,24 @@ export function openAddressLine(sealed: string | null, legacy: string | null): s
 }
 
 export function openAddress(row: RawAddress): CustomerAddressRow {
-  const { legacyLine, legacyArea, legacyLat, legacyLng, lineEnc, areaEnc, locationEnc, ...rest } =
-    row;
+  const {
+    legacyLine,
+    legacyArea,
+    legacyLat,
+    legacyLng,
+    lineEnc,
+    areaEnc,
+    locationEnc,
+    landmarkEnc,
+    ...rest
+  } = row;
   const position =
     locationEnc === null ? { lat: legacyLat, lng: legacyLng } : openPosition(locationEnc);
   return {
     ...withoutIndexes(rest, ["areaHash"]),
     line: openAddressLine(lineEnc, legacyLine) ?? "",
     area: areaEnc === null ? legacyArea : openNullable(CUSTOMER_SEAL_PURPOSES.addressArea, areaEnc),
+    landmark: openNullable(CUSTOMER_SEAL_PURPOSES.addressLine, landmarkEnc),
     ...position,
   };
 }
@@ -205,9 +218,15 @@ export function openAddress(row: RawAddress): CustomerAddressRow {
 export function sealAddress<T extends Partial<CustomerAddressInsert>>(
   row: T,
 ): Omit<T, keyof AddressParts> & Partial<Pick<RawAddressInsert, SealedAddressKeys>> {
-  const { line, area, lat, lng, ...rest } = row;
+  const { line, area, lat, lng, landmark, ...rest } = row;
   return {
     ...rest,
+    ...(landmark === undefined
+      ? {}
+      : {
+          landmarkEnc:
+            landmark === null ? null : seal(CUSTOMER_SEAL_PURPOSES.addressLine, landmark),
+        }),
     ...(line === undefined ? {} : { lineEnc: sealAddressLine(line), legacyLine: null }),
     ...(area === undefined ? {} : { ...sealArea(area), legacyArea: null }),
     ...(lat === undefined || lng === undefined

@@ -32,6 +32,14 @@ export interface ChannelSendRequest {
   } | null;
   /** E-mail only; other channels ignore it. */
   readonly attachments?: readonly MessageAttachment[];
+  /**
+   * Push only (10.7): extra data for the app (e.g. `orderId` for the order's screen) and the
+   * Android notification channel it shows in.
+   */
+  readonly push?: {
+    readonly data: Readonly<Record<string, string>>;
+    readonly androidChannel: string | null;
+  };
 }
 
 export type ChannelSendResult =
@@ -201,7 +209,14 @@ export function fcmProvider(config: {
               message: {
                 token: request.to,
                 notification: { title: request.subject ?? "", body: request.text },
-                data: { template: request.template, messageId: request.messageId },
+                data: {
+                  ...request.push?.data,
+                  template: request.template,
+                  messageId: request.messageId,
+                },
+                ...(request.push?.androidChannel
+                  ? { android: { notification: { channel_id: request.push.androidChannel } } }
+                  : {}),
               },
             }),
             signal: AbortSignal.timeout(TIMEOUT_MS),

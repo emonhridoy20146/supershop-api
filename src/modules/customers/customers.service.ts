@@ -222,6 +222,11 @@ function addressDto(row: CustomerAddressRow): CustomerAddressDto {
     area: row.area,
     lat: row.lat === null ? null : Number(row.lat),
     lng: row.lng === null ? null : Number(row.lng),
+    upazila: row.upazila,
+    district: row.district,
+    division: row.division,
+    postcode: row.postcode,
+    landmark: row.landmark,
     isDefault: row.isDefault,
   };
 }
@@ -419,6 +424,11 @@ async function insertAddressRow(
     area: address.area ?? null,
     lat: address.lat == null ? null : address.lat.toFixed(6),
     lng: address.lng == null ? null : address.lng.toFixed(6),
+    upazila: address.upazila ?? null,
+    district: address.district ?? null,
+    division: address.division ?? null,
+    postcode: address.postcode ?? null,
+    landmark: address.landmark ?? null,
     isDefault: address.isDefault,
     createdAt: now,
     updatedAt: now,
@@ -718,6 +728,11 @@ export async function updateAddress(
     readonly area?: string | null | undefined;
     readonly lat?: number | null | undefined;
     readonly lng?: number | null | undefined;
+    readonly upazila?: string | null | undefined;
+    readonly district?: string | null | undefined;
+    readonly division?: string | null | undefined;
+    readonly postcode?: string | null | undefined;
+    readonly landmark?: string | null | undefined;
     readonly isDefault?: boolean | undefined;
   },
 ): Promise<CustomerDto> {
@@ -740,6 +755,11 @@ export async function updateAddress(
       area: body.area === undefined ? current.area : body.area,
       lat,
       lng,
+      upazila: body.upazila === undefined ? current.upazila : body.upazila,
+      district: body.district === undefined ? current.district : body.district,
+      division: body.division === undefined ? current.division : body.division,
+      postcode: body.postcode === undefined ? current.postcode : body.postcode,
+      landmark: body.landmark === undefined ? current.landmark : body.landmark,
       isDefault: body.isDefault ?? current.isDefault,
       updatedAt: now,
     });

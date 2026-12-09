@@ -10,6 +10,8 @@ import {
   checkoutQuoteBodySchema,
   idParamSchema,
   putCartBodySchema,
+  storeSavedAddressBodySchema,
+  updateStoreSavedAddressBodySchema,
   storeBranchQuerySchema,
   storeProductListQuerySchema,
   storeProductParamSchema,
@@ -36,6 +38,7 @@ import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
 import * as orderProblems from "../orders/order-problems.service";
 import { storeTiers } from "../crm/tiers.service";
+import * as addresses from "./addresses.service";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
 import * as recommendations from "./recommendations.service";
@@ -303,6 +306,55 @@ storeRouter.put(
   },
 );
 
+// APP-03 (D-260): the customer's saved delivery addresses.
+storeRouter.get(
+  "/addresses",
+  requireAuth(),
+  requirePermission("store.account"),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await addresses.list(authedCtx(req)) });
+  },
+);
+
+const addAddressSchemas = { body: storeSavedAddressBodySchema };
+storeRouter.post(
+  "/addresses",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(addAddressSchemas),
+  async (req, res) => {
+    const { body } = input(req, addAddressSchemas);
+    const { address, created } = await addresses.add(authedCtx(req), body);
+    res.status(created ? 201 : 200).json({ data: address });
+  },
+);
+
+const updateAddressSchemas = { params: idParamSchema, body: updateStoreSavedAddressBodySchema };
+storeRouter.patch(
+  "/addresses/:id",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(updateAddressSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, updateAddressSchemas);
+    res.json({ data: await addresses.update(authedCtx(req), params.id, body) });
+  },
+);
+
+const removeAddressSchemas = { params: idParamSchema };
+storeRouter.delete(
+  "/addresses/:id",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(removeAddressSchemas),
+  async (req, res) => {
+    const { params } = input(req, removeAddressSchemas);
+    await addresses.remove(authedCtx(req), params.id);
+    res.status(204).end();
+  },
+);
+
 const quoteSchemas = { body: checkoutQuoteBodySchema };
 storeRouter.post(
   "/checkout/quote",
@@ -311,7 +363,10 @@ storeRouter.post(
   validate(quoteSchemas),
   async (req, res) => {
     const { body } = input(req, quoteSchemas);
-    res.json({ data: await checkout.quote(authedCtx(req), body) });
+    const context = authedCtx(req);
+    res.json({
+      data: await checkout.quote(context, await addresses.withSavedAddress(context, body)),
+    });
   },
 );
 
@@ -323,7 +378,11 @@ storeRouter.post(
   validate(checkoutSchemas),
   async (req, res) => {
     const { body } = input(req, checkoutSchemas);
-    const { order, created } = await checkout.checkout(authedCtx(req), body);
+    const context = authedCtx(req);
+    const { order, created } = await checkout.checkout(
+      context,
+      await addresses.withSavedAddress(context, body),
+    );
     res.status(created ? 201 : 200).json({ data: order });
   },
 );

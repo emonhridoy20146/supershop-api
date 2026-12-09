@@ -213,6 +213,8 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
       {
         attributes: Record<string, string>;
         isOnline: boolean;
+        productId: string;
+        slug: string;
         productName: string;
         restrictedClass: string | null;
         imageKey: string | null;
@@ -227,6 +229,8 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
     id: string;
     attributes: Record<string, string>;
     is_online: boolean;
+    product_id: string;
+    slug: string;
     product_name: string;
     restricted_class: string | null;
     image_key: string | null;
@@ -236,8 +240,8 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
     storage_condition: string | null;
   }>(sql`
     select v.id, v.attributes, p.sale_type::text as sale_type, p.is_online and p.status = 'active' and v.status = 'active' as is_online,
-      p.name as product_name, p.restricted_class::text as restricted_class,
-      p.courier_safe, p.courier_hazards, p.storage_condition::text as storage_condition,
+      p.id as product_id, p.slug, p.name as product_name,
+      p.restricted_class::text as restricted_class, p.courier_safe, p.courier_hazards, p.storage_condition::text as storage_condition,
       (select f.storage_key from product_images pi join files f on f.id = pi.file_id
         where pi.product_id = p.id and f.visibility = 'public'
         order by pi.sort_order, pi.id limit 1) as image_key
@@ -252,6 +256,8 @@ export async function variantFacts(database: DbOrTx, variantIds: readonly string
       {
         attributes: row.attributes,
         isOnline: row.is_online,
+        productId: row.product_id,
+        slug: row.slug,
         productName: row.product_name,
         restrictedClass: row.restricted_class,
         imageKey: row.image_key,

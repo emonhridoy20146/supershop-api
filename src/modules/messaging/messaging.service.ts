@@ -56,7 +56,7 @@ import type { z } from "zod";
 import { env } from "../../config/env";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { customers, whatsappTemplates } from "../../db/schema";
-import { conflictError, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import { logger } from "../../lib/logger";
 import { pageWindow } from "../../lib/pagination";
@@ -565,7 +565,13 @@ export async function sendMessage(input: SendMessageInput): Promise<SendMessageR
         "push",
         { ...base, userId: device.userId },
         { address: device.token, logged: `${device.platform} device ${device.id.slice(-6)}` },
-        { subject, text: rendered.text, template: input.template, whatsapp: null },
+        {
+          subject,
+          text: rendered.text,
+          template: input.template,
+          whatsapp: null,
+          push: pushExtras(input.related),
+        },
         previous,
       );
       attempts.push({ channel, id: sent.id, status: sent.status });
@@ -815,6 +821,17 @@ export async function registerDevice(
   context: AuthedContext,
   body: z.output<typeof registerPushDeviceBodySchema>,
 ): Promise<PushDeviceDto> {
+  // The customer app is for customers' own accounts; a staff app for staff.
+  const allowed =
+    body.app === "customer"
+      ? context.actor.permissions.has("store.account")
+      : context.actor.type === "staff";
+  if (!allowed) {
+    throw new AppError(
+      "FORBIDDEN",
+      `This account cannot receive the ${body.app} app's notifications`,
+    );
+  }
   await repository.upsertDevice(db, {
     id: newId(),
     userId: context.actor.id,
@@ -972,13 +989,29 @@ export async function customerIdOf(database: DbOrTx, phone: string): Promise<str
 }
 
 /**
- * NTF-07 (D-212): a receipt or order update — by WhatsApp utility message first, and by SMS when
- * the customer has no WhatsApp (the WhatsApp send fails), WhatsApp is not set up, or no approved
- * template is mapped for this message. `sms.whatsappFirst` (per branch) turns it off.
+ * 10.7: what the app needs to open the right screen from a push. An order's messages carry its
+ * id and show in the app's "orders" channel.
+ */
+export function pushExtras(related: SendMessageInput["related"]): {
+  data: Record<string, string>;
+  androidChannel: string | null;
+} {
+  if (related?.type === "order") return { data: { orderId: related.id }, androidChannel: "orders" };
+  return { data: {}, androidChannel: null };
+}
+
+/**
+ * A receipt or order update. The customer's app gets it as a push when they have one signed in
+ * (10.7). Otherwise NTF-07 (D-212): by WhatsApp utility message first, and by SMS when the
+ * customer has no WhatsApp (the WhatsApp send fails), WhatsApp is not set up, or no approved
+ * template is mapped for this message. `sms.whatsappFirst` (per branch) turns WhatsApp off.
  */
 export async function sendServiceUpdate(
   input: Omit<SendMessageInput, "channels" | "userId" | "email" | "attachments">,
 ): Promise<SendMessageResult> {
   const whatsappFirst = await getSetting("sms.whatsappFirst", input.branchId ?? undefined, db);
-  return sendMessage({ ...input, channels: whatsappFirst ? ["whatsapp", "sms"] : ["sms"] });
+  return sendMessage({
+    ...input,
+    channels: whatsappFirst ? ["push", "whatsapp", "sms"] : ["push", "sms"],
+  });
 }

@@ -36,6 +36,7 @@ import {
   type OrderOnlinePaymentDto,
   type OrderFulfilment,
   type OrderPaymentMethod,
+  type SaleType,
 } from "@supershop/shared";
 import { courierFactsOf } from "../catalog/courier-safe";
 import { db, type DbOrTx, type Tx } from "../../db/client";
@@ -101,6 +102,10 @@ async function cartDto(customerId: string): Promise<StoreCartDto> {
     const unit = item ? shelfPrice(item) : 0;
     return {
       variantId: line.variantId,
+      // 10.4: the app opens the product and steps loose goods by their sale type.
+      productId: fact?.productId ?? "",
+      slug: fact?.slug ?? "",
+      saleType: (fact?.saleType ?? "piece") as SaleType,
       productName: fact?.productName ?? "",
       variantName: item?.name ?? "",
       unitCode: item?.unitCode ?? "",

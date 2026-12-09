@@ -13,7 +13,7 @@ import express, { Router } from "express";
 import { AppError } from "../../lib/errors";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
-import { requireAuth, requirePermission } from "../../middleware/auth";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middleware/auth";
 import { testMessageLimiter, webhookLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as inbound from "./inbound-sms.service";
@@ -105,6 +105,18 @@ consentsRouter.post(
  */
 export const pushDevicesRouter: Router = Router();
 pushDevicesRouter.use(requireAuth());
+// 10.7 (D-260): a device for the customer app (store.account) or a staff app (anyone who works
+// with notifications, orders or the POS); the service matches the app to the account.
+pushDevicesRouter.use(
+  requireAnyPermission(
+    "store.account",
+    "notification.view",
+    "order.deliver",
+    "order.pick",
+    "pos.access",
+    "task.view",
+  ),
+);
 
 pushDevicesRouter.get("/", async (req, res) => {
   res.json({ data: await messaging.myDevices(authedCtx(req)) });

@@ -207,3 +207,94 @@ describe("cart and checkout (ONL-02, ONL-04, ONL-11)", () => {
     expect((await request(app).get("/api/v1/store/cart").set(shop.owner.headers)).status).toBe(403);
   });
 });
+
+describe("saved addresses and the app's cart lines (APP-03, 10.4, D-260)", () => {
+  it("keeps the customer's own addresses, checks out with one, and gives cart lines their product", async () => {
+    const shop = await onlineShop();
+    const customer = await shopper();
+    const id = newId();
+    const body = {
+      id,
+      label: "Home",
+      isDefault: true,
+      address: {
+        line: "12 College Road",
+        area: "Sadar",
+        district: "Sirajganj",
+        postcode: "5700",
+        landmark: "Near the mosque",
+        location: { lat: 24.45, lng: 89.7 },
+      },
+    };
+    const added = await request(app).post("/api/v1/store/addresses").set(customer).send(body);
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    expect(added.body.data).toMatchObject({
+      id,
+      label: "Home",
+      isDefault: true,
+      address: body.address,
+    });
+    // A retry is the same address.
+    expect(
+      (await request(app).post("/api/v1/store/addresses").set(customer).send(body)).status,
+    ).toBe(200);
+    const work = await request(app)
+      .post("/api/v1/store/addresses")
+      .set(customer)
+      .send({
+        ...body,
+        id: newId(),
+        label: "Work",
+        isDefault: false,
+        address: { line: "Shop 4", area: "Sadar" },
+      });
+    expect(work.status).toBe(201);
+    const moved = await request(app)
+      .patch(`/api/v1/store/addresses/${work.body.data.id}`)
+      .set(customer)
+      .send({ isDefault: true });
+    expect(moved.body.data.isDefault).toBe(true);
+    const list = await request(app).get("/api/v1/store/addresses").set(customer);
+    expect(list.body.data.map((a: { label: string }) => a.label)).toEqual(["Work", "Home"]);
+    // Another customer cannot see or use them.
+    const other = await shopper();
+    expect((await request(app).get("/api/v1/store/addresses").set(other)).body.data).toEqual([]);
+
+    const cart = await request(app)
+      .put("/api/v1/store/cart")
+      .set(customer)
+      .send({
+        branchId: shop.branch.id,
+        lines: [{ variantId: shop.oil.variant.id, qtyMilli: 1_000 }],
+      });
+    expect(cart.body.data.lines[0]).toMatchObject({
+      productId: shop.oil.product.id,
+      slug: shop.slug,
+      saleType: "piece",
+    });
+    const quote = await request(app)
+      .post("/api/v1/store/checkout/quote")
+      .set(customer)
+      .send({
+        branchId: shop.branch.id,
+        fulfilment: "delivery",
+        addressId: id,
+        slotId: shop.slotId,
+        slotDate: shop.tomorrow,
+      });
+    expect(quote.status, JSON.stringify(quote.body)).toBe(200);
+    expect(quote.body.data.problems).toEqual([]);
+    const stranger = await request(app)
+      .post("/api/v1/store/checkout/quote")
+      .set(other)
+      .send({ branchId: shop.branch.id, fulfilment: "delivery", addressId: id });
+    expect(stranger.status).toBe(404);
+
+    expect((await request(app).delete(`/api/v1/store/addresses/${id}`).set(customer)).status).toBe(
+      204,
+    );
+    expect(
+      (await request(app).get("/api/v1/store/addresses").set(customer)).body.data,
+    ).toHaveLength(1);
+  });
+});

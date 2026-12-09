@@ -4,18 +4,20 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { env } from "../../config/env";
 import { db } from "../../db/client";
-import { channelMessages, customerConsents, customers, smsMessages } from "../../db/schema";
+import { channelMessages, customerConsents, customers, smsMessages, users } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { expectPgError, withRollback } from "../../test/db";
 import { app, scene, staff, type Headers } from "../purchasing/test-support";
+import { systemRole } from "../../test/builders";
+import { shopper } from "../store/test-support";
 import {
   setSmsFallbackProviderForTests,
   setSmsProviderForTests,
   type SmsProvider,
 } from "../sms/provider";
 import { sendSms } from "../sms/sms.service";
-import { sendMessage } from "./messaging.service";
+import { sendMessage, sendServiceUpdate } from "./messaging.service";
 import {
   devChannelOutbox,
   logChannelProvider,
@@ -192,6 +194,48 @@ describe("message dispatcher and channels (INT-04, D-166)", () => {
     });
     expect(gone.channel).toBeNull();
     expect((await get(rider.headers, "/push-devices")).body.data).toHaveLength(0);
+  });
+
+  it("pushes order updates to the customer's app with the order id and channel, before SMS (10.7)", async () => {
+    const { branch } = await scene();
+    await systemRole(db, "customer");
+    const shopperHeaders = await shopper();
+    const token = `fcm-token-${newId()}`;
+    const registered = await post(shopperHeaders, "/push-devices", {
+      token,
+      platform: "android",
+      app: "customer",
+    });
+    expect(registered.status, JSON.stringify(registered.body)).toBe(200);
+    // A customer account is not a staff app, and staff are not the customer app.
+    const asStaffApp = await post(shopperHeaders, "/push-devices", {
+      token: `x-${newId()}`,
+      platform: "android",
+      app: "staff",
+    });
+    expect(asStaffApp.status).toBe(403);
+    const rider = await staff(branch.id, ["task.view"]);
+    const asCustomerApp = await post(rider.headers, "/push-devices", {
+      token: `y-${newId()}`,
+      platform: "android",
+      app: "customer",
+    });
+    expect(asCustomerApp.status).toBe(403);
+
+    const me = await get(shopperHeaders, "/auth/me");
+    const [account] = await db.select().from(users).where(eq(users.id, me.body.data.user.id));
+    const orderId = newId();
+    const sent = await sendServiceUpdate({
+      template: "order_confirmed",
+      values: { order: "ORD-10", name: "Shopper", total: "Tk 10.00", slot: "today" },
+      customerId: account?.customerId ?? null,
+      branchId: branch.id,
+      related: { type: "order", id: orderId },
+    });
+    expect(sent.channel).toBe("push");
+    const pushed = devChannelOutbox().at(-1)?.request;
+    expect(pushed?.to).toBe(token);
+    expect(pushed?.push).toEqual({ data: { orderId }, androidChannel: "orders" });
   });
 
   it("lists every channel in one log, masked, with filters and branch scope", async () => {

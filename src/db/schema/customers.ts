@@ -147,6 +147,13 @@ export const customerAddresses = pgTable(
     /** Blind index of the trimmed, lower-cased area: customer segments by area (MKT). */
     areaHash: text(),
     locationEnc: text(),
+    /** APP-03 (D-260): the rest of a delivery address, as the app saves it. */
+    upazila: text(),
+    district: text(),
+    division: text(),
+    postcode: text(),
+    /** A landmark near the door, sealed like the line. */
+    landmarkEnc: text(),
     isDefault: boolean().notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
