@@ -3,12 +3,16 @@
  * header with the business and the document title, labelled blocks, tables that repeat their
  * head on each page, and a footer with page numbers. Uses the embedded fonts of `lib/pdf.ts`.
  */
+import { BRAND_COLOR, BRAND_LOCKUP, BRAND_MARK, BRAND_WORDS } from "@supershop/shared";
+import type { BrandPlacement } from "@supershop/shared";
 import PDFDocument from "pdfkit";
 import { pdfFonts } from "./pdf";
 
 const MARGIN = 40;
 const FOOTER = 28;
 const PAD = 4;
+/** Height of the Howlader Supershop logo in the header, in points (D-249). */
+const LOGO_HEIGHT = 22;
 export const PDF_COLOR = {
   text: "#111827",
   muted: "#6b7280",
@@ -70,11 +74,12 @@ export class PdfLayout {
   header(header: PdfHeader): void {
     const doc = this.doc;
     const top = this.y;
+    this.logo(this.left, top, LOGO_HEIGHT);
     doc
       .font("bold")
-      .fontSize(15)
+      .fontSize(11)
       .fillColor(PDF_COLOR.text)
-      .text(header.businessName, this.left, top, { width: this.width * 0.55 });
+      .text(header.businessName, this.left, top + LOGO_HEIGHT + 8, { width: this.width * 0.55 });
     doc.font("regular").fontSize(9).fillColor(PDF_COLOR.muted);
     for (const line of header.businessLines) if (line) doc.text(line, { width: this.width * 0.55 });
     const afterBusiness = doc.y;
@@ -89,6 +94,30 @@ export class PdfLayout {
     this.y = Math.max(afterBusiness, doc.y) + 12;
     this.rule(0.7);
     this.y += 10;
+  }
+
+  /**
+   * The brand logo (horizontal lockup) from the outlines in `@supershop/shared`, in the
+   * colours for white paper. `(x, y)` is its top-left corner.
+   */
+  private logo(x: number, y: number, height: number): void {
+    const doc = this.doc;
+    const lockup = BRAND_LOCKUP.horizontal;
+    const unit = height / lockup.height;
+    const draw = (outline: string, at: BrandPlacement, color: string) => {
+      doc
+        .save()
+        .translate(x + at.x * unit, y + at.y * unit)
+        .scale(unit * at.scale)
+        .path(outline)
+        .fill(color)
+        .restore();
+    };
+    draw(BRAND_MARK.accent, lockup.mark, BRAND_COLOR.light.accent);
+    draw(BRAND_MARK.body, lockup.mark, BRAND_COLOR.light.primary);
+    draw(BRAND_WORDS.howlader, lockup.howlader, BRAND_COLOR.light.primary);
+    draw(BRAND_WORDS.supershop, lockup.supershop, BRAND_COLOR.light.foreground);
+    doc.fillColor(PDF_COLOR.text);
   }
 
   /** Side-by-side labelled blocks (e.g. sender and receiver). */
