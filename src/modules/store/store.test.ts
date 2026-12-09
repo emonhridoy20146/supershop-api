@@ -3,10 +3,11 @@ import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { orderEvents, orders } from "../../db/schema";
+import { orderEvents, orders, products, users } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, systemRole } from "../../test/builders";
+import { openStock } from "../inventory/doc-test-helpers";
 import { onlineShop, shopper } from "./test-support";
 
 const app = createApp();
@@ -272,16 +273,13 @@ describe("saved addresses and the app's cart lines (APP-03, 10.4, D-260)", () =>
       slug: shop.slug,
       saleType: "piece",
     });
-    const quote = await request(app)
-      .post("/api/v1/store/checkout/quote")
-      .set(customer)
-      .send({
-        branchId: shop.branch.id,
-        fulfilment: "delivery",
-        addressId: id,
-        slotId: shop.slotId,
-        slotDate: shop.tomorrow,
-      });
+    const quote = await request(app).post("/api/v1/store/checkout/quote").set(customer).send({
+      branchId: shop.branch.id,
+      fulfilment: "delivery",
+      addressId: id,
+      slotId: shop.slotId,
+      slotDate: shop.tomorrow,
+    });
     expect(quote.status, JSON.stringify(quote.body)).toBe(200);
     expect(quote.body.data.problems).toEqual([]);
     const stranger = await request(app)
@@ -296,5 +294,146 @@ describe("saved addresses and the app's cart lines (APP-03, 10.4, D-260)", () =>
     expect(
       (await request(app).get("/api/v1/store/addresses").set(customer)).body.data,
     ).toHaveLength(1);
+  });
+});
+
+describe("the customer's own points and credit statement (APP-05, D-261)", () => {
+  it("shows only the caller's points history, newest first, and their own credit statement", async () => {
+    const shop = await onlineShop();
+    const customer = await shopper();
+    const me = await request(app).get("/api/v1/auth/me").set(customer);
+    const [account] = await db.select().from(users).where(eq(users.id, me.body.data.user.id));
+    const customerId = account?.customerId ?? "";
+    for (const points of [50, -20]) {
+      const adjusted = await request(app)
+        .post(`/api/v1/customers/${customerId}/points/adjust`)
+        .set(shop.owner.headers)
+        .send({ id: newId(), points, reason: "Welcome bonus" });
+      expect(adjusted.status, JSON.stringify(adjusted.body)).toBe(201);
+    }
+    const history = await request(app).get("/api/v1/store/points?pageSize=1").set(customer);
+    expect(history.status, JSON.stringify(history.body)).toBe(200);
+    expect(history.body.meta).toMatchObject({ total: 2 });
+    expect(history.body.data).toEqual([
+      expect.objectContaining({ kind: "adjust", points: -20, balanceAfter: 30, source: null }),
+    ]);
+    expect(JSON.stringify(history.body.data)).not.toContain("Welcome bonus");
+    const other = await shopper();
+    expect((await request(app).get("/api/v1/store/points").set(other)).body.data).toEqual([]);
+
+    // No credit account yet: nothing to show.
+    expect((await request(app).get("/api/v1/store/credit/statement").set(customer)).status).toBe(
+      404,
+    );
+    const opened = await request(app)
+      .post("/api/v1/credit-accounts")
+      .set(shop.owner.headers)
+      .send({ customerId, limitPaisa: 500_000, reason: "Regular customer" });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(201);
+    const statement = await request(app).get("/api/v1/store/credit/statement").set(customer);
+    expect(statement.status, JSON.stringify(statement.body)).toBe(200);
+    expect(statement.body.data.customer).toMatchObject({ id: customerId });
+    const pdf = await request(app).get("/api/v1/store/credit/statement.pdf").set(customer);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers["content-type"]).toContain("application/pdf");
+    expect((await request(app).get("/api/v1/store/credit/statement").set(other)).status).toBe(404);
+  });
+});
+
+describe("offers (APP-02, D-262)", () => {
+  it("lists the products an online promotion touches, and the promotions running now", async () => {
+    const shop = await onlineShop();
+    const before = await request(app).get(
+      `/api/v1/store/catalog/products?branchId=${shop.branch.id}&onOffer=true`,
+    );
+    expect(before.status, JSON.stringify(before.body)).toBe(200);
+    expect(before.body.data).toEqual([]);
+    const promotionId = newId();
+    const created = await request(app)
+      .post("/api/v1/promotions")
+      .set(shop.owner.headers)
+      .send({
+        id: promotionId,
+        name: "Oil week",
+        description: "10% off cooking oil",
+        config: { type: "percent", percentBp: 1000 },
+        targets: [{ type: "variant", id: shop.oil.variant.id }],
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const list = await request(app).get(
+      `/api/v1/store/catalog/products?branchId=${shop.branch.id}&onOffer=true`,
+    );
+    expect(list.body.data.map((card: { productId: string }) => card.productId)).toEqual([
+      shop.oil.product.id,
+    ]);
+    expect(list.body.meta).toMatchObject({ total: 1 });
+    const offers = await request(app).get(`/api/v1/store/offers?branchId=${shop.branch.id}`);
+    expect(offers.status).toBe(200);
+    expect(offers.body.data).toEqual([
+      expect.objectContaining({
+        promotionId,
+        name: "Oil week",
+        description: "10% off cooking oil",
+        products: [expect.objectContaining({ productId: shop.oil.product.id })],
+      }),
+    ]);
+  });
+});
+
+describe("the customer names themselves (APP-01, D-263)", () => {
+  it("replaces the auto name, and refuses an empty one", async () => {
+    const customer = await shopper();
+    const renamed = await request(app)
+      .patch("/api/v1/store/account")
+      .set(customer)
+      .send({ name: "Rahima Begum" });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    expect(renamed.body.data.customer.name).toBe("Rahima Begum");
+    expect(
+      (await request(app).get("/api/v1/store/account").set(customer)).body.data.customer.name,
+    ).toBe("Rahima Begum");
+    const empty = await request(app)
+      .patch("/api/v1/store/account")
+      .set(customer)
+      .send({ name: " " });
+    expect(empty.status).toBe(400);
+  });
+});
+
+describe("catalogue changes for the app's cache (APP-08, D-264)", () => {
+  it("starts with a full load, then gives only the variants that moved", async () => {
+    const shop = await onlineShop();
+    const changes = (since: number) =>
+      request(app).get(`/api/v1/store/catalog/changes?branchId=${shop.branch.id}&since=${since}`);
+    const first = await changes(0);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data).toMatchObject({ fullResync: true, variants: [], hasMore: false });
+    let cursor: number = first.body.data.nextCursor;
+    // The safe horizon moves once the writes before it have committed.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await changes(cursor);
+
+    await openStock(app, shop.owner.headers, [
+      { variantId: shop.oil.variant.id, qtyMilli: 3_000, unitCostPaisa: 18_000 },
+    ]);
+    const settle = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await changes(cursor);
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      return changes(cursor);
+    };
+    const moved = await settle();
+    expect(moved.body.data.fullResync).toBe(false);
+    expect(
+      moved.body.data.variants.map((v: { variant: { id: string } }) => v.variant.id),
+    ).toContain(shop.oil.variant.id);
+    expect(moved.body.data.nextCursor).toBeGreaterThan(cursor);
+    cursor = moved.body.data.nextCursor;
+
+    // Taken off the online shop: the app drops it.
+    await db.update(products).set({ isOnline: false }).where(eq(products.id, shop.oil.product.id));
+    const hidden = await settle();
+    expect(hidden.body.data.removed).toContain(shop.oil.variant.id);
   });
 });

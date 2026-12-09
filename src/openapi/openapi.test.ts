@@ -55,6 +55,8 @@ const PUBLIC_OPERATIONS = new Set([
   "GET /api/v1/store/catalog/categories",
   "GET /api/v1/store/catalog/products",
   "GET /api/v1/store/catalog/products/:slug",
+  "GET /api/v1/store/offers",
+  "GET /api/v1/store/catalog/changes",
   "GET /api/v1/maps/autocomplete",
   "GET /api/v1/maps/places/:placeId",
   "GET /api/v1/maps/reverse",

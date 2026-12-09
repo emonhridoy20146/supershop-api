@@ -12,6 +12,7 @@ import {
   orderListQuerySchema,
   orderNoteBodySchema,
   pickOrderBodySchema,
+  proposeSubstitutionBodySchema,
   returnOrderBodySchema,
   riderLocationBodySchema,
   riderRouteBodySchema,
@@ -42,6 +43,7 @@ import express from "express";
 import { env } from "../../config/env";
 import { AppError } from "../../lib/errors";
 import * as maskedCalls from "./masked-calls.service";
+import * as substitutions from "./substitutions.service";
 import * as ordersService from "./orders.service";
 import * as payLinks from "./pay-links.service";
 import * as riderService from "./rider.service";
@@ -212,6 +214,32 @@ ordersRouter.post(
   async (req, res) => {
     const { params, body } = input(req, pickSchemas);
     res.json({ data: await ordersService.pick(authedCtx(req), params.id, body) });
+  },
+);
+
+// APP-11 (D-265): substitutes proposed to the customer's app while picking.
+const proposeSchemas = { params: idParamSchema, body: proposeSubstitutionBodySchema };
+ordersRouter.post(
+  "/:id/substitutions",
+  requireAuth(),
+  requirePermission("order.pick"),
+  validate(proposeSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, proposeSchemas);
+    const { proposals, created } = await substitutions.propose(authedCtx(req), params.id, body);
+    res.status(created ? 201 : 200).json({ data: proposals });
+  },
+);
+
+const proposalsSchemas = { params: idParamSchema };
+ordersRouter.get(
+  "/:id/substitutions",
+  requireAuth(),
+  requirePermission("order.view"),
+  validate(proposalsSchemas),
+  async (req, res) => {
+    const { params } = input(req, proposalsSchemas);
+    res.json({ data: await substitutions.forStaff(authedCtx(req), params.id) });
   },
 );
 

@@ -9,6 +9,7 @@ import {
   orderEvents,
   orderItems,
   orders,
+  promotions,
   users,
 } from "../../db/schema";
 import { likePattern } from "../../lib/pagination";
@@ -398,4 +399,19 @@ export async function ordersOfCustomer(
     .offset(page.offset);
   const total = await database.$count(orders, eq(orders.customerId, customerId));
   return { ids: rows.map((row) => row.id), total };
+}
+
+/** APP-02 (D-262): the shopper-facing descriptions of promotions. */
+export async function promotionDescriptions(database: DbOrTx, ids: readonly string[]) {
+  if (ids.length === 0) return new Map<string, string>();
+  const rows = await database
+    .select({ id: promotions.id, description: promotions.description })
+    .from(promotions)
+    .where(inArray(promotions.id, [...ids]));
+  return new Map(rows.flatMap((row) => (row.description ? [[row.id, row.description]] : [])));
+}
+
+/** APP-01 (D-263): the customer's sign-in shows the name they chose. */
+export async function renameUser(tx: Tx, userId: string, name: string): Promise<void> {
+  await tx.update(users).set({ name, updatedAt: new Date() }).where(eq(users.id, userId));
 }

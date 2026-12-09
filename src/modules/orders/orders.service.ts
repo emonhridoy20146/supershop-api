@@ -90,6 +90,7 @@ import { sendServiceUpdate } from "../messaging/messaging.service";
 import { smsMoney } from "../sms/sms.service";
 import * as storeRepository from "../store/store.repository";
 import { loadAccess } from "../users/access.service";
+import * as substitutions from "./substitutions.service";
 import * as ordersRepository from "./orders.repository";
 import type { OrderRow } from "./orders.repository";
 import * as tripClose from "./trip-close";
@@ -277,7 +278,7 @@ async function visible(context: AuthedContext, id: string): Promise<OrderRow> {
   return order;
 }
 
-async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<OrderRow> {
+export async function lockVisible(tx: Tx, context: AuthedContext, id: string): Promise<OrderRow> {
   const order = await ordersRepository.lockOrder(tx, id);
   if (!order || !isBranchVisible(context, order.branchId)) throw notFound("Order");
   return order;
@@ -495,7 +496,13 @@ export async function pick(
             { itemId: item.id, preference },
           );
         }
-        if (preference === "call_me" && !line.customerApproved) {
+        // APP-11 (D-265): a substitute the customer approved in the app is their agreement.
+        const approvedInApp = await substitutions.approvedInApp(
+          tx,
+          item.id,
+          line.substituteVariantId,
+        );
+        if (preference === "call_me" && !line.customerApproved && !approvedInApp) {
           throw ruleError(
             BUSINESS_RULES.SUBSTITUTION_NOT_ALLOWED,
             "Call the customer and record that they agreed to the substitute",

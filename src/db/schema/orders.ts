@@ -25,6 +25,7 @@ import {
   MASKED_CALL_DIRECTIONS,
   MASKED_CALL_STATUSES,
   type GeocodedAddressDto,
+  SUBSTITUTION_PROPOSAL_STATUSES,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -931,6 +932,55 @@ export const maskedCalls = pgTable(
     check(
       "masked_calls_duration_ck",
       sql`${t.durationSeconds} is null or ${t.durationSeconds} >= 0`,
+    ),
+  ],
+);
+
+export const substitutionProposalStatus = pgEnum(
+  "substitution_proposal_status",
+  SUBSTITUTION_PROPOSAL_STATUSES,
+);
+
+/**
+ * APP-11 (D-265): a substitute the picker proposed for an order line, answered by the customer
+ * in the app within `online.substitutionReplyMinutes`. An approved one counts as the customer's
+ * agreement when the line is picked; unanswered, the order's own choice applies.
+ */
+export const substitutionProposals = pgTable(
+  "substitution_proposals",
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, restrict),
+    orderItemId: uuid()
+      .notNull()
+      .references(() => orderItems.id, restrict),
+    branchId: uuid()
+      .notNull()
+      .references(() => branches.id, restrict),
+    variantId: uuid()
+      .notNull()
+      .references(() => variants.id, restrict),
+    qtyMilli: milliColumn().notNull(),
+    status: substitutionProposalStatus().notNull().default("pending"),
+    proposedBy: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    expiresAt: timestamptz().notNull(),
+    answeredAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("substitution_proposals_order_idx").on(t.orderId, t.createdAt),
+    index("substitution_proposals_item_idx").on(t.orderItemId),
+    index("substitution_proposals_branch_id_idx").on(t.branchId),
+    index("substitution_proposals_variant_id_idx").on(t.variantId),
+    index("substitution_proposals_proposed_by_idx").on(t.proposedBy),
+    check("substitution_proposals_qty_ck", sql`${t.qtyMilli} > 0`),
+    check(
+      "substitution_proposals_answered_ck",
+      sql`(${t.status} in ('approved', 'declined')) = (${t.answeredAt} is not null)`,
     ),
   ],
 );

@@ -861,6 +861,36 @@ export async function storeFeatured(branchId: string): Promise<StoreProductCardD
   return productCards(branchId, ids);
 }
 
+/**
+ * APP-01 (D-263): the customer sets their own name. It changes the customer record staff see and
+ * the sign-in's display name, with an audit row.
+ */
+export async function renameSelf(context: AuthedContext, name: string): Promise<StoreAccountDto> {
+  const customerId = await storeRepository.customerIdOfUser(db, context.actor.id);
+  if (!customerId) throw notFound("Customer");
+  await db.transaction(async (tx) => {
+    const current = await customersRepository.findCustomer(tx, customerId);
+    if (!current) throw notFound("Customer");
+    if (current.name === name) return;
+    const now = new Date();
+    await customersRepository.updateCustomer(tx, customerId, {
+      name,
+      updatedAt: now,
+      updatedBy: context.actor.id,
+    });
+    await storeRepository.renameUser(tx, context.actor.id, name);
+    await audit.record(tx, context, {
+      action: "customer.updated",
+      entityType: "customer",
+      entityId: customerId,
+      before: { name: current.name },
+      after: { name },
+      reason: "Changed by the customer in the app",
+    });
+  });
+  return storeAccount(context);
+}
+
 export async function storeAccount(context: AuthedContext): Promise<StoreAccountDto> {
   const customerId = await storeRepository.customerIdOfUser(db, context.actor.id);
   const customer = customerId ? await customersRepository.findCustomer(db, customerId) : undefined;

@@ -28,6 +28,11 @@ import {
   type StoreStockDto,
   type StoreVariantDto,
   type StoreZoneDto,
+  compileTargets,
+  isPromotionLive,
+  matchesTargets,
+  type StoreCatalogChangesDto,
+  type StoreOfferDto,
 } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { db, type DbOrTx } from "../../db/client";
@@ -36,6 +41,7 @@ import { newId } from "../../lib/ids";
 import { findBusiness } from "../org/business.repository";
 import { getSetting } from "../org/settings.service";
 import * as snapshot from "../pos/snapshot.service";
+import * as changesRepository from "../sync/changes.repository";
 import * as storeRepository from "./store.repository";
 import { sellerIdentity } from "../org/seller-identity";
 import { couriersOf } from "../couriers/bookings.service";
@@ -363,15 +369,118 @@ export function variantDto(
   };
 }
 
+/** The most products an offers list looks through at a branch (an upazila shop's range). */
+const OFFER_SCAN_LIMIT = 5_000;
+const OFFER_CARD_PRODUCTS = 8;
+
+/** Online promotions a shopper sees as an offer now: no coupon, no card or wallet condition. */
+function shopperPromotions(offer: BranchOffer, now: Date) {
+  return offer.promotions
+    .filter(
+      (promotion) =>
+        // No channels listed means every channel.
+        (promotion.channels.length === 0 || promotion.channels.includes("online")) &&
+        !promotion.couponOnly &&
+        !promotion.tender &&
+        isPromotionLive(promotion, now.getTime()),
+    )
+    .map((promotion) => ({
+      promotion,
+      targets: compileTargets(promotion.targets),
+      exclusions: compileTargets(promotion.exclusions),
+    }));
+}
+
+/**
+ * APP-02 (D-262): the branch's online products on offer — an online promotion touches them now,
+ * or their shelf price is below the MRP — in the list's own order, with each promotion's products.
+ */
+async function onOffer(filter: {
+  branchId: string;
+  categoryId?: string | undefined;
+  q?: string | undefined;
+  sort: "name" | "price" | "-price" | "newest";
+}) {
+  const { rows } = await storeRepository.onlineProducts(
+    db,
+    {
+      branchId: filter.branchId,
+      categoryIds: filter.categoryId ? await categoryTree(filter.categoryId) : undefined,
+      q: filter.q,
+      sort: filter.sort,
+    },
+    { limit: OFFER_SCAN_LIMIT, offset: 0 },
+  );
+  const now = new Date();
+  const offer = await branchOffer(
+    db,
+    filter.branchId,
+    rows.map((row) => row.default_variant_id),
+    now,
+  );
+  const promotions = shopperPromotions(offer, now);
+  const byPromotion = new Map<string, storeRepository.StoreProductRow[]>();
+  const kept: storeRepository.StoreProductRow[] = [];
+  for (const row of rows) {
+    const item = offer.items.get(row.default_variant_id);
+    if (!item) continue;
+    let touched = item.mrpPaisa !== null && shelfPrice(item) < item.mrpPaisa;
+    for (const { promotion, targets, exclusions } of promotions) {
+      if (matchesTargets(item, exclusions)) continue;
+      if (!promotion.appliesToAll && !matchesTargets(item, targets)) continue;
+      touched = true;
+      const list = byPromotion.get(promotion.id) ?? [];
+      list.push(row);
+      byPromotion.set(promotion.id, list);
+    }
+    if (touched) kept.push(row);
+  }
+  return { rows: kept, promotions, byPromotion };
+}
+
+/** APP-02 (D-262): the offers screen — the shopper-facing promotions running now online. */
+export async function offers(branchId: string): Promise<StoreOfferDto[]> {
+  await assertOnlineBranch(branchId);
+  const { promotions, byPromotion } = await onOffer({ branchId, sort: "name" });
+  const live = promotions.filter(({ promotion }) => byPromotion.has(promotion.id));
+  const descriptions = await storeRepository.promotionDescriptions(
+    db,
+    live.map(({ promotion }) => promotion.id),
+  );
+  const result: StoreOfferDto[] = [];
+  for (const { promotion } of live) {
+    result.push({
+      promotionId: promotion.id,
+      name: promotion.name,
+      description: descriptions.get(promotion.id) ?? null,
+      endsAt: promotion.endsAt,
+      products: await cardsOf(
+        branchId,
+        (byPromotion.get(promotion.id) ?? []).slice(0, OFFER_CARD_PRODUCTS),
+      ),
+    });
+  }
+  return result;
+}
+
 export async function products(query: {
   branchId: string;
   categoryId?: string | undefined;
   q?: string | undefined;
   sort: "name" | "price" | "-price" | "newest";
+  onOffer?: boolean | undefined;
   page: number;
   pageSize: number;
 }): Promise<{ rows: StoreProductCardDto[]; total: number }> {
   await assertOnlineBranch(query.branchId);
+  if (query.onOffer) {
+    const { rows } = await onOffer(query);
+    const start = (query.page - 1) * query.pageSize;
+    return {
+      rows: await cardsOf(query.branchId, rows.slice(start, start + query.pageSize)),
+      total: rows.length,
+    };
+  }
   const { rows, total } = await storeRepository.onlineProducts(
     db,
     {
@@ -521,5 +630,75 @@ export async function deliveryVatOf(
     deliveryVatPaisa: Number(
       vatFromInclusive(paisa(order.deliveryFeePaisa), shop.defaultVatRateBp),
     ),
+  };
+}
+
+/** More changed SKUs than this since the cursor: loading the catalogue again is cheaper. */
+const CHANGES_RESYNC_AT = 5_000;
+
+/**
+ * APP-08 (D-264): the online catalogue's changes at a branch since the app's cursor, read from
+ * the same versioned change feed the desktop tills use (with its safe horizon). Prices, MRP,
+ * online visibility and stock levels move a variant; a catalogue-wide change (category, unit,
+ * settings) asks for a full reload. Reservations by other shoppers are not in the feed; the
+ * cart and checkout check stock again.
+ */
+export async function catalogChanges(query: {
+  branchId: string;
+  since: number;
+  limit: number;
+}): Promise<StoreCatalogChangesDto> {
+  await assertOnlineBranch(query.branchId);
+  await changesRepository.takeHorizonSample(db);
+  const horizon = await changesRepository.safeHorizon(db);
+  const resync = (): StoreCatalogChangesDto => ({
+    fullResync: true,
+    variants: [],
+    removed: [],
+    nextCursor: horizon,
+    hasMore: false,
+  });
+  if (query.since === 0 || query.since > horizon) return resync();
+  const rows =
+    horizon > query.since
+      ? await changesRepository.changedRows(db, {
+          branchId: query.branchId,
+          terminalId: "",
+          since: query.since,
+          horizon,
+          limit: query.limit,
+        })
+      : [];
+  if (rows.some((row) => row.kind === "catalog")) return resync();
+  const hasMore = rows.length > query.limit;
+  const page = hasMore ? rows.slice(0, query.limit) : rows;
+  const keys = (kind: string) => page.filter((row) => row.kind === kind).map((row) => row.key);
+  const variantIds = [
+    ...new Set([
+      ...keys("item"),
+      ...keys("stock"),
+      ...(await changesRepository.variantsOfProducts(db, keys("product"))),
+    ]),
+  ];
+  if (variantIds.length > CHANGES_RESYNC_AT) return resync();
+  const [offer, facts] = await Promise.all([
+    branchOffer(db, query.branchId, variantIds),
+    storeRepository.variantFacts(db, variantIds),
+  ]);
+  const variants: { productId: string; variant: StoreVariantDto }[] = [];
+  const removed: string[] = [];
+  for (const id of variantIds) {
+    const fact = facts.get(id);
+    const variant = fact?.isOnline ? variantDto(offer, id, fact.attributes) : null;
+    if (!fact || !variant) removed.push(id);
+    else variants.push({ productId: fact.productId, variant });
+  }
+  const last = page.at(-1);
+  return {
+    fullResync: false,
+    variants,
+    removed,
+    nextCursor: hasMore && last ? last.version : Math.max(query.since, horizon),
+    hasMore,
   };
 }

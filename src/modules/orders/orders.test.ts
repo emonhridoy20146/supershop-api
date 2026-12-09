@@ -17,6 +17,7 @@ import {
   salePayments,
   sales,
   terminals,
+  substitutionProposals,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
@@ -786,5 +787,82 @@ describe("digital commerce deadlines (ONL-33)", () => {
     expect(await alerts()).toBe(1);
     await checkGuidelineTimers();
     expect(await alerts()).toBe(1);
+  });
+});
+
+describe("substitutes answered in the app (APP-11, D-265)", () => {
+  it("declined, expired and approved proposals; an approval is the customer's agreement at picking", async () => {
+    const w = await world();
+    const { owner } = w.shop;
+    const similar = await buildProduct(db, {
+      name: "Another oil",
+      isOnline: true,
+      variant: { pricePaisa: 24_000 },
+    });
+    await openStock(app, owner.headers, [
+      { variantId: similar.variant.id, qtyMilli: 5_000, unitCostPaisa: 20_000 },
+    ]);
+    const order = await w.place(1_000);
+    const confirm = await w.move(owner.headers, order.id, "confirm");
+    const itemId = confirm.body.data.items[0].id as string;
+    await w.move(w.picker.headers, order.id, "start-picking").expect(200);
+    const propose = () =>
+      w.move(w.picker.headers, order.id, "substitutions", {
+        id: newId(),
+        itemId,
+        variantId: similar.variant.id,
+        qtyMilli: 1_000,
+      });
+    const mine = (id: string) =>
+      request(app).get(`/api/v1/store/orders/${id}/substitutions`).set(w.customer);
+    const reply = (proposalId: string, answer: "approve" | "decline") =>
+      request(app)
+        .post(`/api/v1/store/orders/${order.id}/substitutions/${proposalId}/${answer}`)
+        .set(w.customer);
+
+    const first = await propose();
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    const firstId = first.body.data[0].id as string;
+    const listed = await mine(order.id);
+    expect(listed.body.data[0]).toMatchObject({
+      status: "pending",
+      original: { variantId: w.shop.oil.variant.id },
+      proposed: { variantId: similar.variant.id, unitPricePaisa: 24_000 },
+    });
+    expect((await reply(firstId, "decline")).body.data.status).toBe("declined");
+    const declinedPick = await w.move(w.picker.headers, order.id, "pick", {
+      lines: [{ itemId, pickedMilli: 1_000, substituteVariantId: similar.variant.id }],
+    });
+    expect(declinedPick.body.error.details.rule).toBe("SUBSTITUTION_NOT_ALLOWED");
+
+    const second = await propose();
+    const secondId = second.body.data.at(-1).id as string;
+    await db
+      .update(substitutionProposals)
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where(eq(substitutionProposals.id, secondId));
+    const late = await reply(secondId, "approve");
+    expect(late.body.error.details.rule).toBe("SUBSTITUTION_PROPOSAL_CLOSED");
+    const staffView = await request(app)
+      .get(`/api/v1/orders/${order.id}/substitutions`)
+      .set(w.picker.headers);
+    expect(staffView.body.data.map((p: { status: string }) => p.status)).toEqual([
+      "declined",
+      "expired",
+    ]);
+
+    const third = await propose();
+    const thirdId = third.body.data.at(-1).id as string;
+    expect((await reply(thirdId, "approve")).body.data.status).toBe("approved");
+    const picked = await w.move(w.picker.headers, order.id, "pick", {
+      lines: [{ itemId, pickedMilli: 1_000, substituteVariantId: similar.variant.id }],
+    });
+    expect(picked.status, JSON.stringify(picked.body)).toBe(200);
+    expect(picked.body.data.items[0]).toMatchObject({ status: "substituted" });
+    // Another customer cannot see the order's proposals.
+    const other = await shopper();
+    expect(
+      (await request(app).get(`/api/v1/store/orders/${order.id}/substitutions`).set(other)).status,
+    ).toBe(404);
   });
 });

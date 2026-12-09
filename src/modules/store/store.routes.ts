@@ -11,6 +11,11 @@ import {
   idParamSchema,
   putCartBodySchema,
   storeSavedAddressBodySchema,
+  storePointsQuerySchema,
+  storeOffersQuerySchema,
+  storeCatalogChangesQuerySchema,
+  updateStoreAccountBodySchema,
+  customerStatementQuerySchema,
   updateStoreSavedAddressBodySchema,
   storeBranchQuerySchema,
   storeProductListQuerySchema,
@@ -24,12 +29,14 @@ import {
   recordAdClicksBodySchema,
 } from "@supershop/shared";
 import { Router } from "express";
+import { z } from "zod";
 import * as messaging from "../messaging/messaging.service";
 import * as mandates from "../credit/mandates.service";
 import * as repayments from "../credit/repayments.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
 import { sendDownload } from "../../lib/send-file";
+import { sendPdf } from "../../lib/pdf";
 import * as privacyRequests from "../privacy/requests.service";
 import { requireAuth, requirePermission, signedInUserId } from "../../middleware/auth";
 import { clientIp, storefrontLimiter } from "../../middleware/rate-limit";
@@ -38,7 +45,10 @@ import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
 import * as orderProblems from "../orders/order-problems.service";
 import { storeTiers } from "../crm/tiers.service";
+import * as substitutions from "../orders/substitutions.service";
+import * as account from "./account.service";
 import * as addresses from "./addresses.service";
+import { renderStatementPdf, statementFileName } from "../credit/statement-pdf";
 import * as checkout from "./checkout.service";
 import * as storefront from "./storefront.service";
 import * as recommendations from "./recommendations.service";
@@ -151,6 +161,22 @@ storeRouter.get("/catalog/products", validate(productListSchemas), async (req, r
 });
 
 const productSchemas = { params: storeProductParamSchema, query: storeBranchQuerySchema };
+// APP-08 (D-264): what changed in the online catalogue since the app's cursor.
+const changesSchemas = { query: storeCatalogChangesQuerySchema };
+storeRouter.get("/catalog/changes", validate(changesSchemas), async (req, res) => {
+  const { query } = input(req, changesSchemas);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ data: await catalog.catalogChanges(query) });
+});
+
+// APP-02 (D-262): the offers screen.
+const offersSchemas = { query: storeOffersQuerySchema };
+storeRouter.get("/offers", validate(offersSchemas), async (req, res) => {
+  const { query } = input(req, offersSchemas);
+  res.setHeader("Cache-Control", "public, max-age=60");
+  res.json({ data: await catalog.offers(query.branchId) });
+});
+
 storeRouter.get("/catalog/products/:slug", validate(productSchemas), async (req, res) => {
   const { params, query } = input(req, productSchemas);
   res.json({ data: await catalog.product(query.branchId, params.slug) });
@@ -161,6 +187,18 @@ storeRouter.get("/catalog/products/:slug", validate(productSchemas), async (req,
 storeRouter.get("/account", requireAuth(), requirePermission("store.order"), async (req, res) => {
   res.json({ data: await storefront.storeAccount(authedCtx(req)) });
 });
+
+const renameSchemas = { body: updateStoreAccountBodySchema };
+storeRouter.patch(
+  "/account",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(renameSchemas),
+  async (req, res) => {
+    const { body } = input(req, renameSchemas);
+    res.json({ data: await storefront.renameSelf(authedCtx(req), body.name) });
+  },
+);
 
 /** CUS-08 (D-197): the customer's own consents, given or withdrawn as easily as at the counter. */
 storeRouter.get("/consents", requireAuth(), requirePermission("store.order"), async (req, res) => {
@@ -306,6 +344,47 @@ storeRouter.put(
   },
 );
 
+// APP-05 (D-261): the customer's points history and credit statement.
+const pointsSchemas = { query: storePointsQuerySchema };
+storeRouter.get(
+  "/points",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(pointsSchemas),
+  async (req, res) => {
+    const { query } = input(req, pointsSchemas);
+    const { rows, total } = await account.pointsHistory(authedCtx(req), query);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
+
+const ownStatementSchemas = { query: customerStatementQuerySchema };
+storeRouter.get(
+  "/credit/statement",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(ownStatementSchemas),
+  async (req, res) => {
+    const { query } = input(req, ownStatementSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await account.creditStatement(authedCtx(req), query) });
+  },
+);
+
+storeRouter.get(
+  "/credit/statement.pdf",
+  requireAuth(),
+  requirePermission("store.account"),
+  validate(ownStatementSchemas),
+  async (req, res) => {
+    const { query } = input(req, ownStatementSchemas);
+    const statement = await account.creditStatement(authedCtx(req), query);
+    res.setHeader("Cache-Control", "private, no-store");
+    sendPdf(res, await renderStatementPdf(statement), statementFileName(statement));
+  },
+);
+
 // APP-03 (D-260): the customer's saved delivery addresses.
 storeRouter.get(
   "/addresses",
@@ -410,6 +489,44 @@ storeRouter.get(
     const { params } = input(req, orderSchemas);
     const context = authedCtx(req);
     res.json({ data: await checkout.orderOf(await checkout.customerOf(context), params.id) });
+  },
+);
+
+// APP-11 (D-265): the customer answers a substitute in the app.
+storeRouter.get(
+  "/orders/:id/substitutions",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(orderSchemas),
+  async (req, res) => {
+    const { params } = input(req, orderSchemas);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await substitutions.forCustomer(authedCtx(req), params.id) });
+  },
+);
+
+const answerSchemas = {
+  params: z.strictObject({
+    id: idParamSchema.shape.id,
+    proposalId: idParamSchema.shape.id,
+    answer: z.enum(["approve", "decline"]),
+  }),
+};
+storeRouter.post(
+  "/orders/:id/substitutions/:proposalId/:answer",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(answerSchemas),
+  async (req, res) => {
+    const { params } = input(req, answerSchemas);
+    res.json({
+      data: await substitutions.answer(
+        authedCtx(req),
+        params.id,
+        params.proposalId,
+        params.answer === "approve",
+      ),
+    });
   },
 );
 
