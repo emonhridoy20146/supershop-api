@@ -66,6 +66,8 @@ export const users = pgTable(
     email: text(),
     passwordHash: text(),
     pinHash: text(),
+    /** AUTH-17 (D-252): SHA-256 of the supervisor card's number; approves overrides like the PIN. */
+    cardHash: text().unique("users_card_hash_uq"),
     mustChangePassword: boolean().notNull().default(false),
     passwordChangedAt: timestamptz(),
     pinChangedAt: timestamptz(),

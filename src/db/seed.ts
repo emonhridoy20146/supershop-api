@@ -286,7 +286,7 @@ export function seedOptionsFromEnv(source: NodeJS.ProcessEnv): SeedOptions {
     .optional()
     .transform((value) => (value ? value : undefined));
   const schema = z.object({
-    SEED_BUSINESS_NAME: z.string().trim().min(1).max(120).default("SuperShop"),
+    SEED_BUSINESS_NAME: z.string().trim().min(1).max(120).default("Howlader Supershop"),
     SEED_BRANCH_CODE: z
       .string()
       .regex(/^[A-Z0-9]{2,4}$/)

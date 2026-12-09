@@ -53,7 +53,8 @@ import * as locationsRepository from "../inventory/locations.repository";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import * as stockLedger from "../inventory/stock-ledger.service";
 import { assertMethodsEnabled, getSetting } from "../org/settings.service";
-import { issueNumber } from "../org/number-series.service";
+import { acceptIssuedNumber, issueNumber } from "../org/number-series.service";
+import { currentReplay } from "../../lib/document-time";
 import * as overridesService from "../overrides/overrides.service";
 import * as fiscal from "../fiscal/fiscal.service";
 import * as funders from "../promotions/promotion-funders.service";
@@ -570,14 +571,25 @@ async function createInTransaction(
     // POS-28: uploaded by the cashier whose shift is open on the counter (locked above), within
     // that shift and the age limit.
     const maxAgeHours = await getSetting("sales.offlineMaxAgeHours", branchId, tx);
-    if (now.getTime() - soldAt.getTime() > maxAgeHours * 3_600_000) {
+    // docs/08 §5 (D-252): a desktop counter's bill is accepted however late, and flagged.
+    const replay = currentReplay();
+    const late = now.getTime() - soldAt.getTime() > maxAgeHours * 3_600_000;
+    const beforeShift = soldAt.getTime() < shift.openedAt.getTime();
+    if (replay) {
+      if (late) offlineNotes.lateUpload = { soldAt: soldAt.toISOString(), maxAgeHours };
+      if (beforeShift) {
+        offlineNotes.beforeShift = {
+          soldAt: soldAt.toISOString(),
+          shiftOpenedAt: shift.openedAt.toISOString(),
+        };
+      }
+    } else if (late) {
       throw ruleError(
         BUSINESS_RULES.OFFLINE_UPLOAD_TOO_OLD,
         `This bill is older than ${maxAgeHours} hours; a manager must enter it`,
         { soldAt: soldAt.toISOString(), maxAgeHours },
       );
-    }
-    if (soldAt.getTime() < shift.openedAt.getTime()) {
+    } else if (beforeShift) {
       throw ruleError(
         BUSINESS_RULES.OFFLINE_OUTSIDE_SHIFT,
         "This bill was made before your open shift started",
@@ -883,12 +895,27 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
   const { branchId, body, soldAt, businessDate, result, items, offline, offlineNotes, shift } =
     input;
   const totals = result.totals;
-  const invoiceNo = await issueNumber(tx, {
-    branchId,
-    terminalId: input.terminalId,
-    docType: "sale",
-    businessDate,
-  });
+  // docs/08 §3 (D-252): a desktop counter's bill keeps the number it printed offline.
+  const replay = input.channel === "pos" ? currentReplay() : null;
+  const invoiceNo = replay?.invoiceNo
+    ? await acceptIssuedNumber(
+        tx,
+        { branchId, terminalId: input.terminalId, docType: "sale", businessDate },
+        replay.invoiceNo,
+      )
+    : await issueNumber(tx, {
+        branchId,
+        terminalId: input.terminalId,
+        docType: "sale",
+        businessDate,
+      });
+  if (invoiceNo === null) {
+    throw ruleError(
+      BUSINESS_RULES.INVOICE_NUMBER_INVALID,
+      "The invoice number is not from this counter's series",
+      { invoiceNo: replay?.invoiceNo },
+    );
+  }
   const vatRegistered = input.vatRegistered;
   const bin = vatRegistered ? await salesRepository.branchBin(tx, branchId) : null;
   const kept = await changeCredit.resolve(tx, {

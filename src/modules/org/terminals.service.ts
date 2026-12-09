@@ -157,9 +157,19 @@ export async function setActive(
   id: string,
   isActive: boolean,
   reason: string | null,
+  options: { readonly force?: boolean } = {},
 ): Promise<TerminalDto> {
   const view = await loadVisible(context, id);
   if (view.terminal.isActive === isActive) return toDto(view);
+  // docs/08 §7: a counter still holding unsent documents is deactivated only after an export.
+  const unsent = view.terminal.unsentCount ?? 0;
+  if (!isActive && view.terminal.deviceKeyHash !== null && unsent > 0 && !options.force) {
+    throw ruleError(
+      BUSINESS_RULES.TERMINAL_HAS_UNSENT,
+      `Counter ${view.terminal.code} still has ${unsent} unsent documents. Export them on the counter first.`,
+      { unsentCount: unsent },
+    );
+  }
   if (isActive) assertNotWarehouse(await loadVisibleBranch(context, view.terminal.branchId));
   await db.transaction(async (tx) => {
     await terminalsRepository.updateTerminal(tx, id, {
@@ -174,7 +184,7 @@ export async function setActive(
       entityId: id,
       branchId: view.terminal.branchId,
       before: { isActive: view.terminal.isActive },
-      after: { isActive, endedSessions: ended },
+      after: { isActive, endedSessions: ended, ...(options.force ? { forced: true, unsent } : {}) },
       reason,
     });
   });

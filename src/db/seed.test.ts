@@ -330,7 +330,7 @@ describe("seed audit trail", () => {
 describe("seedOptionsFromEnv", () => {
   it("applies defaults, and needs the owner's mobile for the sign-in code (D-228)", () => {
     expect(seedOptionsFromEnv({ SEED_OWNER_PHONE: "01711111111" })).toEqual({
-      businessName: "SuperShop",
+      businessName: "Howlader Supershop",
       branch: { code: "MN", name: "Main branch" },
       terminal: { code: "W1", name: "Web POS 1" },
       owner: { name: "Owner", username: "owner", phone: "01711111111", password: null },

@@ -55,6 +55,7 @@ import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
 import { canSeeDetails } from "../customers/customers.service";
 import * as stockLedger from "../inventory/stock-ledger.service";
 import { getSetting } from "../org/settings.service";
+import { documentNow } from "../../lib/document-time";
 import { issueNumber } from "../org/number-series.service";
 import * as overridesService from "../overrides/overrides.service";
 import { expectedCashOf, lockIfOpen, lockOpenShiftOf, recordCash } from "../shifts/shifts.service";
@@ -287,7 +288,8 @@ export async function writeReturn(
   if (sale.status === "voided") {
     throw ruleError(BUSINESS_RULES.SALE_VOIDED, "This sale was voided; nothing can be returned");
   }
-  const now = new Date();
+  // A return pushed by a desktop counter is dated when it happened (D-252).
+  const now = documentNow();
   const today = businessDateOf(now);
   const window = returnWindowStatus({
     saleBusinessDate: sale.businessDate,
@@ -798,7 +800,7 @@ export async function voidSale(
       throw ruleError(BUSINESS_RULES.SALE_VOIDED, "This sale is already voided");
     }
     if (sale.branchId !== branchId) throw notFound("Sale");
-    const now = new Date();
+    const now = documentNow();
     const today = businessDateOf(now);
     if (voidRule({ paid: true, saleBusinessDate: sale.businessDate, today }) === "use_return") {
       throw ruleError(

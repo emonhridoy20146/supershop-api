@@ -16,6 +16,7 @@ import * as audit from "../audit/audit.service";
 import * as fiscal from "../fiscal/fiscal.service";
 import { sendServiceUpdate } from "../messaging/messaging.service";
 import { smsMoney } from "../sms/sms.service";
+import * as snapshotRepository from "../pos/snapshot.repository";
 import * as receiptsRepository from "./receipts.repository";
 import * as salesRepository from "./sales.repository";
 import { get as getSale } from "./sales.service";
@@ -161,6 +162,46 @@ async function build(
 }
 
 /** The receipt of a sale the reader may see (their own, or `sale.view` in the branch). */
+/**
+ * docs/08 (D-252): the heading an offline desktop counter prints on its receipts — the same
+ * fields `build()` prints, for the branch as it is now (pulled with the counter's meta).
+ */
+export async function receiptHeader(
+  database: DbOrTx,
+  branchId: string,
+): Promise<Pick<ReceiptDto, "business" | "branch" | "mushak">> {
+  const branch = await receiptsRepository.branchProfile(database, branchId);
+  if (!branch) throw new AppError("INTERNAL", `branch ${branchId} missing`);
+  const company = (await receiptsRepository.businessProfile(database, branchId)) ?? {
+    name: branch.name,
+    address: branch.address,
+    phone: branch.phone,
+    bin: null,
+    tradeLicenceNo: null,
+  };
+  const vatRegistered = await snapshotRepository.vatRegistered(database, branchId);
+  const unit = branch.vatRegistrationType === "unit";
+  return {
+    mushak: vatRegistered
+      ? {
+          form: "Mushak-6.3",
+          bin: await salesRepository.branchBin(database, branchId),
+          registeredName: company.name,
+          registeredAddress: unit
+            ? (branch.vatRegisteredAddress ?? branch.address)
+            : (company.address ?? branch.address),
+        }
+      : null,
+    business: {
+      name: company.name,
+      address: company.address,
+      phone: company.phone,
+      tradeLicenceNo: company.tradeLicenceNo,
+    },
+    branch: { code: branch.code, name: branch.name, address: branch.address, phone: branch.phone },
+  };
+}
+
 export async function receipt(context: AuthedContext, saleId: string): Promise<ReceiptDto> {
   const sale = await getSale(context, saleId);
   return build(db, saleId, new Date(sale.soldAt), { duplicate: false, publicView: false });

@@ -246,6 +246,15 @@ export const terminals = pgTable(
     lastSeenAt: timestamptz(),
     lastSyncAt: timestamptz(),
     appVersion: text(),
+    /** docs/08 §2, §7 (D-252): what the desktop counter reports at registration and each push. */
+    deviceName: text(),
+    lastPushAt: timestamptz(),
+    unsentCount: integer(),
+    oldestUnsentAt: timestamptz(),
+    rejectedCount: integer(),
+    clockOffsetMs: integer(),
+    /** The latest document time accepted from the counter (docs/08 §6: out-of-order dates). */
+    lastDocumentAt: timestamptz(),
     isActive: boolean().notNull().default(true),
     syncVersion: syncVersion(),
     createdAt: createdAt(),

@@ -1,7 +1,7 @@
 import {
+  deactivateTerminalBodySchema,
   createTerminalBodySchema,
   idParamSchema,
-  reasonBodySchema,
   terminalListQuerySchema,
   updateTerminalBodySchema,
 } from "@supershop/shared";
@@ -65,7 +65,7 @@ terminalsRouter.patch(
   },
 );
 
-const deactivateSchemas = { params: idParamSchema, body: reasonBodySchema };
+const deactivateSchemas = { params: idParamSchema, body: deactivateTerminalBodySchema };
 terminalsRouter.post(
   "/:id/deactivate",
   requireAuth(),
@@ -74,7 +74,9 @@ terminalsRouter.post(
   async (req, res) => {
     const { params, body } = input(req, deactivateSchemas);
     res.json({
-      data: await terminalsService.setActive(authedCtx(req), params.id, false, body.reason),
+      data: await terminalsService.setActive(authedCtx(req), params.id, false, body.reason, {
+        force: body.force,
+      }),
     });
   },
 );

@@ -26,6 +26,7 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as posting from "../accounting/posting.service";
 import * as audit from "../audit/audit.service";
 import { assertBranchInScope, resolveBranchId } from "../inventory/scope";
+import { documentNow } from "../../lib/document-time";
 import { issueNumber } from "../org/number-series.service";
 import * as shiftsRepository from "./shifts.repository";
 import type { ShiftRow, ShiftView } from "./shifts.repository";
@@ -82,7 +83,8 @@ export async function recordCash(tx: Tx, posting: CashPosting): Promise<string> 
     terminalId: posting.shift.terminalId,
     type,
     amountPaisa,
-    businessDate: businessDateOf(new Date()),
+    // A pushed offline document counts on the day it happened (docs/08, D-252).
+    businessDate: businessDateOf(documentNow()),
     refType: posting.refType ?? null,
     refId: posting.refId ?? null,
     reason: posting.reason ?? null,
@@ -296,7 +298,8 @@ export async function open(
       });
     }
     const now = new Date();
-    const businessDate = businessDateOf(now);
+    const openedAt = documentNow();
+    const businessDate = businessDateOf(openedAt);
     const number = await issueNumber(tx, { branchId, docType: "shift", businessDate });
     await shiftsRepository.insertShift(tx, {
       id: body.id,
@@ -305,7 +308,7 @@ export async function open(
       cashierId: context.actor.id,
       number,
       businessDate,
-      openedAt: now,
+      openedAt,
       openingFloatPaisa: body.openingFloatPaisa,
       openingNote: body.note,
       createdAt: now,
@@ -412,7 +415,7 @@ export async function moveCash(
     await posting.post(tx, context, {
       sourceType: "cash_movement",
       sourceId: body.id,
-      businessDate: businessDateOf(new Date()),
+      businessDate: businessDateOf(documentNow()),
       branchId: shift.branchId,
       memo: `Cash ${body.type.replace("_", " ")}`,
       lines:
@@ -530,6 +533,7 @@ export async function close(
     const expected = await shiftsRepository.expectedCash(tx, id);
     const variance = subtractPaisa(paisa(counted), paisa(expected));
     const now = new Date();
+    const closedAt = documentNow();
     const view = await shiftsRepository.findView(tx, id);
     if (!view) throw notFound("Shift");
     const closedView: ShiftView = {
@@ -538,7 +542,7 @@ export async function close(
       shift: {
         ...view.shift,
         status: "closed",
-        closedAt: now,
+        closedAt,
         closedBy: context.actor.id,
         expectedCashPaisa: expected,
         countedCashPaisa: counted,
@@ -551,7 +555,7 @@ export async function close(
     const report = await buildReport(tx, "z", toDto(context, closedView, expected), counted);
     await shiftsRepository.updateShift(tx, id, {
       status: "closed",
-      closedAt: now,
+      closedAt,
       closedBy: context.actor.id,
       expectedCashPaisa: expected,
       countedCashPaisa: counted,
@@ -566,7 +570,7 @@ export async function close(
       await posting.post(tx, context, {
         sourceType: "shift_close",
         sourceId: id,
-        businessDate: businessDateOf(now),
+        businessDate: businessDateOf(closedAt),
         branchId: shift.branchId,
         memo: variance > 0 ? "Cash over at close" : "Cash short at close",
         lines:

@@ -1,3 +1,4 @@
+import { desktopTerminalsRouter, syncFlagsRouter, syncRouter } from "./modules/sync/sync.routes";
 import { fiscalRouter } from "./modules/fiscal/fiscal.routes";
 import {
   eslRouter,
@@ -550,6 +551,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/edi-partner", ediPartnerRouter);
   app.use("/api/v1/consents", consentsRouter);
   app.use("/api/v1/push-devices", pushDevicesRouter);
+  app.use("/api/v1/sync", syncRouter);
+  app.use("/api/v1/desktop-terminals", desktopTerminalsRouter);
+  app.use("/api/v1/sync-flags", syncFlagsRouter);
   app.use("/api/v1/tiers", tiersRouter);
   app.use("/api/v1/segments", segmentsRouter);
   app.use("/api/v1/campaigns", campaignsRouter);

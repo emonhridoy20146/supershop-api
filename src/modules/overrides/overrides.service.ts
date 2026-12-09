@@ -146,6 +146,75 @@ export async function create(
   return { override: await toDto(body.id), created: true };
 }
 
+/**
+ * docs/08 (D-252, AUTH-17): an approval a manager gave at an offline desktop counter, with the
+ * PIN or supervisor card checked there against the pulled verifier. The server cannot check the
+ * secret again, so it records the approval as given offline and flags it for review; one the
+ * approver may not give here is still recorded (the sale has happened) and flagged.
+ */
+export async function recordOffline(
+  context: AuthedContext,
+  body: {
+    readonly id: string;
+    readonly type: OverrideType;
+    readonly approverId: string;
+    readonly method: "pin" | "card";
+    readonly reason: string;
+    readonly details: Record<string, unknown>;
+  },
+  at: Date,
+): Promise<{ override: OverrideDto; allowed: boolean }> {
+  const branchId = resolveBranchId(context);
+  const existing = await overridesRepository.findOverride(db, body.id);
+  if (existing) {
+    if (
+      existing.override.requestedBy !== context.actor.id ||
+      existing.override.type !== body.type ||
+      existing.override.approvedBy !== body.approverId
+    ) {
+      throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different approval has this id");
+    }
+    return { override: await toDto(body.id), allowed: true };
+  }
+  const approver = await overridesRepository.findApprover(db, body.approverId);
+  if (!approver || approver.type !== "staff") {
+    throw ruleError(BUSINESS_RULES.OVERRIDE_REFUSED, "The approver is not a staff member");
+  }
+  const access = approver.isActive ? await loadAccess(approver) : null;
+  const allowed = access !== null && mayApprove(access, body.type, branchId);
+  await db.transaction(async (tx) => {
+    await overridesRepository.insertOverride(tx, {
+      id: body.id,
+      branchId,
+      terminalId: context.terminalId,
+      type: body.type,
+      requestedBy: context.actor.id,
+      approvedBy: approver.id,
+      reason: body.reason,
+      details: body.details,
+      expiresAt: new Date(at.getTime() + OVERRIDE_TTL_MINUTES * 60_000),
+      createdAt: at,
+      method: body.method,
+      offline: true,
+    });
+    await audit.record(tx, context, {
+      action: "override.approved_offline",
+      entityType: "override",
+      entityId: body.id,
+      branchId,
+      after: {
+        type: body.type,
+        approvedBy: approver.id,
+        method: body.method,
+        allowed,
+        details: body.details,
+      },
+      reason: body.reason,
+    });
+  });
+  return { override: await toDto(body.id), allowed };
+}
+
 export function get(_context: AuthedContext, id: string): Promise<OverrideDto> {
   return toDto(id);
 }

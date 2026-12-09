@@ -82,6 +82,7 @@ const PUBLIC_OPERATIONS = new Set([
   "POST /api/v1/public/unsubscribe/:token",
   "GET /api/v1/public/purchase-orders/:token",
   "GET /api/v1/public/purchase-orders/:token/pdf",
+  "POST /api/v1/sync/register",
 ]);
 
 /**
@@ -118,6 +119,11 @@ const SELF_SERVICE = new Set([
   "POST /api/v1/edi-partner/inbox",
   "GET /api/v1/edi-partner/outbox",
   "POST /api/v1/edi-partner/outbox/:id/ack",
+  // D-252: a registered desktop counter's device key (docs/08); no user permission.
+  "GET /api/v1/sync/hello",
+  "GET /api/v1/sync/changes",
+  "GET /api/v1/sync/catalog",
+  "POST /api/v1/sync/push",
 ]);
 
 const key = (operation: { method: string; path: string }) =>

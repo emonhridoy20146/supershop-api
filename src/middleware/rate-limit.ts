@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { withMeta } from "../lib/route-meta";
 import { normalizeBdPhone } from "@supershop/shared";
 import type { Request, RequestHandler, Response } from "express";
@@ -326,4 +327,27 @@ export const deliveryCodeLimiter = limiter({
   limit: 5,
   keyGenerator: (req) => `delivery-code:${req.auth?.actor.id ?? clientIp(req)}`,
   message: "Too many codes sent. Wait a few minutes and try again.",
+});
+
+/** docs/08 §2 (D-252): 10 registration attempts per 15 minutes per network address. */
+export const registrationLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `sync-register:${clientIp(req)}`,
+  message: "Too many registration attempts from this network. Try again in 15 minutes.",
+});
+
+/** D-252: a desktop counter's sync calls, 240 a minute per device key (pull pages + pushes). */
+export const deviceLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 240,
+  keyGenerator: (req) => {
+    // Counted per key without storing any of it: a short hash names the counter.
+    const key = createHash("sha256")
+      .update(req.get("x-device-key") ?? "")
+      .digest("hex")
+      .slice(0, 16);
+    return `device:${key}`;
+  },
+  message: "Too many sync requests from this counter. Slow down.",
 });

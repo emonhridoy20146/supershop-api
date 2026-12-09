@@ -125,6 +125,43 @@ export async function issueNumber(
   return number;
 }
 
+/**
+ * docs/08 §3 (D-252): a desktop counter numbers its own invoices offline from its series; the
+ * server takes the number it printed. The number must be exactly what the series would format
+ * for that fiscal year; the counter moves past it, so numbers stay unique if the counter is ever
+ * replaced. `null` when the number is not this series' (the push refuses it).
+ */
+export async function acceptIssuedNumber(
+  tx: Tx,
+  key: { branchId: string; terminalId: string; docType: DocumentType; businessDate: string },
+  invoiceNo: string,
+): Promise<string | null> {
+  const lookup = { branchId: key.branchId, terminalId: key.terminalId, docType: key.docType };
+  const locked = await seriesRepository.lockSeries(tx, lookup);
+  if (!locked) return null;
+  const fiscalYear = fiscalYearOf(
+    key.businessDate,
+    await seriesRepository.fiscalYearStartMonth(tx),
+  );
+  const match = /-(\d+)$/.exec(invoiceNo);
+  const number = match?.[1] ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(number) || number < 1) return null;
+  const expected = formatDocumentNumber({
+    prefix: locked.series.prefix,
+    branchCode: locked.branchCode,
+    terminalCode: locked.terminalCode,
+    businessDate: key.businessDate,
+    fiscalYear: fiscalYear.code,
+    number,
+    padding: locked.series.padding,
+  });
+  if (expected !== invoiceNo) return null;
+  const counter = await seriesRepository.lockCounter(tx, locked.series.id, fiscalYear.startYear);
+  if (!counter) throw new Error("number series counter could not be created");
+  if (counter.nextNumber <= number) await seriesRepository.setCounter(tx, counter.id, number + 1);
+  return invoiceNo;
+}
+
 /** Today's fiscal year (ORG-16), the one the series screens show and edit. */
 async function currentFiscalYear(): Promise<{ today: string; fiscalYear: FiscalYear }> {
   const today = businessDateOf(new Date());

@@ -578,9 +578,14 @@ export const overrides = pgTable(
     usedAt: timestamptz(),
     refType: text(),
     refId: uuid(),
+    /** AUTH-17: the approver's PIN or supervisor card (`pin`, `card`). */
+    method: text().notNull().default("pin"),
+    /** docs/08 (D-252): given at an offline desktop counter, checked there, pushed later. */
+    offline: boolean().notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
+    check("overrides_method_ck", sql`${t.method} in ('pin', 'card')`),
     index("overrides_branch_idx").on(t.branchId, t.createdAt),
     index("overrides_terminal_id_idx").on(t.terminalId),
     index("overrides_requested_by_idx").on(t.requestedBy),

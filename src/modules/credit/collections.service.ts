@@ -15,6 +15,7 @@ import {
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db } from "../../db/client";
+import { documentNow } from "../../lib/document-time";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
@@ -124,7 +125,7 @@ export async function receive(
       body.method === "cash"
         ? await lockOpenShiftOf(tx, context.actor.id, context.terminalId)
         : null;
-    const businessDate = businessDateOf(new Date());
+    const businessDate = businessDateOf(documentNow());
     const posted = await ledgerService.postCredit(tx, {
       customerId: body.customerId,
       branchId,

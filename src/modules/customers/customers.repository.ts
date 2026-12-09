@@ -479,3 +479,20 @@ export async function salesOf(
   ]);
   return { rows, summary };
 }
+
+/** docs/08 §3 (D-252): whether the customer's credit account is overdue (CRD-04). */
+export async function isOverdue(database: DbOrTx, customerId: string): Promise<boolean> {
+  const [row] = await database
+    .select({ overdueSince: creditAccounts.overdueSince })
+    .from(creditAccounts)
+    .where(eq(creditAccounts.customerId, customerId));
+  return row?.overdueSince != null;
+}
+
+export async function groupName(database: DbOrTx, groupId: string): Promise<string | null> {
+  const [row] = await database
+    .select({ name: customerGroups.name })
+    .from(customerGroups)
+    .where(eq(customerGroups.id, groupId));
+  return row?.name ?? null;
+}

@@ -163,3 +163,30 @@ export async function branchInvoicePrefix(tx: Tx, branchId: string): Promise<str
     .where(eq(branches.id, branchId));
   return row?.prefix ?? "";
 }
+
+/** docs/08 §3 (D-252): a terminal's sale series with the next number of each fiscal year. */
+export async function terminalSaleSeries(
+  database: DbOrTx,
+  key: { branchId: string; terminalId: string },
+) {
+  const [series] = await database
+    .select()
+    .from(numberSeries)
+    .where(
+      and(
+        eq(numberSeries.branchId, key.branchId),
+        eq(numberSeries.terminalId, key.terminalId),
+        eq(numberSeries.docType, "sale"),
+      ),
+    )
+    .limit(1);
+  if (!series) return null;
+  const counters = await database
+    .select({
+      fiscalYear: numberSeriesCounters.fiscalYear,
+      nextNumber: numberSeriesCounters.nextNumber,
+    })
+    .from(numberSeriesCounters)
+    .where(eq(numberSeriesCounters.seriesId, series.id));
+  return { prefix: series.prefix, padding: series.padding, counters };
+}

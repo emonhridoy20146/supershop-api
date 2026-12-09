@@ -1,4 +1,5 @@
 import type { Actor } from "../lib/request-context";
+import type { DeviceContext } from "../modules/sync/device";
 
 // Request-scoped fields added by middleware. Extend here, never with `as any`.
 declare global {
@@ -14,6 +15,8 @@ declare global {
         /** True when the session came from the `sid` cookie (browser) rather than a bearer token. */
         readonly viaCookie: boolean;
       };
+      /** Set by `requireDevice()` on `/sync/*`: the registered desktop counter (D-252). */
+      device?: DeviceContext;
       /** Set by `requireBranch()`: the acting branch, verified against the actor's branches. */
       branchId?: string;
       /** Set by `validate()`: the parsed body, query and params. */
