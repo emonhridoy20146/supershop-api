@@ -171,7 +171,7 @@ const schema = z.object({
    * boot in production; the per-number and per-day limits never change.
    */
   OTP_IP_HOURLY_LIMIT: blankIsUnset(z.coerce.number().int().min(1).max(10_000).optional()),
-  /** ADM-05 (D-229): the release shown on the system health page; set by the deploy. */
+  /** ADM-05 (D-230): the release shown on the system health page; set by the deploy. */
   APP_VERSION: z.string().trim().min(1).max(64).default("dev"),
 });
 

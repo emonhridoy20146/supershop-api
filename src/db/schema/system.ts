@@ -1,5 +1,5 @@
 /**
- * ADM-05 (task 8.2, D-229): the backup log. The backup script and restore drills report here
+ * ADM-05 (task 8.2, D-230): the backup log. The backup script and restore drills report here
  * (`pnpm backup:record`); the system health page and its watch job read it. Append-only.
  */
 import { BACKUP_KINDS, BACKUP_STATUSES } from "@supershop/shared";

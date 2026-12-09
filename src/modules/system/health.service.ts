@@ -1,5 +1,5 @@
 /**
- * ADM-05 (task 8.2, D-229): the system health page — API, database, background jobs, backups and
+ * ADM-05 (task 8.2, D-230): the system health page — API, database, background jobs, backups and
  * restore tests, terminals and their last sync — with the problems it finds, a watch job that
  * alerts the owner, and the backup log the backup script writes to.
  */

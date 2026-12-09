@@ -238,7 +238,7 @@ export const statementSendUserLimiter = limiter({
   message: "Too many statements sent. Try again later.",
 });
 
-/** ADM-03 (D-229): master data exports are heavy — 10 an hour per user. */
+/** ADM-03 (D-230): master data exports are heavy — 10 an hour per user. */
 export const dataExportLimiter = limiter({
   windowMs: 60 * MINUTE,
   limit: 10,

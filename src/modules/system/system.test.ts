@@ -34,7 +34,7 @@ const limits = {
 const now = new Date("2026-12-09T06:00:00Z");
 const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
 
-describe("health rules (ADM-05, D-229)", () => {
+describe("health rules (ADM-05, D-230)", () => {
   const healthy = {
     now,
     databaseLatencyMs: 3,
@@ -103,7 +103,7 @@ describe("health rules (ADM-05, D-229)", () => {
   });
 });
 
-describe("backup log (ADM-04/05, D-229)", () => {
+describe("backup log (ADM-04/05, D-230)", () => {
   it("checks the script's flags", () => {
     const run = backupRunFromArgs([
       "--status",
@@ -213,7 +213,7 @@ describe("backup log (ADM-04/05, D-229)", () => {
   });
 });
 
-describe("master data export (ADM-03, D-229)", () => {
+describe("master data export (ADM-03, D-230)", () => {
   it("lists the tables, writes a workbook without secrets and masks identity numbers", async () => {
     const branch = await buildBranch(db);
     const owner = await actor({ roles: ["owner"] }, branch.id);

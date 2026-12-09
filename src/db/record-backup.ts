@@ -1,6 +1,6 @@
 /**
  * `pnpm backup:record -- --status succeeded --started … --finished … [--kind restore_test]
- * [--size bytes] [--destination label] [--checksum sha256] [--note text]` (ADM-04/05, D-229):
+ * [--size bytes] [--destination label] [--checksum sha256] [--note text]` (ADM-04/05, D-230):
  * the backup script and the monthly restore drill report each run here; the system health page
  * shows it and a failure alerts the owner.
  */

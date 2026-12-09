@@ -1,5 +1,5 @@
 /**
- * Queries for the master data export (ADM-03) and the system health page (ADM-05), D-229.
+ * Queries for the master data export (ADM-03) and the system health page (ADM-05), D-230.
  * Table names come only from `MASTER_DATA_TABLES` (a fixed list) and are quoted as identifiers.
  */
 import { JOB_NAMES, type BackupKind, type BackupRunInput } from "@supershop/shared";

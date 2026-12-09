@@ -7,7 +7,7 @@ import { input, validate } from "../../middleware/validate";
 import * as dataExport from "./data-export.service";
 import * as health from "./health.service";
 
-/** /api/v1/data-exports — ADM-03 (D-229): all master data, owner-level, audited. */
+/** /api/v1/data-exports — ADM-03 (D-230): all master data, owner-level, audited. */
 export const dataExportsRouter: Router = Router();
 dataExportsRouter.use(requireAuth(), requirePermission("data.export"));
 
@@ -26,7 +26,7 @@ dataExportsRouter.get("/master", dataExportLimiter, validate(masterSchemas), asy
   res.end(file.bytes);
 });
 
-/** /api/v1/system — ADM-05 (D-229): the system health page. */
+/** /api/v1/system — ADM-05 (D-230): the system health page. */
 export const systemRouter: Router = Router();
 systemRouter.use(requireAuth(), requirePermission("system.health.view"));
 
