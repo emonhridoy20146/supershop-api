@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  bigint,
   boolean,
   check,
   index,
@@ -71,6 +72,13 @@ export const users = pgTable(
     failedLogins: integer().notNull().default(0),
     lockedUntil: timestamptz(),
     lastLoginAt: timestamptz(),
+    /** OPS-10 (D-231): the authenticator secret, sealed (AES-256-GCM); set while switched on. */
+    totpSecretEnc: text(),
+    totpEnabledAt: timestamptz(),
+    /** The last 30-second step a code was accepted for; an older or equal step is refused. */
+    totpLastStep: bigint({ mode: "number" }),
+    /** A secret being set up, sealed, until its first code confirms it. */
+    totpPendingSecretEnc: text(),
     isActive: boolean().notNull().default(true),
     /** Supplier-portal users belong to one supplier (set only for type `supplier`). */
     supplierId: uuid().references((): AnyPgColumn => suppliers.id, restrict),
@@ -95,6 +103,7 @@ export const users = pgTable(
     // `::text`: the enum value is new in the same migration transaction.
     check("users_investor_ck", sql`(${t.investorId} is not null) = (${t.type}::text = 'investor')`),
     check("users_customer_ck", sql`(${t.customerId} is not null) = (${t.type} = 'customer')`),
+    check("users_totp_ck", sql`(${t.totpSecretEnc} is null) = (${t.totpEnabledAt} is null)`),
     // One retail sign-in per customer (no phone of its own); B2B buyers (D-173) also point at
     // their company's customer record and carry their own phone.
     uniqueIndex("users_customer_uq")
@@ -304,6 +313,8 @@ export const sessions = pgTable(
      * refers back to the session). Requests then act as the impersonated user, read-only.
      */
     impersonationId: uuid(),
+    /** OPS-10 (D-231): the session may only set up the authenticator (a role requires it). */
+    totpEnrolmentRequired: boolean().notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -335,6 +346,44 @@ export const otpCodes = pgTable(
 );
 
 /** Devices remembered after a second factor ("remember this device for 30 days"). */
+/** OPS-10 (D-231): one-time recovery codes, stored as HMACs; replaced as a set. */
+export const recoveryCodes = pgTable(
+  "recovery_codes",
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    codeHash: text().notNull(),
+    usedAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique("recovery_codes_user_id_code_hash_uq").on(t.userId, t.codeHash)],
+);
+
+/**
+ * OPS-10 (D-231): the pending second step of a sign-in whose password was right, for the
+ * authenticator (no SMS is sent until asked). The token is stored as an HMAC.
+ */
+export const loginChallenges = pgTable(
+  "login_challenges",
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, restrict),
+    tokenHash: text().notNull().unique("login_challenges_token_hash_uq"),
+    expiresAt: timestamptz().notNull(),
+    attempts: integer().notNull().default(0),
+    consumedAt: timestamptz(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("login_challenges_user_id_idx").on(t.userId),
+    check("login_challenges_attempts_ck", sql`${t.attempts} >= 0`),
+  ],
+);
+
 export const trustedDevices = pgTable(
   "trusted_devices",
   {

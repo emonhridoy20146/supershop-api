@@ -2,7 +2,12 @@ import {
   changePasswordBodySchema,
   idParamSchema,
   loginBodySchema,
+  loginSmsCodeBodySchema,
   loginVerifyBodySchema,
+  recoveryCodesBodySchema,
+  totpConfirmBodySchema,
+  totpDisableBodySchema,
+  totpStartBodySchema,
   otpRequestBodySchema,
   otpVerifyBodySchema,
   revokeAllSessionsBodySchema,
@@ -25,6 +30,7 @@ import {
 import { input, validate } from "../../middleware/validate";
 import * as authService from "./auth.service";
 import * as customerAuth from "./customer-auth.service";
+import * as totp from "./totp.service";
 import {
   SESSION_COOKIE,
   sessionCookieOptions,
@@ -110,6 +116,20 @@ authRouter.post(
       throw forbidden("Bearer tokens are issued to the desktop and mobile apps only");
     }
     sendSession(res, body.client, await authService.verifyLogin(ctx(req), body));
+  },
+);
+
+// OPS-10: the authenticator is not at hand — the staff sign-in code by SMS (public, rule 23).
+const smsCodeSchemas = { body: loginSmsCodeBodySchema };
+authRouter.post(
+  "/login/sms-code",
+  loginIpLimiter,
+  otpIpLimiter,
+  loginAccountLimiter,
+  validate(smsCodeSchemas),
+  async (req, res) => {
+    const { body } = input(req, smsCodeSchemas);
+    res.json({ data: await authService.requestSmsCode(ctx(req), body) });
   },
 );
 
@@ -205,6 +225,64 @@ authRouter.post(
     const result = await authService.changePassword(authedCtx(req), body);
     clearDeviceCookie(res);
     res.json({ data: result });
+  },
+);
+
+/**
+ * OPS-10 (D-231): the caller's authenticator app and recovery codes. Reachable from a session
+ * that may only set the authenticator up.
+ */
+const setupAuth = requireAuth({ allowPendingPasswordChange: true });
+
+authRouter.get("/second-factor", setupAuth, async (req, res) => {
+  res.json({ data: await totp.status(authedCtx(req)) });
+});
+
+const totpStartSchemas = { body: totpStartBodySchema };
+authRouter.post(
+  "/second-factor/totp/start",
+  setupAuth,
+  credentialCheckLimiter,
+  validate(totpStartSchemas),
+  async (req, res) => {
+    const { body } = input(req, totpStartSchemas);
+    res.json({ data: await totp.startEnrolment(authedCtx(req), body.password) });
+  },
+);
+
+const totpConfirmSchemas = { body: totpConfirmBodySchema };
+authRouter.post(
+  "/second-factor/totp/confirm",
+  setupAuth,
+  credentialCheckLimiter,
+  validate(totpConfirmSchemas),
+  async (req, res) => {
+    const { body } = input(req, totpConfirmSchemas);
+    res.json({ data: await totp.confirmEnrolment(authedCtx(req), body.code) });
+  },
+);
+
+const recoverySchemas = { body: recoveryCodesBodySchema };
+authRouter.post(
+  "/second-factor/recovery-codes",
+  requireAuth(),
+  credentialCheckLimiter,
+  validate(recoverySchemas),
+  async (req, res) => {
+    const { body } = input(req, recoverySchemas);
+    res.json({ data: await totp.regenerateRecoveryCodes(authedCtx(req), body.code) });
+  },
+);
+
+const totpDisableSchemas = { body: totpDisableBodySchema };
+authRouter.post(
+  "/second-factor/totp/disable",
+  requireAuth(),
+  credentialCheckLimiter,
+  validate(totpDisableSchemas),
+  async (req, res) => {
+    const { body } = input(req, totpDisableSchemas);
+    res.json({ data: await totp.disable(authedCtx(req), body) });
   },
 );
 

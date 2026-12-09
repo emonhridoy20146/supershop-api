@@ -4,6 +4,7 @@ import {
   deactivateUserBodySchema,
   idParamSchema,
   resetPasswordBodySchema,
+  secondFactorResetBodySchema,
   setPinBodySchema,
   setUserBranchesBodySchema,
   setUserScopesBodySchema,
@@ -155,6 +156,21 @@ usersRouter.post(
   async (req, res) => {
     const { params, body } = input(req, resetSchemas);
     res.json({ data: await usersService.resetPassword(authedCtx(req), params.id, body.password) });
+  },
+);
+
+/** OPS-10 (D-231): clear a user's lost authenticator; they set it up again at sign-in. */
+const secondFactorResetSchemas = { params: idParamSchema, body: secondFactorResetBodySchema };
+usersRouter.post(
+  "/:id/second-factor/reset",
+  requireAuth(),
+  requirePermission("user.password.reset"),
+  validate(secondFactorResetSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, secondFactorResetSchemas);
+    res.json({
+      data: await usersService.resetSecondFactor(authedCtx(req), params.id, body.reason),
+    });
   },
 );
 

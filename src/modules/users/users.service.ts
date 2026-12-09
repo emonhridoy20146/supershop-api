@@ -24,7 +24,9 @@ import { generatePassword, hashSecret } from "../../lib/password";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { assertPasswordFitsAccount } from "../auth/password-policy";
+import { clearTrustedDevices } from "../auth/auth.repository";
 import { endSessionsOfUser, liveSessionsOf } from "../auth/session.service";
+import { disableTotp } from "../auth/totp.repository";
 import * as orgBranches from "../org/branches.service";
 import {
   assertBranchesInScope,
@@ -640,6 +642,39 @@ export async function resetPassword(
     return ended;
   });
   return { endedSessions, ...(temporaryPassword ? { temporaryPassword } : {}) };
+}
+
+/**
+ * OPS-10 (D-231): clears another user's authenticator and recovery codes (a lost phone). Their
+ * sessions end and remembered devices are forgotten; the next sign-in sets the app up again when
+ * a role requires it.
+ */
+export async function resetSecondFactor(
+  context: AuthedContext,
+  id: string,
+  reason: string,
+): Promise<{ endedSessions: number }> {
+  assertNotSelf(context.actor, id, "Switch your own authenticator off from your account page");
+  const loaded = await loadManageable(context, id);
+  await assertCredentialsManageable(context, loaded);
+  return db.transaction(async (tx: Tx) => {
+    const now = new Date();
+    await disableTotp(tx, loaded.user.id);
+    const ended = await endSessionsOfUser(tx, loaded.user.id, "revoked_by_admin");
+    const devices = await clearTrustedDevices(tx, loaded.user.id, now);
+    await audit.record(tx, context, {
+      action: "auth.totp_reset",
+      entityType: "user",
+      entityId: loaded.user.id,
+      reason,
+      after: {
+        hadAuthenticator: loaded.user.totpEnabledAt !== null,
+        endedSessions: ended,
+        devices,
+      },
+    });
+    return { endedSessions: ended };
+  });
 }
 
 /** Sets another user's POS PIN (AUTH-02 needs it in phase 3); the user's sessions end. */

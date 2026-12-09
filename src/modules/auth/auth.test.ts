@@ -421,6 +421,8 @@ describe("audit chain", () => {
   });
 });
 
+// Owners and managers must also set the authenticator up (OPS-10, D-231; totp.test.ts), so the
+// remembered-device cases use the roles that confirm by SMS only.
 describe("SMS second factor for owners and managers (AUTH-03, D-228)", () => {
   const verify = (
     body: Record<string, unknown>,
@@ -494,7 +496,7 @@ describe("SMS second factor for owners and managers (AUTH-03, D-228)", () => {
   });
 
   it("gives the apps a device token, lists and forgets remembered devices", async () => {
-    const { user } = await buildUser(db, { roles: ["owner"] });
+    const { user } = await buildUser(db, { roles: ["area_manager"] });
     const identifier = user.username ?? "";
     const desktop = { identifier, password: TEST_PASSWORD, client: "desktop" };
     const first = await login(desktop, {});
@@ -529,7 +531,7 @@ describe("SMS second factor for owners and managers (AUTH-03, D-228)", () => {
   });
 
   it("forgets remembered devices when the password changes or on sign out everywhere", async () => {
-    const { user } = await buildUser(db, { roles: ["manager"] });
+    const { user } = await buildUser(db, { roles: ["system_admin"] });
     const identifier = user.username ?? "";
     const remember = async () => {
       await login({ identifier, password: TEST_PASSWORD, client: "mobile" }, {});

@@ -78,6 +78,8 @@ const SECRET_KEYS = new Set([
   "tokenHash",
   "codeHash",
   "deviceKeyHash",
+  "totpSecretEnc",
+  "totpPendingSecretEnc",
 ]);
 
 /**

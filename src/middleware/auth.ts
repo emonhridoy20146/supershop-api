@@ -82,6 +82,10 @@ export async function signedInUserId(req: Request): Promise<string | null> {
   return found?.user.id ?? null;
 }
 
+/**
+ * `allowPendingPasswordChange`: the account-setup routes (me, sign-out, password, authenticator
+ * setup) that stay open while a password change or the authenticator setup is pending.
+ */
 export function requireAuth(
   options: { allowPendingPasswordChange?: boolean } = {},
 ): RequestHandler {
@@ -126,6 +130,12 @@ export function requireAuth(
     if (user.mustChangePassword && !options.allowPendingPasswordChange) {
       throw forbidden("Change your password to continue", {
         rule: BUSINESS_RULES.PASSWORD_CHANGE_REQUIRED,
+      });
+    }
+    // OPS-10 (D-231): a session whose role requires the authenticator may only set it up.
+    if (session.totpEnrolmentRequired && !options.allowPendingPasswordChange) {
+      throw forbidden("Set up the authenticator app to continue", {
+        rule: BUSINESS_RULES.TOTP_ENROLMENT_REQUIRED,
       });
     }
     await applyLimiter(sessionLimiter, req, res);

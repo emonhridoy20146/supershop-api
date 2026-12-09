@@ -5,6 +5,7 @@ import {
   maskPhone,
   normalizeBdPhone,
   type MeDto,
+  type SecondStepMethod,
   type SecondStepRequiredDto,
   type SessionClient,
   type SessionDto,
@@ -30,6 +31,8 @@ import { loadAccess } from "../users/access.service";
 import * as authRepository from "./auth.repository";
 import { assertPasswordFitsAccount } from "./password-policy";
 import * as sessionRepository from "./session.repository";
+import * as totpRepository from "./totp.repository";
+import * as totp from "./totp.service";
 import { hashSessionToken, newSessionToken, SESSION_LIFETIMES } from "./session-tokens";
 import { isSessionLive } from "./session.service";
 import { bannerOf, stop as stopImpersonation } from "../platform/impersonation.service";
@@ -133,6 +136,8 @@ export async function buildMe(
       email: user.email,
       mustChangePassword: user.mustChangePassword,
       hasPin: user.pinHash !== null,
+      totpEnabled: user.totpEnabledAt !== null,
+      totpEnrolmentRequired: session.totpEnrolmentRequired,
       lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
     },
     business,
@@ -241,25 +246,100 @@ export async function login(
   if (user.type === "supplier" || user.type === "investor") {
     return sendSecondStep(context, user, input.identifier, now, user.type);
   }
-  // AUTH-03: owners and managers confirm with a code, unless this device was remembered.
-  if (await needsSecondFactor(user)) {
+  // AUTH-03, OPS-10: a second step unless this device was remembered — the authenticator when
+  // set up, otherwise an SMS code; a role that requires the authenticator then has to set it up.
+  const plan = await secondFactorPlan(user);
+  const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
+  if (plan.enrolled || plan.smsRequired || plan.totpRequired) {
     const device = input.deviceToken
       ? await authRepository.findTrustedDevice(db, user.id, deviceHash(input.deviceToken), now)
       : undefined;
-    if (!device) return sendSecondStep(context, user, input.identifier, now, "staff");
+    if (!device) {
+      // Not set up yet: the SMS code proves the account's own mobile before the app can be set
+      // up, so a password alone never enrols someone else's authenticator.
+      return plan.enrolled
+        ? authenticatorStep(user, now)
+        : sendSecondStep(context, user, input.identifier, now, "staff");
+    }
     await db.transaction((tx) => authRepository.touchTrustedDevice(tx, device.id, now));
   }
-  const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
-  return openSession(context, user, input.client, now, rehashed);
+  return openSession(
+    context,
+    user,
+    input.client,
+    now,
+    rehashed,
+    plan.totpRequired && !plan.enrolled,
+  );
 }
 
-/** AUTH-03: whether the staff account has a role that must confirm sign-in by SMS. */
-async function needsSecondFactor(user: SignInUser): Promise<boolean> {
-  if (user.type !== "staff") return false;
-  const required: readonly string[] = await getSetting("security.staffSecondFactorRoles");
-  if (required.length === 0) return false;
+interface SecondFactorPlan {
+  /** AUTH-03: a role must confirm by SMS. */
+  readonly smsRequired: boolean;
+  /** OPS-10: a role must use the authenticator. */
+  readonly totpRequired: boolean;
+  /** OPS-10: the authenticator is set up. */
+  readonly enrolled: boolean;
+}
+
+/** AUTH-03, OPS-10: what a staff sign-in must prove after the password. */
+async function secondFactorPlan(user: SignInUser): Promise<SecondFactorPlan> {
+  if (user.type !== "staff") return { smsRequired: false, totpRequired: false, enrolled: false };
+  const smsRoles: readonly string[] = await getSetting("security.staffSecondFactorRoles");
   const access = await loadAccess(user);
-  return access.roles.some((role) => required.includes(role.key));
+  const roleKeys = access.roles.map((role) => role.key);
+  return {
+    smsRequired: roleKeys.some((key) => smsRoles.includes(key)),
+    totpRequired: await totp.totpRequiredFor(roleKeys),
+    enrolled: user.totpEnabledAt !== null,
+  };
+}
+
+/** OPS-10: the authenticator step — a challenge to answer, and no SMS until asked for. */
+async function authenticatorStep(user: SignInUser, now: Date): Promise<SecondStepRequiredDto> {
+  const [challenge, smsFallback, rememberDeviceDays] = await Promise.all([
+    totp.createChallenge(user.id, now),
+    getSetting("security.smsSecondFactorFallback"),
+    getSetting("security.trustedDeviceDays"),
+  ]);
+  const methods: SecondStepMethod[] = ["totp", "recovery_code"];
+  return {
+    twoStep: true,
+    phoneHint: null,
+    expiresAt: challenge.expiresAt.toISOString(),
+    resendAfterSeconds: 0,
+    rememberDeviceDays,
+    methods: smsFallback && user.phone ? [...methods, "sms"] : methods,
+    challenge: challenge.token,
+  };
+}
+
+/** OPS-10: the authenticator is not at hand — the sign-in code by SMS instead (if allowed). */
+export async function requestSmsCode(
+  context: RequestContext,
+  input: { identifier: string; challenge: string },
+): Promise<SecondStepRequiredDto> {
+  const now = new Date();
+  const [user, smsFallback] = await Promise.all([
+    findStaffAccount(input.identifier),
+    getSetting("security.smsSecondFactorFallback"),
+  ]);
+  const challenge = await totpRepository.findLiveChallenge(
+    db,
+    totp.challengeHash(input.challenge),
+    now,
+  );
+  if (!user?.isActive || !challenge || challenge.userId !== user.id) {
+    throw new AppError("UNAUTHENTICATED", WRONG_CODE);
+  }
+  if (!smsFallback) {
+    throw ruleError(
+      BUSINESS_RULES.SECOND_STEP_UNAVAILABLE,
+      "Use the authenticator app or a recovery code",
+    );
+  }
+  const sent = await sendSecondStep(context, user, input.identifier, now, "staff");
+  return { ...sent, challenge: input.challenge };
 }
 
 /** AUTH-03: the stored form of a remembered-device token (the token itself is never stored). */
@@ -509,6 +589,7 @@ async function openSession(
   client: SessionClient,
   now: Date,
   rehashed: string | null,
+  totpEnrolmentRequired = false,
 ): Promise<LoginOutcome> {
   const token = newSessionToken();
   const lifetime = SESSION_LIFETIMES[user.type];
@@ -524,6 +605,7 @@ async function openSession(
       lastSeenAt: now,
       idleTimeoutMinutes: lifetime.idleMinutes,
       expiresAt: new Date(now.getTime() + lifetime.absoluteMinutes * 60_000),
+      totpEnrolmentRequired,
     });
     const access = await loadAccess(user, tx);
     await audit.record(tx, context, {
@@ -611,6 +693,8 @@ async function sendSecondStep(
     expiresAt: expiresAt.toISOString(),
     resendAfterSeconds: 60,
     rememberDeviceDays: audience === "staff" ? await getSetting("security.trustedDeviceDays") : 0,
+    methods: ["sms"],
+    challenge: null,
   };
 }
 
@@ -623,9 +707,14 @@ export async function verifyLogin(
     client: SessionClient;
     audience: SecondStepAudience;
     rememberDevice: boolean;
+    method?: SecondStepMethod | undefined;
+    challenge?: string | undefined;
   },
 ): Promise<LoginOutcome> {
   const now = new Date();
+  if (input.method === "totp" || input.method === "recovery_code") {
+    return verifyAuthenticator(context, { ...input, method: input.method }, now);
+  }
   const purpose = SECOND_STEP_PURPOSE[input.audience];
   const user = await PORTAL_ACCOUNT[input.audience](input.identifier);
   const phone = user?.isActive ? user.phone : null;
@@ -661,9 +750,88 @@ export async function verifyLogin(
     );
     throw new AppError("UNAUTHENTICATED", WRONG_CODE);
   }
-  const opened = await openSession(context, user, input.client, now, null);
+  const challenge = input.challenge;
+  if (challenge) {
+    await db.transaction(async (tx) => {
+      const live = await totpRepository.lockChallenge(tx, totp.challengeHash(challenge), now);
+      if (live?.userId === user.id) await totpRepository.consumeChallenge(tx, live.id, now);
+    });
+  }
+  const plan = await secondFactorPlan(user);
+  return finishSecondStep(context, user, input, now, plan.totpRequired && !plan.enrolled);
+}
+
+async function finishSecondStep(
+  context: RequestContext,
+  user: SignInUser,
+  input: { client: SessionClient; audience: SecondStepAudience; rememberDevice: boolean },
+  now: Date,
+  totpEnrolmentRequired: boolean,
+): Promise<LoginOutcome> {
+  const opened = await openSession(context, user, input.client, now, null, totpEnrolmentRequired);
   const remember = input.audience === "staff" && input.rememberDevice;
   const actor = { id: user.id, roleKeys: opened.me.roles.map((role) => role.key) };
   const trustedDevice = remember ? await trustDevice(context, actor, now) : undefined;
   return trustedDevice ? { ...opened, trustedDevice } : opened;
+}
+
+/** OPS-10: the second step answered with the authenticator's code or a recovery code. */
+async function verifyAuthenticator(
+  context: RequestContext,
+  input: {
+    identifier: string;
+    code: string;
+    client: SessionClient;
+    audience: SecondStepAudience;
+    rememberDevice: boolean;
+    method: "totp" | "recovery_code";
+    challenge?: string | undefined;
+  },
+  now: Date,
+): Promise<LoginOutcome> {
+  const user = input.audience === "staff" ? await findStaffAccount(input.identifier) : undefined;
+  const token = input.challenge;
+  const outcome =
+    user?.isActive && token
+      ? await db.transaction(async (tx) => {
+          const challenge = await totpRepository.lockChallenge(tx, totp.challengeHash(token), now);
+          if (!challenge || challenge.userId !== user.id) return "no_challenge";
+          if (challenge.attempts > totp.CHALLENGE_MAX_ATTEMPTS) {
+            await totpRepository.consumeChallenge(tx, challenge.id, now);
+            return "too_many_attempts";
+          }
+          const accepted =
+            input.method === "totp"
+              ? await totp.acceptTotp(tx, user, input.code, now)
+              : await totp.acceptRecoveryCode(tx, user.id, input.code, now);
+          if (!accepted) return "wrong_code";
+          await totpRepository.consumeChallenge(tx, challenge.id, now);
+          if (input.method === "recovery_code") {
+            await audit.record(tx, context, {
+              action: "auth.recovery_code_used",
+              entityType: "user",
+              entityId: user.id,
+              actor: null,
+              after: { left: await totpRepository.recoveryCodesLeft(tx, user.id) },
+            });
+          }
+          return "ok";
+        })
+      : "unknown_account";
+  if (outcome !== "ok" || !user) {
+    await db.transaction((tx) =>
+      audit.record(tx, context, {
+        action: "auth.login_failed",
+        entityType: "user",
+        entityId: user?.id ?? null,
+        actor: null,
+        after: {
+          identifier: identifierHint(input.identifier),
+          reason: `${input.method}_${outcome}`,
+        },
+      }),
+    );
+    throw new AppError("UNAUTHENTICATED", WRONG_CODE);
+  }
+  return finishSecondStep(context, user, input, now, false);
 }
