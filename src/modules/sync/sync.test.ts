@@ -708,6 +708,15 @@ describe("push (docs/08 §5–6, DSK-04)", () => {
       .set(owner.headers)
       .send({ ...file, documents: [docs.opened], signature });
     expect(tampered.status).toBe(400);
+    // A file over the ordinary 1 MB body limit still reaches the export check (one signed file
+    // cannot be split): refused for its signature, not for its size.
+    const copies = Math.ceil((1.5 * 1024 * 1024) / JSON.stringify(docs.sale).length);
+    const large = await request(app)
+      .post("/api/v1/desktop-terminals/exports")
+      .set(owner.headers)
+      .send({ ...file, documents: Array.from({ length: copies }, () => docs.sale), signature });
+    expect(large.status).toBe(400);
+    expect(large.body.error.message).not.toMatch(/too large/i);
     const uploaded = await request(app)
       .post("/api/v1/desktop-terminals/exports")
       .set(owner.headers)

@@ -1,3 +1,4 @@
+import { SYNC_EXPORT_MAX_BYTES } from "@supershop/shared";
 import { desktopTerminalsRouter, syncFlagsRouter, syncRouter } from "./modules/sync/sync.routes";
 import { fiscalRouter } from "./modules/fiscal/fiscal.routes";
 import {
@@ -359,6 +360,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/webhooks", webhooksRouter);
   // Gateways post the customer back from their own origin; nothing they send is trusted (D-170).
   app.use("/api/v1/public/payments", gatewayCallbacksRouter);
+  // An unsent export from a desktop counter is one signed file that cannot be split.
+  app.use("/api/v1/desktop-terminals/exports", express.json({ limit: SYNC_EXPORT_MAX_BYTES }));
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
   app.use(originCheck(env.CORS_ORIGINS));
