@@ -43,6 +43,7 @@ import { expireAllDue } from "../modules/customers/points.service";
 import { runThrough as runLoyaltyLiability } from "../modules/accounting/loyalty-liability.service";
 import { generateDue } from "../modules/expenses/expenses.service";
 import { runAuditVerification, runIntegrityCheck } from "../modules/insights/integrity";
+import { watchSystemHealth } from "../modules/system/health.service";
 import { markdownSuggestions } from "../modules/insights/markdown";
 import { reorderSuggestions } from "../modules/insights/reorder";
 import { runPosSignals } from "../modules/insights/signals";
@@ -161,6 +162,15 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     schedule: "45 2 * * *",
     retryLimit: 2,
     run: async () => ({ ...(await runIntegrityCheck()) }),
+  },
+  {
+    name: "system-health-watch",
+    label: "System health watch",
+    description:
+      "Alerts the owner once a day about each open problem: backups missing, stale or failed, restore test due, jobs failing, a slow database (ADM-05).",
+    schedule: "*/15 * * * *",
+    retryLimit: 1,
+    run: async () => ({ ...(await watchSystemHealth()) }),
   },
   {
     name: "credit-overdue",

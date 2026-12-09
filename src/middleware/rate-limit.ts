@@ -238,6 +238,14 @@ export const statementSendUserLimiter = limiter({
   message: "Too many statements sent. Try again later.",
 });
 
+/** ADM-03 (D-229): master data exports are heavy — 10 an hour per user. */
+export const dataExportLimiter = limiter({
+  windowMs: 60 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => `data-export:user:${req.auth?.actor.id ?? clientIp(req)}`,
+  message: "Too many exports. Try again later.",
+});
+
 /** CRD-08 (D-228): due reminders sent by staff — 3 a day per customer, 60 an hour per user. */
 export const dueReminderAccountLimiter = limiter({
   windowMs: 24 * 60 * MINUTE,

@@ -94,6 +94,7 @@ import { repacksRouter } from "./modules/inventory/repacks.routes";
 import { stockCountsRouter } from "./modules/inventory/stock-counts.routes";
 import { transfersRouter } from "./modules/inventory/transfers.routes";
 import { healthRouter } from "./modules/health/health.routes";
+import { dataExportsRouter, systemRouter } from "./modules/system/system.routes";
 import { exportsRouter, importsRouter } from "./modules/imports/imports.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
 import { businessRouter } from "./modules/org/business.routes";
@@ -509,6 +510,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/withholdings", withholdingsRouter);
   app.use("/api/v1/fiscal-years", fiscalYearsRouter);
   app.use("/api/v1/book-exports", bookExportsRouter);
+  app.use("/api/v1/data-exports", dataExportsRouter);
+  app.use("/api/v1/system", systemRouter);
   app.use("/api/v1/departments", departmentsRouter);
   app.use("/api/v1/designations", designationsRouter);
   app.use("/api/v1/legal-entities", legalEntitiesRouter);
