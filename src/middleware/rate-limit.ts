@@ -120,6 +120,9 @@ export const overridePinLimiter = limiter({
   skipSuccessfulRequests: true,
   keyGenerator: (req) => {
     const body: unknown = req.body;
+    // AUTH-17: a swiped card names nobody, so swipes count per person asking for the approval.
+    if (typeof body === "object" && body !== null && "cardCode" in body)
+      return `override-card:${req.auth?.actor.id ?? clientIp(req)}`;
     const approver =
       typeof body === "object" && body !== null && "approverId" in body
         ? String(body.approverId)

@@ -1254,6 +1254,13 @@
       "when": 1796845442760,
       "tag": "0178_stored_value_holds",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1796847552217,
+      "tag": "0179_supervisor_cards",
+      "breakpoints": true
     }
   ]
 }

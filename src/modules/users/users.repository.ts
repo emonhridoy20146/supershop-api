@@ -60,6 +60,15 @@ export async function insertUser(tx: Tx, row: typeof users.$inferInsert): Promis
   return user;
 }
 
+/** AUTH-17: whose supervisor card this is (by its keyed blind index). */
+export async function findByCardIndex(database: DbOrTx, cardIndex: string) {
+  const [row] = await database
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.cardIndex, cardIndex));
+  return row ?? null;
+}
+
 export async function updateUser(
   tx: Tx,
   id: string,

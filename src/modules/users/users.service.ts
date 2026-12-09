@@ -21,6 +21,7 @@ import {
   ruleError,
 } from "../../lib/errors";
 import { generatePassword, hashSecret } from "../../lib/password";
+import { blindIndex } from "../../lib/secret-box";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { assertPasswordFitsAccount } from "../auth/password-policy";
@@ -86,6 +87,7 @@ function toDto(loaded: LoadedUser): UserDto {
   return {
     ...toListItem(loaded),
     hasPin: user.pinHash !== null,
+    hasSupervisorCard: user.cardHash !== null,
     mustChangePassword: user.mustChangePassword,
     passwordChangedAt: user.passwordChangedAt?.toISOString() ?? null,
     pinChangedAt: user.pinChangedAt?.toISOString() ?? null,
@@ -697,6 +699,72 @@ export async function setPin(context: AuthedContext, id: string, pin: string): P
       entityType: "user",
       entityId: loaded.user.id,
       after: { endedSessions: ended, hadPin: loaded.user.pinHash !== null },
+    });
+    return row;
+  });
+  return toDto({ ...loaded, user });
+}
+
+/** The blind index's purpose for supervisor cards (overrides look the card up the same way). */
+export const SUPERVISOR_CARD_PURPOSE = "supervisor-card";
+
+/**
+ * AUTH-17 (D-255): enrols a supervisor card. The card's number is kept twice: as argon2id (desktop
+ * tills check a swipe offline, like the PIN) and as a keyed blind index (the server finds who
+ * swiped, and one card belongs to one person). Never in plain text, never in the audit row.
+ */
+export async function setSupervisorCard(
+  context: AuthedContext,
+  id: string,
+  cardCode: string,
+): Promise<UserDto> {
+  assertNotSelf(context.actor, id, "Someone else enrols your supervisor card");
+  const loaded = await loadManageable(context, id);
+  await assertCredentialsManageable(context, loaded);
+  const cardIndex = blindIndex(SUPERVISOR_CARD_PURPOSE, cardCode);
+  const owner = await usersRepository.findByCardIndex(db, cardIndex);
+  if (owner && owner.id !== loaded.user.id) {
+    throw conflictError(CONFLICT_REASONS.DUPLICATE, "This card is already another person's");
+  }
+  const cardHash = await hashSecret(cardCode);
+  const user = await db.transaction(async (tx) => {
+    const now = new Date();
+    const row = await usersRepository.updateUser(tx, loaded.user.id, {
+      cardHash,
+      cardIndex,
+      cardSetAt: now,
+      updatedAt: now,
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "user.supervisor_card_set",
+      entityType: "user",
+      entityId: loaded.user.id,
+      after: { replaced: loaded.user.cardHash !== null },
+    });
+    return row;
+  });
+  return toDto({ ...loaded, user });
+}
+
+/** AUTH-17: a lost card stops approving at once (tills drop it with their next pull). */
+export async function removeSupervisorCard(context: AuthedContext, id: string): Promise<UserDto> {
+  const loaded = await loadManageable(context, id);
+  await assertCredentialsManageable(context, loaded);
+  if (loaded.user.cardHash === null) return toDto(loaded);
+  const user = await db.transaction(async (tx) => {
+    const now = new Date();
+    const row = await usersRepository.updateUser(tx, loaded.user.id, {
+      cardHash: null,
+      cardIndex: null,
+      cardSetAt: null,
+      updatedAt: now,
+      updatedBy: context.actor.id,
+    });
+    await audit.record(tx, context, {
+      action: "user.supervisor_card_removed",
+      entityType: "user",
+      entityId: loaded.user.id,
     });
     return row;
   });

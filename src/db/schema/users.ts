@@ -66,8 +66,13 @@ export const users = pgTable(
     email: text(),
     passwordHash: text(),
     pinHash: text(),
-    /** AUTH-17 (D-252): SHA-256 of the supervisor card's number; approves overrides like the PIN. */
-    cardHash: text().unique("users_card_hash_uq"),
+    /**
+     * AUTH-17 (D-255): argon2id of the supervisor card's number (what desktop tills check offline,
+     * like the PIN), and its keyed blind index (who swiped; one card per person).
+     */
+    cardHash: text(),
+    cardIndex: text().unique("users_card_index_uq"),
+    cardSetAt: timestamptz(),
     mustChangePassword: boolean().notNull().default(false),
     passwordChangedAt: timestamptz(),
     pinChangedAt: timestamptz(),

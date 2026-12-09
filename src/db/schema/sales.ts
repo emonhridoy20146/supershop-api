@@ -579,7 +579,7 @@ export const overrides = pgTable(
     refType: text(),
     refId: uuid(),
     /** AUTH-17: the approver's PIN or supervisor card (`pin`, `card`). */
-    method: text().notNull().default("pin"),
+    method: text().$type<"pin" | "card">().notNull().default("pin"),
     /** docs/08 (D-252): given at an offline desktop counter, checked there, pushed later. */
     offline: boolean().notNull().default(false),
     createdAt: createdAt(),

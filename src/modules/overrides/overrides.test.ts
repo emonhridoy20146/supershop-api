@@ -3,7 +3,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { db } from "../../db/client";
-import { auditLog, overrides } from "../../db/schema";
+import { auditLog, overrides, users } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch, buildRole, TEST_PIN } from "../../test/builders";
@@ -191,5 +191,37 @@ describe("manager approvals (docs/06 §3)", () => {
       429,
     );
     resetRateLimits();
+  });
+
+  it("takes a supervisor card instead of the PIN, finds who swiped it, and stops a removed card (AUTH-17)", async () => {
+    resetRateLimits();
+    const { branch, cashier, manager, supervisor } = await scene();
+    const owner = await actor({ roles: ["owner"] }, branch.id);
+    const enrol = (id: string, cardCode: string) =>
+      request(app).put(`/api/v1/users/${id}/supervisor-card`).set(owner.headers).send({ cardCode });
+    const set = await enrol(manager.id, ";0004512344?");
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.data.hasSupervisorCard).toBe(true);
+    // One card, one person.
+    expect((await enrol(supervisor.id, "0004512344")).status).toBe(409);
+
+    const approved = await ask(cashier.headers, { cardCode: "0004512344" });
+    expect(approved.status, JSON.stringify(approved.body)).toBe(201);
+    expect(approved.body.data).toMatchObject({ approvedBy: { id: manager.id }, method: "card" });
+    const unknown = await ask(cashier.headers, { cardCode: "9999999999" });
+    expect(unknown.body.error.message).toBe("This card is not enrolled");
+
+    // Never kept or logged as it was swiped; tills get the argon2id verifier.
+    const [row] = await db.select().from(users).where(eq(users.id, manager.id));
+    expect(row?.cardHash).toMatch(/^\$argon2id/);
+    const logged = await db.select().from(auditLog);
+    expect(JSON.stringify(logged)).not.toContain("0004512344");
+
+    const removed = await request(app)
+      .delete(`/api/v1/users/${manager.id}/supervisor-card`)
+      .set(owner.headers);
+    expect(removed.body.data.hasSupervisorCard).toBe(false);
+    const after = await ask(cashier.headers, { cardCode: "0004512344" });
+    expect(after.body.error.details.rule).toBe("OVERRIDE_REFUSED");
   });
 });

@@ -6,6 +6,7 @@ import {
   resetPasswordBodySchema,
   secondFactorResetBodySchema,
   setPinBodySchema,
+  setSupervisorCardBodySchema,
   setUserBranchesBodySchema,
   setUserScopesBodySchema,
   setUserRolesBodySchema,
@@ -183,6 +184,32 @@ usersRouter.post(
   async (req, res) => {
     const { params, body } = input(req, pinSchemas);
     res.json({ data: await usersService.setPin(authedCtx(req), params.id, body.pin) });
+  },
+);
+
+const cardSchemas = { params: idParamSchema, body: setSupervisorCardBodySchema };
+usersRouter.put(
+  "/:id/supervisor-card",
+  requireAuth(),
+  requirePermission("user.pin.reset"),
+  validate(cardSchemas),
+  async (req, res) => {
+    const { params, body } = input(req, cardSchemas);
+    res.json({
+      data: await usersService.setSupervisorCard(authedCtx(req), params.id, body.cardCode),
+    });
+  },
+);
+
+const cardRemoveSchemas = { params: idParamSchema };
+usersRouter.delete(
+  "/:id/supervisor-card",
+  requireAuth(),
+  requirePermission("user.pin.reset"),
+  validate(cardRemoveSchemas),
+  async (req, res) => {
+    const { params } = input(req, cardRemoveSchemas);
+    res.json({ data: await usersService.removeSupervisorCard(authedCtx(req), params.id) });
   },
 );
 

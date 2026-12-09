@@ -16,10 +16,13 @@ import {
 import { db, type Tx } from "../../db/client";
 import { conflictError, notFound, ruleError } from "../../lib/errors";
 import { verifySecret } from "../../lib/password";
+import { blindIndex } from "../../lib/secret-box";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { resolveBranchId } from "../inventory/scope";
 import { loadAccess } from "../users/access.service";
+import * as usersRepository from "../users/users.repository";
+import { SUPERVISOR_CARD_PURPOSE } from "../users/users.service";
 import * as overridesRepository from "./overrides.repository";
 import type { OverrideRow } from "./overrides.repository";
 
@@ -57,6 +60,7 @@ async function toDto(id: string): Promise<OverrideDto> {
   return {
     id: override.id,
     type: override.type,
+    method: override.method,
     requestedBy: { id: override.requestedBy, name: row.requesterName },
     approvedBy: { id: override.approvedBy, name: row.approverName },
     reason: override.reason,
@@ -76,8 +80,10 @@ export async function create(
   body: {
     readonly id: string;
     readonly type: OverrideType;
-    readonly approverId: string;
-    readonly pin: string;
+    readonly approverId?: string | undefined;
+    readonly pin?: string | undefined;
+    /** AUTH-17: a supervisor card swiped instead of choosing the approver and typing the PIN. */
+    readonly cardCode?: string | undefined;
     readonly reason: string;
     readonly details: Record<string, unknown>;
   },
@@ -93,13 +99,25 @@ export async function create(
     }
     return { override: await toDto(body.id), created: false };
   }
-  const approver = await overridesRepository.findApprover(db, body.approverId);
+  const method = body.cardCode !== undefined ? ("card" as const) : ("pin" as const);
+  const approverId =
+    body.cardCode !== undefined
+      ? ((
+          await usersRepository.findByCardIndex(
+            db,
+            blindIndex(SUPERVISOR_CARD_PURPOSE, body.cardCode),
+          )
+        )?.id ?? null)
+      : (body.approverId ?? null);
+  const approver = approverId ? await overridesRepository.findApprover(db, approverId) : undefined;
   const access =
     approver && approver.type === "staff" && approver.isActive ? await loadAccess(approver) : null;
   const pinOk =
-    approver?.pinHash != null &&
-    access !== null &&
-    (await verifySecret(approver.pinHash, body.pin));
+    method === "card"
+      ? access !== null
+      : approver?.pinHash != null &&
+        access !== null &&
+        (await verifySecret(approver.pinHash, body.pin ?? ""));
   if (!approver || !access || !pinOk || !mayApprove(access, body.type, branchId)) {
     await db.transaction((tx) =>
       audit.record(tx, context, {
@@ -107,17 +125,29 @@ export async function create(
         entityType: "override",
         entityId: body.id,
         branchId,
-        // Never the PIN (docs/06 §8): who was asked, for what, and why it failed.
+        // Never the PIN or the card (docs/06 §8): who was asked, for what, and why it failed.
         after: {
           type: body.type,
-          approverId: body.approverId,
-          failure: !approver || !access ? "unknown_approver" : !pinOk ? "wrong_pin" : "not_allowed",
+          method,
+          approverId,
+          failure:
+            method === "card" && !approverId
+              ? "unknown_card"
+              : !approver || !access
+                ? "unknown_approver"
+                : !pinOk
+                  ? "wrong_pin"
+                  : "not_allowed",
         },
       }),
     );
     throw ruleError(
       BUSINESS_RULES.OVERRIDE_REFUSED,
-      !pinOk ? "Wrong PIN" : "This person cannot approve this here",
+      method === "card" && !approver
+        ? "This card is not enrolled"
+        : !pinOk
+          ? "Wrong PIN"
+          : "This person cannot approve this here",
     );
   }
   await db.transaction(async (tx) => {
@@ -131,6 +161,7 @@ export async function create(
       approvedBy: approver.id,
       reason: body.reason,
       details: body.details,
+      method,
       expiresAt: new Date(now.getTime() + OVERRIDE_TTL_MINUTES * 60_000),
       createdAt: now,
     });
@@ -139,7 +170,7 @@ export async function create(
       entityType: "override",
       entityId: body.id,
       branchId,
-      after: { type: body.type, approvedBy: approver.id, details: body.details },
+      after: { type: body.type, approvedBy: approver.id, method, details: body.details },
       reason: body.reason,
     });
   });
