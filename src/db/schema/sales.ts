@@ -280,6 +280,8 @@ export const salePayments = pgTable(
     reference: text(),
     /** Card BIN prefix (tender offers, PRC-14); never the full card number. */
     cardBin: text(),
+    /** POS-34: the card's last 4 digits from the terminal (with the BIN, the masked card). */
+    cardLast4: text(),
     campaignCode: text(),
     /** PRC-16 (D-191): the bank paying a reward-point redemption (no FK: partitioned table). */
     funderId: uuid(),
@@ -301,6 +303,7 @@ export const salePayments = pgTable(
     index("sale_payments_verified_by_idx").on(t.verifiedBy),
     check("sale_payments_amount_ck", sql`amount_paisa > 0`),
     check("sale_payments_card_bin_ck", sql`card_bin is null or card_bin ~ '^[0-9]{4,8}$'`),
+    check("sale_payments_card_last4_ck", sql`card_last4 is null or card_last4 ~ '^[0-9]{4}$'`),
   ],
 );
 

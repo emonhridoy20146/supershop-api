@@ -222,6 +222,8 @@ function assemble(context: AuthedContext, parts: SaleParts): SaleDto {
       method: payment.method,
       amountPaisa: payment.amountPaisa,
       reference: payment.reference,
+      cardBin: payment.cardBin,
+      cardLast4: payment.cardLast4,
     })),
     promotions: promotions.map(({ row: applied, name, funder }) => ({
       promotionId: applied.promotionId,
@@ -1163,6 +1165,7 @@ export async function writeSale(tx: Tx, context: AuthedContext, input: SaleWrite
         amountPaisa: payment.amountPaisa,
         reference,
         cardBin: payment.cardBin,
+        cardLast4: payment.method === "card" ? (payment.cardLast4 ?? null) : null,
         campaignCode,
         funderId: pointBanks.get(index) ?? null,
       };

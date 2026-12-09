@@ -1,0 +1,2 @@
+ALTER TABLE "sale_payments" ADD COLUMN "card_last4" text;--> statement-breakpoint
+ALTER TABLE "sale_payments" ADD CONSTRAINT "sale_payments_card_last4_ck" CHECK (card_last4 is null or card_last4 ~ '^[0-9]{4}$');

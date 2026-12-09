@@ -147,6 +147,7 @@ async function build(
       method: payment.method,
       amountPaisa: payment.amountPaisa,
       reference: lastFour(payment.reference),
+      cardLast4: payment.cardLast4 ?? null,
     })),
     savingsPaisa: sale.discountPaisa,
     points:

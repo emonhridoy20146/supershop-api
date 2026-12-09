@@ -68,7 +68,12 @@ describe("receipts (POS-08, VAT-02)", () => {
       await openStock(app, owner.headers, [
         { variantId: biscuits.variant.id, qtyMilli: 5000, unitCostPaisa: 8000 },
       ]);
-      const sale = await sellOne(cashier.headers, biscuits.variant.id, 11_500);
+      // POS-34: the terminal's masked card (BIN and last 4) is kept and printed.
+      const sale = await sellOne(cashier.headers, biscuits.variant.id, 11_500, {
+        cardBin: "432199",
+        cardLast4: "7788",
+      });
+      expect(sale.payments[0]).toMatchObject({ cardBin: "432199", cardLast4: "7788" });
 
       const receipt = await request(app)
         .get(`/api/v1/sales/${sale.id}/receipt`)
@@ -92,7 +97,7 @@ describe("receipts (POS-08, VAT-02)", () => {
           },
         ],
         vatBreakdown: [{ vatRateBp: 1500, netPaisa: 11_500, vatPaisa: 1500 }],
-        payments: [{ method: "card", amountPaisa: 11_500, reference: "…3456" }],
+        payments: [{ method: "card", amountPaisa: 11_500, reference: "…3456", cardLast4: "7788" }],
         duplicate: false,
         printCount: 0,
         status: "completed",

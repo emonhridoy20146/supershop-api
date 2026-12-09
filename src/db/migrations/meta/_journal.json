@@ -1261,6 +1261,13 @@
       "when": 1796847552217,
       "tag": "0179_supervisor_cards",
       "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1796849637231,
+      "tag": "0180_card_last4",
+      "breakpoints": true
     }
   ]
 }
