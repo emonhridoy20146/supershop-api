@@ -125,5 +125,13 @@ describe("label-data checks at receiving (PUR-12)", () => {
     expect(
       (await get(owner.headers, `/goods-receipts/${third.id}/label-checks`)).body.data,
     ).toEqual([]);
+    // The rules in force come with the receipt, for screens without settings.view.
+    expect(
+      (await get(owner.headers, `/goods-receipts/${third.id}`)).body.data.receivingRules,
+    ).toEqual({
+      labelCheckRequired: true,
+      onNonCompliance: "block",
+      minDaysToExpiry: 30,
+    });
   });
 });

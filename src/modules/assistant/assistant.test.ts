@@ -405,6 +405,37 @@ describe("the staff assistant (AIA-01, D-226)", () => {
     expect(mine.body.data.map((row: { id: string }) => row.id)).toEqual([conversationId]);
   });
 
+  it("gives reviewers a picker of who has conversations, id and name only", async () => {
+    const { branch } = await shop();
+    const asker = await person(branch.id, ["assistant.use"]);
+    const quiet = await person(branch.id, ["assistant.use"]);
+    const reviewer = await person(branch.id, ["assistant.use", "assistant.review"]);
+    script([answer("Hello.")]);
+    expect((await ask(asker.headers, { question: "Hello?" })).status).toBe(201);
+
+    expect((await request(app).get("/api/v1/assistant/askers").set(asker.headers)).status).toBe(
+      403,
+    );
+    const listed = await request(app)
+      .get("/api/v1/assistant/askers?pageSize=100")
+      .set(reviewer.headers);
+    expect(listed.status, JSON.stringify(listed.body)).toBe(200);
+    const ids = listed.body.data.map((row: { id: string }) => row.id);
+    expect(ids).toContain(asker.user.id);
+    expect(ids).not.toContain(quiet.user.id);
+    const row = listed.body.data.find((item: { id: string }) => item.id === asker.user.id);
+    expect(Object.keys(row).sort()).toEqual(["id", "name"]);
+
+    const searched = await request(app)
+      .get(`/api/v1/assistant/askers?q=${encodeURIComponent(asker.user.name)}`)
+      .set(reviewer.headers);
+    expect(searched.body.data.map((item: { id: string }) => item.id)).toContain(asker.user.id);
+    const theirs = await request(app)
+      .get(`/api/v1/assistant/conversations?userId=${asker.user.id}`)
+      .set(reviewer.headers);
+    expect(theirs.body.data).toHaveLength(1);
+  });
+
   it("stores a declined answer without sending it back later", async () => {
     const { branch } = await shop();
     const cashier = await person(branch.id, ["assistant.use"]);

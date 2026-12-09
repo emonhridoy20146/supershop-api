@@ -1,5 +1,6 @@
 import {
   askAssistantBodySchema,
+  assistantAskerListQuerySchema,
   assistantConversationListQuerySchema,
   createSopBodySchema,
   idParamSchema,
@@ -41,6 +42,18 @@ assistantRouter.get("/conversations", validate(listSchemas), async (req, res) =>
   const result = await assistant.listConversations(authedCtx(req), query);
   res.json({ data: result.rows, meta: listMeta(query, result.total) });
 });
+
+const askerSchemas = { query: assistantAskerListQuerySchema };
+assistantRouter.get(
+  "/askers",
+  requirePermission("assistant.review"),
+  validate(askerSchemas),
+  async (req, res) => {
+    const { query } = input(req, askerSchemas);
+    const result = await assistant.listAskers(authedCtx(req), query);
+    res.json({ data: result.rows, meta: listMeta(query, result.total) });
+  },
+);
 
 const idSchemas = { params: idParamSchema };
 assistantRouter.get("/conversations/:id", validate(idSchemas), async (req, res) => {

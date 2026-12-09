@@ -564,6 +564,22 @@ function wordsOf(text: string): Set<string> {
   );
 }
 
+/** Each served view mapped to the counted view a tap on it counts against (itself if counted). */
+async function countedViews(
+  served: readonly repository.EventRow[],
+): Promise<Map<string, repository.EventRow>> {
+  const minutes = await getSetting("online.sponsoredViewDedupMinutes");
+  const pairs = await Promise.all(
+    served.map(async (view) => {
+      if (view.counted) return [view.id, view] as const;
+      const since = new Date(view.occurredAt.getTime() - minutes * MINUTE_MS);
+      const behind = await repository.countedViewBehind(db, view, since);
+      return behind ? ([view.id, behind] as const) : undefined;
+    }),
+  );
+  return new Map(pairs.filter((pair) => pair !== undefined));
+}
+
 /** D-227: who a view went to, keyed so the address or account cannot be read back. */
 function visitorHashOf(visitor: string): string {
   return createHmac("sha256", env.SESSION_SECRET).update(`ad-view:${visitor}`).digest("hex");
@@ -691,25 +707,27 @@ export async function sponsored(
 }
 
 /**
- * Taps on served views: unknown or stale views are not counted; a view counts one tap. A tap on a
- * view that was not counted (served again within the window, D-227) is not counted either, so
- * taps never outnumber counted views.
+ * Taps on served views: unknown or stale views are not counted; a counted view counts one tap.
+ * A tap on a view that was not counted (served again within the window, D-227) is counted
+ * against the visitor's counted view of the same booking and product it repeated, in that view's
+ * slot, so the tap is not lost and taps still never outnumber counted views.
  */
 export async function recordClicks(
   body: z.output<typeof recordAdClicksBodySchema>,
   now = new Date(),
 ): Promise<RecordAdClicksResultDto> {
-  const views = await repository.impressionsByIds(
+  const served = await repository.impressionsByIds(
     db,
     body.clicks.map((click) => click.impressionId),
   );
+  const views = await countedViews(served);
   const valid = body.clicks.flatMap((click) => {
-    const view = views.find((row) => row.id === click.impressionId);
+    const tapped = served.find((row) => row.id === click.impressionId);
+    const view = tapped ? views.get(tapped.id) : undefined;
     const at = new Date(click.occurredAt);
-    const seen = view?.occurredAt.getTime() ?? 0;
+    const seen = tapped?.occurredAt.getTime() ?? 0;
     const fresh =
       view !== undefined &&
-      view.counted &&
       at.getTime() >= seen - CLOCK_SKEW_MS &&
       at.getTime() <= seen + CLICK_WINDOW_MS &&
       at.getTime() <= now.getTime() + CLOCK_SKEW_MS;

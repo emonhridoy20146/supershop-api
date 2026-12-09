@@ -343,7 +343,8 @@ describe("supplier ad bookings (ADS-01, D-224)", () => {
     expect(await events(id, "impression")).toBe(7);
     expect(await counted()).toBe(3);
 
-    // A tap on a view that was not counted is not counted either.
+    // A tap on a repeated view counts against the visitor's counted view it repeated (D-227
+    // addendum), once: tapping both is one tap.
     const tapped = await request(app)
       .post("/api/v1/store/ad-clicks")
       .send({
@@ -352,7 +353,12 @@ describe("supplier ad bookings (ADS-01, D-224)", () => {
           { impressionId: first.body.data[0].impressionId, occurredAt: new Date().toISOString() },
         ],
       });
-    expect(tapped.body.data).toEqual({ recorded: 1, duplicates: 0, ignored: 1 });
+    expect(tapped.body.data).toEqual({ recorded: 1, duplicates: 1, ignored: 0 });
+    const [tap] = await db
+      .select({ impressionId: adEvents.impressionId })
+      .from(adEvents)
+      .where(and(eq(adEvents.bookingId, id), eq(adEvents.kind, "click")));
+    expect(tap?.impressionId).toBe(first.body.data[0].impressionId);
 
     // The proof shows the views not counted; only counted views are billed.
     const proof = await request(app)

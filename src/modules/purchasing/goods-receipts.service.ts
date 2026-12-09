@@ -19,6 +19,7 @@ import {
   unitCostOf,
   type AttachmentDto,
   type GoodsReceiptDto,
+  type ReceivingRulesDto,
   type GoodsReceiptLineDto,
   type GoodsReceiptLineInput,
   type GoodsReceiptListItemDto,
@@ -419,9 +420,19 @@ function toLineDto(
   };
 }
 
+/** PUR-12 rules at the branch, so the screen needs no `settings.view` (web 8.5 budgets). */
+async function receivingRules(branchId: string): Promise<ReceivingRulesDto> {
+  const [labelCheckRequired, onNonCompliance, minDaysToExpiry] = await Promise.all([
+    getSetting("purchasing.labelCheckRequired", branchId),
+    getSetting("purchasing.labelNonCompliance", branchId),
+    getSetting("purchasing.minDaysToExpiry", branchId),
+  ]);
+  return { labelCheckRequired, onNonCompliance, minDaysToExpiry };
+}
+
 async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<GoodsReceiptDto> {
   const items = await receiptsRepository.receiptItems(db, row.id);
-  const [branch, suppliers, variants, order, location, files, userRef, warnings, vat] =
+  const [branch, suppliers, variants, order, location, files, userRef, warnings, vat, rules] =
     await Promise.all([
       branchRef(db, row.branchId),
       supplierRefs(db, [row.supplierId]),
@@ -435,6 +446,7 @@ async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<Good
       userRefs(db, [row.createdBy, row.postedBy]),
       row.status === "draft" ? computeWarnings(db, row, items) : [],
       row.status === "draft" ? vatContextOf(db, row) : null,
+      receivingRules(row.branchId),
     ]);
   if (!location) throw notFound("Location");
   const withCost = canSeeCost(context);
@@ -442,6 +454,7 @@ async function toDto(context: AuthedContext, row: GoodsReceiptRow): Promise<Good
     id: row.id,
     number: row.number,
     status: row.status,
+    receivingRules: rules,
     branch,
     supplier: requireRef(suppliers, row.supplierId, "Supplier"),
     purchaseOrder: order,

@@ -10,6 +10,7 @@ import {
   categories,
   products,
   regions,
+  users,
   variants,
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
@@ -186,6 +187,31 @@ export async function touchConversation(tx: Tx, id: string, questions: number): 
 
 export function titleMatches(text: string): SQL {
   return sql`${assistantConversations.title} ilike ${likePattern(text)}`;
+}
+
+/** Staff with at least one conversation, by name (the reviewer's picker). */
+export async function listAskers(
+  database: DbOrTx,
+  q: string | undefined,
+  direction: "asc" | "desc",
+  window: { readonly limit: number; readonly offset: number },
+): Promise<{ rows: { id: string; name: string }[]; total: number }> {
+  const asked = sql`exists (select 1 from ${assistantConversations} c where c.user_id = ${users.id})`;
+  const where = and(asked, q ? sql`${users.name} ilike ${likePattern(q)}` : undefined);
+  const [rows, [count]] = await Promise.all([
+    database
+      .select({ id: users.id, name: users.name })
+      .from(users)
+      .where(where)
+      .orderBy(direction === "asc" ? asc(users.name) : sql`${users.name} desc`, asc(users.id))
+      .limit(window.limit)
+      .offset(window.offset),
+    database
+      .select({ total: sql<number>`count(*)::int` })
+      .from(users)
+      .where(where),
+  ]);
+  return { rows, total: count?.total ?? 0 };
 }
 
 export async function listConversations(

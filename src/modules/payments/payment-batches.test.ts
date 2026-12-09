@@ -11,6 +11,12 @@ describe("supplier payment batches (PAY-08, PAY-09)", () => {
   it("chooses rails, exports the bank file, and applies the bank's return file", async () => {
     const { owner, approver, branch } = await scene();
     const headers = { ...owner.headers, "x-branch-id": branch.id };
+    const limits = await request(app).get("/api/v1/payment-batches/rail-limits").set(headers);
+    expect(limits.body.data).toEqual({
+      rtgsMinPaisa: 10_000_000,
+      npsbMaxPaisa: 50_000_000,
+      beftnMaxPaisa: 5_000_000_000,
+    });
     const approverHeaders = { ...approver.headers, "x-branch-id": branch.id };
     const bankId = newId();
     await post(headers, "/cash-accounts", {

@@ -1,6 +1,6 @@
 /** ADS-01 (D-224): queries for supplier ad bookings, sponsored serving and ad events. */
 import type { SponsoredSlot } from "@supershop/shared";
-import { and, asc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   adBookingBranches,
@@ -329,6 +329,35 @@ export async function insertEvents(
     .onConflictDoNothing()
     .returning({ id: adEvents.id });
   return written.map((row) => row.id);
+}
+
+/**
+ * D-227 addendum: the visitor's counted view of the same booking and product that an uncounted
+ * view repeated, within the window before it (the latest one).
+ */
+export async function countedViewBehind(
+  database: DbOrTx,
+  view: EventRow,
+  since: Date,
+): Promise<EventRow | undefined> {
+  if (view.visitorHash === null) return undefined;
+  const [row] = await database
+    .select()
+    .from(adEvents)
+    .where(
+      and(
+        eq(adEvents.kind, "impression"),
+        eq(adEvents.counted, true),
+        eq(adEvents.visitorHash, view.visitorHash),
+        eq(adEvents.bookingId, view.bookingId),
+        eq(adEvents.productId, view.productId),
+        gt(adEvents.occurredAt, since),
+        lte(adEvents.occurredAt, view.occurredAt),
+      ),
+    )
+    .orderBy(desc(adEvents.occurredAt))
+    .limit(1);
+  return row;
 }
 
 export async function impressionsByIds(

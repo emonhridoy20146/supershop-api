@@ -24,7 +24,9 @@ import {
   type AskAssistantResultDto,
   type AssistantAnswerStatus,
   type AssistantConversationDetailDto,
+  type AssistantAskerDto,
   type AssistantConversationDto,
+  type assistantAskerListQuerySchema,
   type AssistantMessageDto,
   type AssistantQueryDto,
   type AssistantSourceDto,
@@ -157,6 +159,17 @@ async function conversationDtos(
 
 function canReview(context: AuthedContext): boolean {
   return context.actor.permissions.has("assistant.review");
+}
+
+/** The staff picker of a reviewer (`assistant.review`): who has conversations, id and name. */
+export async function listAskers(
+  context: AuthedContext,
+  query: z.output<typeof assistantAskerListQuerySchema>,
+): Promise<{ rows: AssistantAskerDto[]; total: number }> {
+  if (!canReview(context)) {
+    throw forbidden("Only reviewers can list who uses the assistant");
+  }
+  return repository.listAskers(db, query.q, query.sort.direction, pageWindow(query));
 }
 
 export async function listConversations(

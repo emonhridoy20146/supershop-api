@@ -27,6 +27,7 @@ import {
   type createPaymentBatchBodySchema,
   type paymentBatchListQuerySchema,
   type paymentReturnsBodySchema,
+  type RailLimits,
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx } from "../../db/client";
@@ -127,6 +128,11 @@ async function visible(context: AuthedContext, id: string): Promise<PaymentBatch
   const row = await repository.findBatch(db, id);
   if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Payment batch");
   return row;
+}
+
+/** PAY-08: the rail limits in force (company-wide), for the rail preview. */
+export function railLimits(): Promise<RailLimits> {
+  return getSetting("payments.railLimits");
 }
 
 export async function get(context: AuthedContext, id: string): Promise<PaymentBatchDto> {

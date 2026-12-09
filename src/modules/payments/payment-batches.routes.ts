@@ -65,6 +65,15 @@ paymentBatchesRouter.get(
   },
 );
 
+/** PAY-08: the rail limits in force, for the rail preview without `settings.view`. */
+paymentBatchesRouter.get(
+  "/rail-limits",
+  requirePermission("supplier_payment.view"),
+  async (_req, res) => {
+    res.json({ data: await batches.railLimits() });
+  },
+);
+
 const createSchemas = { body: createPaymentBatchBodySchema };
 paymentBatchesRouter.post(
   "/",
