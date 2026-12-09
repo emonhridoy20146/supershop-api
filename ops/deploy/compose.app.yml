@@ -48,6 +48,10 @@ services:
     restart: unless-stopped
     env_file: /etc/supershop/web.env
     stop_grace_period: 30s
+    # Read-only like the API. Next.js writes only its image and fetch cache, kept in memory and
+    # owned by `node` (uid/gid 1000 in node:22-bookworm-slim); it refills after a restart.
+    read_only: true
+    tmpfs: ["/tmp", "/app/web/.next/cache:uid=1000,gid=1000,mode=0755"]
     init: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

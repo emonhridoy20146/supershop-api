@@ -193,6 +193,8 @@ describe("online order workflow (ONL-05…10)", () => {
     expect((await w.move(owner.headers, order.id, "dispatch")).status).toBe(422);
     const notRider = await w.move(owner.headers, order.id, "assign", { userId: w.cashier.id });
     expect(notRider.body.error.details.rule).toBe("RIDER_INVALID");
+    // The refusal says which check failed: a cashier has no order.deliver.
+    expect(notRider.body.error.details.reason).toBe("no_deliver_permission");
     await w.move(owner.headers, order.id, "assign", { userId: w.rider.id }).expect(200);
     const sent = smsTo("order_delivery_code");
     await w.move(w.rider.headers, order.id, "dispatch").expect(200);

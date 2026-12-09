@@ -827,18 +827,30 @@ export async function assign(
   return get(context, id);
 }
 
+/** Why a person cannot take a delivery (the error's `reason`, so the screen and logs can say). */
+type RiderRefusal = "not_active_staff" | "no_deliver_permission" | "not_in_branch";
+
+function riderRefusal(
+  rider: { readonly type: string; readonly isActive: boolean } | undefined,
+  access: Awaited<ReturnType<typeof loadAccess>> | null,
+  branchId: string,
+): RiderRefusal | null {
+  if (!rider || !access) return "not_active_staff";
+  if (!access.permissions.has("order.deliver")) return "no_deliver_permission";
+  if (access.branchIds !== "all" && !access.branchIds.has(branchId)) return "not_in_branch";
+  return null;
+}
+
 /** Active staff who may deliver for the branch; returns their name. */
 export async function assertRider(tx: Tx, userId: string, branchId: string): Promise<string> {
   const rider = await authRepository.findUser(tx, userId);
   const access =
     rider && rider.type === "staff" && rider.isActive ? await loadAccess(rider, tx) : null;
-  if (
-    !rider ||
-    !access ||
-    !access.permissions.has("order.deliver") ||
-    (access.branchIds !== "all" && !access.branchIds.has(branchId))
-  ) {
-    throw ruleError(BUSINESS_RULES.RIDER_INVALID, "This person cannot deliver for this branch");
+  const reason = riderRefusal(rider, access, branchId);
+  if (reason !== null || !rider) {
+    throw ruleError(BUSINESS_RULES.RIDER_INVALID, "This person cannot deliver for this branch", {
+      reason: reason ?? "not_active_staff",
+    });
   }
   return rider.name;
 }
