@@ -19,6 +19,7 @@
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "format": "prettier --write .",
     "sync:shared": "pnpm install --force",
+    "openapi": "tsx --env-file-if-exists=.env src/openapi/write.ts",
     "worker": "tsx --env-file-if-exists=.env src/worker.ts"
   },
   "dependencies": {

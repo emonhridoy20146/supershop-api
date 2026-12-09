@@ -11,3 +11,6 @@ coverage
 *.log
 .DS_Store
 storage/
+
+# pnpm openapi output (D-238)
+/openapi.json

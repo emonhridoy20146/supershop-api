@@ -27,6 +27,7 @@ import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
 import { httpMetrics } from "./lib/metrics";
 import { metricsRouter } from "./modules/system/metrics.routes";
+import { openapiRouter } from "./openapi/openapi.routes";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { cashFlowRouter } from "./modules/accounting/cash-flow.routes";
 import { loyaltyLiabilityRouter } from "./modules/accounting/loyalty-liability.routes";
@@ -518,6 +519,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/book-exports", bookExportsRouter);
   app.use("/api/v1/data-exports", dataExportsRouter);
   app.use("/api/v1/system", systemRouter);
+  app.use("/api/v1/openapi.json", openapiRouter);
   app.use("/api/v1/departments", departmentsRouter);
   app.use("/api/v1/designations", designationsRouter);
   app.use("/api/v1/legal-entities", legalEntitiesRouter);

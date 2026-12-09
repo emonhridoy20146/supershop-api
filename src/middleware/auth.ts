@@ -7,6 +7,7 @@ import { authenticateKey, looksLikeApiKey } from "../modules/platform/api-keys.s
 import { actorFor, assertMayWrite } from "../modules/platform/impersonation.service";
 import { backOfficeAllows } from "../modules/auth/network-policy";
 import { SESSION_COOKIE } from "../modules/auth/session-tokens";
+import { withMeta } from "../lib/route-meta";
 import { checkBranchAccess } from "../modules/users/access.service";
 import { applyLimiter, sessionLimiter } from "./rate-limit";
 
@@ -90,64 +91,67 @@ export async function signedInUserId(req: Request): Promise<string | null> {
 export function requireAuth(
   options: { allowPendingPasswordChange?: boolean } = {},
 ): RequestHandler {
-  return async (req, res, next) => {
-    const credential = readCredential(req);
-    if (!credential) throw new AppError("UNAUTHENTICATED", "Sign in to continue");
-    if (!credential.viaCookie && looksLikeApiKey(credential.token)) {
-      await authenticateApiKey(req, credential.token);
+  return withMeta<RequestHandler>(
+    async (req, res, next) => {
+      const credential = readCredential(req);
+      if (!credential) throw new AppError("UNAUTHENTICATED", "Sign in to continue");
+      if (!credential.viaCookie && looksLikeApiKey(credential.token)) {
+        await authenticateApiKey(req, credential.token);
+        await applyLimiter(sessionLimiter, req, res);
+        next();
+        return;
+      }
+
+      const found = await authenticate(credential.token);
+      if (!found) {
+        if (credential.viaCookie) clearSessionCookie(res);
+        throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
+      }
+      const { session, user, access } = found;
+      const own: Actor = {
+        id: user.id,
+        type: user.type,
+        name: user.name,
+        roleKeys: access.roles.map((role) => role.key),
+        permissions: access.permissions,
+        isOwner: access.isOwner,
+        branchIds: access.branchIds,
+        sessionId: session.id,
+      };
+      const viewed = session.impersonationId
+        ? await actorFor(session.impersonationId, { id: user.id, name: user.name }, session.id)
+        : null;
+      if (viewed) assertMayWrite(req.method, req.originalUrl);
+      const actor = viewed ?? own;
+      req.auth = {
+        actor,
+        sessionId: session.id,
+        terminalId: session.terminalId,
+        viaCookie: credential.viaCookie,
+      };
+
+      if (user.mustChangePassword && !options.allowPendingPasswordChange) {
+        throw forbidden("Change your password to continue", {
+          rule: BUSINESS_RULES.PASSWORD_CHANGE_REQUIRED,
+        });
+      }
+      // 06 §12a (D-232): a staff session works only from the back-office allow-list.
+      if (user.type === "staff" && !(await backOfficeAllows(req.ip ?? null, session.client))) {
+        throw forbidden("This network is not allowed for the back office", {
+          rule: BUSINESS_RULES.IP_NOT_ALLOWED,
+        });
+      }
+      // OPS-10 (D-231): a session whose role requires the authenticator may only set it up.
+      if (session.totpEnrolmentRequired && !options.allowPendingPasswordChange) {
+        throw forbidden("Set up the authenticator app to continue", {
+          rule: BUSINESS_RULES.TOTP_ENROLMENT_REQUIRED,
+        });
+      }
       await applyLimiter(sessionLimiter, req, res);
       next();
-      return;
-    }
-
-    const found = await authenticate(credential.token);
-    if (!found) {
-      if (credential.viaCookie) clearSessionCookie(res);
-      throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
-    }
-    const { session, user, access } = found;
-    const own: Actor = {
-      id: user.id,
-      type: user.type,
-      name: user.name,
-      roleKeys: access.roles.map((role) => role.key),
-      permissions: access.permissions,
-      isOwner: access.isOwner,
-      branchIds: access.branchIds,
-      sessionId: session.id,
-    };
-    const viewed = session.impersonationId
-      ? await actorFor(session.impersonationId, { id: user.id, name: user.name }, session.id)
-      : null;
-    if (viewed) assertMayWrite(req.method, req.originalUrl);
-    const actor = viewed ?? own;
-    req.auth = {
-      actor,
-      sessionId: session.id,
-      terminalId: session.terminalId,
-      viaCookie: credential.viaCookie,
-    };
-
-    if (user.mustChangePassword && !options.allowPendingPasswordChange) {
-      throw forbidden("Change your password to continue", {
-        rule: BUSINESS_RULES.PASSWORD_CHANGE_REQUIRED,
-      });
-    }
-    // 06 §12a (D-232): a staff session works only from the back-office allow-list.
-    if (user.type === "staff" && !(await backOfficeAllows(req.ip ?? null, session.client))) {
-      throw forbidden("This network is not allowed for the back office", {
-        rule: BUSINESS_RULES.IP_NOT_ALLOWED,
-      });
-    }
-    // OPS-10 (D-231): a session whose role requires the authenticator may only set it up.
-    if (session.totpEnrolmentRequired && !options.allowPendingPasswordChange) {
-      throw forbidden("Set up the authenticator app to continue", {
-        rule: BUSINESS_RULES.TOTP_ENROLMENT_REQUIRED,
-      });
-    }
-    await applyLimiter(sessionLimiter, req, res);
-    next();
-  };
+    },
+    { auth: true },
+  );
 }
 
 function actorOf(req: Request): Actor {
@@ -158,27 +162,33 @@ function actorOf(req: Request): Actor {
 
 /** 403 unless the actor holds every listed permission (docs/06-security.md §3, check 1). */
 export function requirePermission(...required: [Permission, ...Permission[]]): RequestHandler {
-  return (req, _res, next) => {
-    const actor = actorOf(req);
-    const missing = required.filter((permission) => !actor.permissions.has(permission));
-    if (missing.length > 0) {
-      next(forbidden("You do not have permission to do this", { missing }));
-      return;
-    }
-    next();
-  };
+  return withMeta<RequestHandler>(
+    (req, _res, next) => {
+      const actor = actorOf(req);
+      const missing = required.filter((permission) => !actor.permissions.has(permission));
+      if (missing.length > 0) {
+        next(forbidden("You do not have permission to do this", { missing }));
+        return;
+      }
+      next();
+    },
+    { allOf: required },
+  );
 }
 
 /** 403 unless the actor holds at least one of the listed permissions. */
 export function requireAnyPermission(...required: [Permission, ...Permission[]]): RequestHandler {
-  return (req, _res, next) => {
-    const actor = actorOf(req);
-    if (!required.some((permission) => actor.permissions.has(permission))) {
-      next(forbidden("You do not have permission to do this", { anyOf: required }));
-      return;
-    }
-    next();
-  };
+  return withMeta<RequestHandler>(
+    (req, _res, next) => {
+      const actor = actorOf(req);
+      if (!required.some((permission) => actor.permissions.has(permission))) {
+        next(forbidden("You do not have permission to do this", { anyOf: required }));
+        return;
+      }
+      next();
+    },
+    { anyOf: required },
+  );
 }
 
 /**
@@ -186,25 +196,28 @@ export function requireAnyPermission(...required: [Permission, ...Permission[]])
  * (docs/04-api-conventions.md §2, docs/06-security.md §3 check 2). Sets `req.branchId`.
  */
 export function requireBranch(): RequestHandler {
-  return async (req, _res, next) => {
-    const actor = actorOf(req);
-    const header = req.get("x-branch-id");
-    if (!header) {
-      throw new AppError("VALIDATION_FAILED", "Choose a branch first", [
-        { path: "header.x-branch-id", message: "Required" },
-      ]);
-    }
-    if (!idSchema.safeParse(header).success) {
-      throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
-        { path: "header.x-branch-id", message: "Must be a UUIDv7 id" },
-      ]);
-    }
-    const access = await checkBranchAccess(actor, header);
-    if (access === "forbidden") throw forbidden("You do not have access to this branch");
-    if (access === "inactive") {
-      throw ruleError(BUSINESS_RULES.BRANCH_INACTIVE, "This branch is deactivated");
-    }
-    req.branchId = header;
-    next();
-  };
+  return withMeta<RequestHandler>(
+    async (req, _res, next) => {
+      const actor = actorOf(req);
+      const header = req.get("x-branch-id");
+      if (!header) {
+        throw new AppError("VALIDATION_FAILED", "Choose a branch first", [
+          { path: "header.x-branch-id", message: "Required" },
+        ]);
+      }
+      if (!idSchema.safeParse(header).success) {
+        throw new AppError("VALIDATION_FAILED", "Check the highlighted fields", [
+          { path: "header.x-branch-id", message: "Must be a UUIDv7 id" },
+        ]);
+      }
+      const access = await checkBranchAccess(actor, header);
+      if (access === "forbidden") throw forbidden("You do not have access to this branch");
+      if (access === "inactive") {
+        throw ruleError(BUSINESS_RULES.BRANCH_INACTIVE, "This branch is deactivated");
+      }
+      req.branchId = header;
+      next();
+    },
+    { branch: true },
+  );
 }

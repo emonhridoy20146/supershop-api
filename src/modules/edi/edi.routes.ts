@@ -1,3 +1,4 @@
+import { withMeta } from "../../lib/route-meta";
 import {
   EDI_MAX_BYTES,
   EDIFACT_CONTENT_TYPE,
@@ -99,24 +100,27 @@ function partnerOf(req: Request): edi.EdiPartner {
   return partner;
 }
 
-const requireEdiKey: RequestHandler = async (req, res, next) => {
-  const credential = readCredential(req);
-  if (!credential || credential.viaCookie || !edi.looksLikeEdiKey(credential.token)) {
-    throw new AppError("UNAUTHENTICATED", "Send the EDI key as Authorization: Bearer");
-  }
-  const partner = await edi.authenticateEdiKey(credential.token, req.ip ?? null);
-  if (!partner) throw new AppError("UNAUTHENTICATED", "This EDI key is not valid");
-  partners.set(req, partner);
-  // As requireAuth does: the request carries its actor (here the supplier's EDI user).
-  req.auth = {
-    actor: partner.actor,
-    sessionId: partner.connection.id,
-    terminalId: null,
-    viaCookie: false,
-  };
-  await applyLimiter(sessionLimiter, req, res);
-  next();
-};
+const requireEdiKey: RequestHandler = withMeta<RequestHandler>(
+  async (req, res, next) => {
+    const credential = readCredential(req);
+    if (!credential || credential.viaCookie || !edi.looksLikeEdiKey(credential.token)) {
+      throw new AppError("UNAUTHENTICATED", "Send the EDI key as Authorization: Bearer");
+    }
+    const partner = await edi.authenticateEdiKey(credential.token, req.ip ?? null);
+    if (!partner) throw new AppError("UNAUTHENTICATED", "This EDI key is not valid");
+    partners.set(req, partner);
+    // As requireAuth does: the request carries its actor (here the supplier's EDI user).
+    req.auth = {
+      actor: partner.actor,
+      sessionId: partner.connection.id,
+      terminalId: null,
+      viaCookie: false,
+    };
+    await applyLimiter(sessionLimiter, req, res);
+    next();
+  },
+  { auth: true },
+);
 ediPartnerRouter.use(requireEdiKey);
 ediPartnerRouter.use(
   express.text({ type: [EDIFACT_CONTENT_TYPE, "text/plain"], limit: EDI_MAX_BYTES }),

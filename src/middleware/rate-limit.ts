@@ -1,3 +1,4 @@
+import { withMeta } from "../lib/route-meta";
 import { normalizeBdPhone } from "@supershop/shared";
 import type { Request, RequestHandler, Response } from "express";
 import {
@@ -24,7 +25,7 @@ function limiter(
 ): RateLimitRequestHandler {
   const store = new MemoryStore();
   stores.push(store);
-  return rateLimit({
+  const handler = rateLimit({
     store,
     windowMs: options.windowMs,
     limit: options.limit,
@@ -39,6 +40,9 @@ function limiter(
       next(new AppError("RATE_LIMITED", options.message));
     },
   });
+  return typeof options.limit === "number" && typeof options.windowMs === "number"
+    ? withMeta(handler, { rateLimit: { limit: options.limit, windowMs: options.windowMs } })
+    : handler;
 }
 
 /** The caller's network address, IPv6 grouped by /56 as the limiters count it. */
