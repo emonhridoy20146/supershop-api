@@ -1,5 +1,6 @@
 import { pino } from "pino";
 import { env } from "../config/env";
+import { currentCorrelationId } from "./correlation";
 
 interface LoggedError {
   type: string;
@@ -35,6 +36,11 @@ export function serializeError(error: unknown, depth = 0): unknown {
 export const logger = pino({
   level: env.LOG_LEVEL,
   serializers: { err: (error: unknown) => serializeError(error) },
+  // OPS-02 (D-233): every line inside a request or a job names its correlation id.
+  mixin: () => {
+    const correlationId = currentCorrelationId();
+    return correlationId === undefined ? {} : { correlationId };
+  },
   // Never log credentials or session material.
   redact: [
     "req.headers.authorization",

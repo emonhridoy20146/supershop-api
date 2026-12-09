@@ -32,6 +32,7 @@ function runDto(row: RunRow): JobRunDto {
     startedAt: row.startedAt.toISOString(),
     finishedAt: row.finishedAt?.toISOString() ?? null,
     detail: (row.detail as Record<string, unknown> | null) ?? null,
+    correlationId: row.correlationId,
   };
 }
 
@@ -102,6 +103,7 @@ export async function runNow(
   const boss = await getBoss();
   const jobId = await boss.send(name, {
     requestedBy: context.actor.id,
+    correlationId: context.requestId,
     ...(body.branchId ? { branchId: body.branchId } : {}),
   });
   await db.transaction((tx) =>

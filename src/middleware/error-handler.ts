@@ -4,6 +4,8 @@ import { ZodError } from "zod";
 import { PG_ERROR, pgError } from "../db/errors";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
+import { reportError } from "../lib/error-tracking";
+import { routeLabel } from "../lib/metrics";
 
 export const notFound: RequestHandler = (req, _res, next) => {
   next(new AppError("NOT_FOUND", `No route for ${req.method} ${req.path}`));
@@ -79,10 +81,11 @@ function toAppError(err: unknown): AppError | undefined {
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const requestId = req.requestId;
   const known = toAppError(err);
-  if (known && known.status < 500) {
+  if (known && (known.status < 500 || known.code === "UNAVAILABLE")) {
     send(res, known, requestId);
     return;
   }
   logger.error({ err, requestId }, "request failed");
+  reportError(err, { method: req.method, route: routeLabel(req) });
   send(res, new AppError("INTERNAL", "Something went wrong"), requestId);
 };

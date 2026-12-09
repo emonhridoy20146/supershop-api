@@ -246,6 +246,14 @@ export const dataExportLimiter = limiter({
   message: "Too many exports. Try again later.",
 });
 
+/** OPS-02 (D-233): `GET /metrics` — a scrape every few seconds is plenty; 120 a minute per IP. */
+export const metricsLimiter = limiter({
+  windowMs: MINUTE,
+  limit: 120,
+  keyGenerator: (req) => `metrics:ip:${clientIp(req)}`,
+  message: "Too many metrics requests.",
+});
+
 /** CRD-08 (D-228): due reminders sent by staff — 3 a day per customer, 60 an hour per user. */
 export const dueReminderAccountLimiter = limiter({
   windowMs: 24 * 60 * MINUTE,

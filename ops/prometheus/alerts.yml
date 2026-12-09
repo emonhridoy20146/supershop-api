@@ -1,0 +1,114 @@
+# SuperShop alert rules (OPS-02, D-233). Load into Prometheus with `rule_files`; route by the
+# `severity` label in Alertmanager (critical: page the on-call phone; warning: chat/e-mail).
+# Scrape jobs assumed: `supershop-api` (GET /metrics with the METRICS_TOKEN bearer) and
+# `supershop-ready` (blackbox exporter, http_2xx against GET /api/v1/health/ready).
+# `src/lib/metrics.test.ts` checks that every supershop_* metric used here exists.
+groups:
+  - name: supershop-availability
+    rules:
+      - alert: SupershopApiDown
+        expr: up{job="supershop-api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "The API on {{ $labels.instance }} does not answer scrapes"
+      - alert: SupershopNotReady
+        expr: probe_success{job="supershop-ready"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "The readiness check fails: the API cannot reach the database"
+      - alert: SupershopErrorRateHigh
+        expr: |
+          sum(rate(supershop_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(supershop_http_requests_total[5m])) > 0.02
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 2 % of requests fail with a server error"
+      - alert: SupershopErrorRateCritical
+        expr: |
+          sum(rate(supershop_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(supershop_http_requests_total[5m])) > 0.10
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 10 % of requests fail with a server error"
+      - alert: SupershopSlowRequests
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(supershop_http_request_duration_seconds_bucket{route!="/metrics"}[10m]))
+          ) > 1
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The 95th percentile request takes over 1 second"
+
+  - name: supershop-database
+    rules:
+      - alert: SupershopDbPoolWaiting
+        expr: supershop_db_pool_connections{state="waiting"} > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Requests wait for a database connection on {{ $labels.instance }}"
+      - alert: SupershopDbSlow
+        expr: supershop_db_latency_seconds > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "A trivial query takes over 500 ms"
+
+  - name: supershop-health
+    rules:
+      - alert: SupershopHealthCritical
+        expr: supershop_health_problem{level="critical"} == 1
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Health problem {{ $labels.code }} (see System health)"
+      - alert: SupershopHealthWarning
+        expr: supershop_health_problem{level="warning"} == 1
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "Health problem {{ $labels.code }} (see System health)"
+      - alert: SupershopWorkerStalled
+        expr: time() - supershop_worker_last_run_timestamp_seconds > 600
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "No job has started for 10 minutes: the worker is down or stuck"
+      - alert: SupershopJobFailing
+        expr: supershop_job_failing == 1
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The latest run of job {{ $labels.job }} failed"
+      - alert: SupershopBackupStale
+        expr: time() - supershop_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "No successful backup in the last 26 hours"
+      - alert: SupershopTerminalsOffline
+        expr: supershop_terminals{state="offline"} > 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} POS terminal(s) have been offline for 30 minutes"
+
+  - name: supershop-process
+    rules:
+      - alert: SupershopEventLoopLag
+        expr: supershop_nodejs_eventloop_lag_p99_seconds > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The API's event loop lags over 500 ms on {{ $labels.instance }}"
+      - alert: SupershopMemoryHigh
+        expr: supershop_process_resident_memory_bytes > 1.5e9
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The API uses over 1.5 GB of memory on {{ $labels.instance }}"

@@ -496,8 +496,13 @@ export const jobRuns = pgTable(
     status: jobRunStatus().notNull().default("running"),
     attempt: integer().notNull().default(1),
     detail: jsonb(),
+    /** OPS-02 (D-233): the id on the run's log lines and error reports. */
+    correlationId: text(),
   },
-  (t) => [index("job_runs_job_idx").on(t.job, t.startedAt)],
+  (t) => [
+    index("job_runs_job_idx").on(t.job, t.startedAt),
+    index("job_runs_correlation_idx").on(t.correlationId),
+  ],
 );
 
 /**

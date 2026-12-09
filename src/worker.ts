@@ -6,7 +6,10 @@ import { closeDatabase } from "./db/client";
 import { getBoss, JOB_TIME_ZONE, stopBoss } from "./jobs/boss";
 import { JOB_DEFINITIONS, type JobData } from "./jobs/definitions";
 import { runJob } from "./jobs/runner";
+import { flushErrorTracking, initErrorTracking, reportError } from "./lib/error-tracking";
 import { logger } from "./lib/logger";
+
+initErrorTracking("worker");
 
 async function main(): Promise<void> {
   const boss = await getBoss({ worker: true });
@@ -24,6 +27,7 @@ function shutdown(signal: string): void {
   logger.info(`${signal} received, stopping the worker`);
   void stopBoss()
     .then(() => closeDatabase())
+    .then(() => flushErrorTracking())
     .then(() => process.exit(0));
 }
 
@@ -32,5 +36,6 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 
 main().catch((error: unknown) => {
   logger.fatal({ err: error }, "worker failed to start");
-  process.exit(1);
+  reportError(error, { phase: "start" });
+  void flushErrorTracking().finally(() => process.exit(1));
 });

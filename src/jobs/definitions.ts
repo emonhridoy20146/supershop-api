@@ -78,6 +78,8 @@ import { escalateDue } from "../modules/workflow/workflow.service";
 export interface JobData {
   readonly branchId?: string;
   readonly requestedBy?: string;
+  /** OPS-02 (D-233): the request that queued a manual run; its runs log under the same id. */
+  readonly correlationId?: string;
 }
 
 export interface JobDefinition {

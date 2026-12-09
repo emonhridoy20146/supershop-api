@@ -1,18 +1,38 @@
-/** Runs one job and keeps its run log in `job_runs` (status, attempt, what it did or the error). */
+/**
+ * Runs one job and keeps its run log in `job_runs` (status, attempt, what it did or the error).
+ * OPS-02 (D-233): the run works inside a correlation context (the queuing request's id for a
+ * manual run, else `job:<name>:<run id>`), so its log lines, run row and error report match.
+ */
 import { eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { jobRuns } from "../db/schema";
+import { withCorrelation } from "../lib/correlation";
+import { reportError } from "../lib/error-tracking";
 import { newId } from "../lib/ids";
 import { logger } from "../lib/logger";
 import type { JobData, JobDefinition } from "./definitions";
 
-export async function runJob(
+export function runJob(
   definition: JobDefinition,
   data: JobData = {},
   attempt = 1,
 ): Promise<Record<string, unknown>> {
   const id = newId();
-  await db.insert(jobRuns).values({ id, job: definition.name, attempt, status: "running" });
+  const correlationId = data.correlationId ?? `job:${definition.name}:${id}`;
+  return withCorrelation(correlationId, () =>
+    recordRun(definition, data, attempt, { id, correlationId }),
+  );
+}
+
+async function recordRun(
+  definition: JobDefinition,
+  data: JobData,
+  attempt: number,
+  { id, correlationId }: { id: string; correlationId: string },
+): Promise<Record<string, unknown>> {
+  await db
+    .insert(jobRuns)
+    .values({ id, job: definition.name, attempt, status: "running", correlationId });
   const started = Date.now();
   try {
     const detail = await definition.run(data);
@@ -38,6 +58,7 @@ export async function runJob(
       })
       .where(eq(jobRuns.id, id));
     logger.error({ err: error, job: definition.name, attempt }, "job failed");
+    reportError(error, { job: definition.name, attempt: String(attempt), final: String(final) });
     throw error;
   }
 }

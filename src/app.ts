@@ -25,6 +25,8 @@ import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middleware/error-handler";
 import { originCheck } from "./middleware/origin-check";
 import { requestId } from "./middleware/request-id";
+import { httpMetrics } from "./lib/metrics";
+import { metricsRouter } from "./modules/system/metrics.routes";
 import { accountingPeriodRouter, accountsRouter } from "./modules/accounting/accounts.routes";
 import { cashFlowRouter } from "./modules/accounting/cash-flow.routes";
 import { loyaltyLiabilityRouter } from "./modules/accounting/loyalty-liability.routes";
@@ -315,6 +317,8 @@ import { whatsappInboxRouter } from "./modules/whatsapp-inbox/whatsapp-inbox.rou
 export interface AppOptions {
   /** Mounts extra routers before the 404 handler. Tests only. */
   readonly mount?: (app: Express) => void;
+  /** The `/metrics` bearer token; defaults to `METRICS_TOKEN` (OPS-02, D-233). */
+  readonly metricsToken?: string;
 }
 
 /** Builds the Express app without listening, so tests can drive it with supertest. */
@@ -341,6 +345,7 @@ export function createApp(options: AppOptions = {}): Express {
       },
     }),
   );
+  app.use(httpMetrics);
   app.use(helmet());
   app.use(cors({ origin: env.CORS_ORIGINS, credentials: true }));
   // Provider webhooks need the raw body to check signatures: mounted before the JSON parser.
@@ -356,6 +361,7 @@ export function createApp(options: AppOptions = {}): Express {
 
   // Module routers are mounted here, one line per module. See docs/02-architecture.md §4.
   app.use("/api/v1/health", healthRouter);
+  app.use("/metrics", metricsRouter(options.metricsToken ?? env.METRICS_TOKEN));
   app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/audit", auditRouter);
   app.use("/api/v1/users", usersRouter);

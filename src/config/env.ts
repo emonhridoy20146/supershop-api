@@ -173,6 +173,15 @@ const schema = z.object({
   OTP_IP_HOURLY_LIMIT: blankIsUnset(z.coerce.number().int().min(1).max(10_000).optional()),
   /** ADM-05 (D-230): the release shown on the system health page; set by the deploy. */
   APP_VERSION: z.string().trim().min(1).max(64).default("dev"),
+  /** OPS-02 (D-233): where unexpected errors are reported (Sentry DSN). Unset: not reported. */
+  SENTRY_DSN: blankIsUnset(z.url().optional()),
+  /** The environment name on reported errors; defaults to NODE_ENV (e.g. `staging`). */
+  SENTRY_ENVIRONMENT: blankIsUnset(z.string().trim().min(1).max(64).optional()),
+  /**
+   * OPS-02 (D-233): the bearer token Prometheus sends to `GET /metrics`. Unset: `/metrics`
+   * answers 404, so the endpoint is closed until the operator sets it.
+   */
+  METRICS_TOKEN: blankIsUnset(z.string().min(32).optional()),
 });
 
 const REQUIRED_FOR: readonly {
