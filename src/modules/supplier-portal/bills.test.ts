@@ -154,6 +154,26 @@ describe("supplier bills, invoices and receiving outcome (SUP-07, SUP-08, SUP-17
     // Staff see it, dispute the second, accept the first; the supplier withdraws the disputed one.
     const listed = await get(owner.headers, `/supplier-invoices?supplierId=${supplier.id}`);
     expect(listed.body.meta.total).toBe(2);
+    // q (8.E2 follow-up): the invoice number, or the supplier's code or name, in any case.
+    const byNumber = await get(owner.headers, "/supplier-invoices?q=rm-2026-0414");
+    expect(byNumber.body.data.map((row: { invoiceNo: string }) => row.invoiceNo)).toEqual([
+      "RM-2026-0414",
+    ]);
+    const byCode = await get(
+      owner.headers,
+      `/supplier-invoices?supplierId=${supplier.id}&q=${supplier.code.toLowerCase()}`,
+    );
+    expect(byCode.body.meta.total).toBe(2);
+    const byName = await get(
+      owner.headers,
+      `/supplier-invoices?supplierId=${supplier.id}&q=${encodeURIComponent(supplier.name.slice(1).toUpperCase())}`,
+    );
+    expect(byName.body.meta.total).toBe(2);
+    const none = await get(
+      owner.headers,
+      `/supplier-invoices?supplierId=${supplier.id}&q=no-such-invoice`,
+    );
+    expect(none.body.meta.total).toBe(0);
     const disputed = await post(owner.headers, `/supplier-invoices/${over.body.data.id}/decide`, {
       decision: "dispute",
       note: "We received 10 kg at ৳105: ৳1,050",

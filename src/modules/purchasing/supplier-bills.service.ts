@@ -37,12 +37,12 @@ import {
   type submitSupplierInvoiceBodySchema,
   type supplierInvoiceListQuerySchema,
 } from "@supershop/shared";
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { goodsReceipts, supplierInvoices } from "../../db/schema";
 import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
-import { pageWindow } from "../../lib/pagination";
+import { likePattern, pageWindow } from "../../lib/pagination";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { attachToOwner, readAttached, requireFreeFileFor } from "../files/files.service";
@@ -387,6 +387,13 @@ export async function oneDto(
   return dto;
 }
 
+/** `q` (8.E2 follow-up): the supplier's invoice number, or the supplier's code or name. */
+function invoiceSearch(pattern: string): SQL {
+  return sql`(${supplierInvoices.invoiceNo} ilike ${pattern} or exists (
+    select 1 from suppliers s where s.id = ${supplierInvoices.supplierId}
+      and (s.code ilike ${pattern} or s.name ilike ${pattern})))`;
+}
+
 export async function listInvoicesIn(
   database: DbOrTx,
   scope: "all" | readonly string[],
@@ -400,6 +407,7 @@ export async function listInvoicesIn(
     query.branchId ? eq(supplierInvoices.branchId, query.branchId) : undefined,
     query.goodsReceiptId ? eq(supplierInvoices.goodsReceiptId, query.goodsReceiptId) : undefined,
     query.status ? eq(supplierInvoices.status, query.status) : undefined,
+    query.q ? invoiceSearch(likePattern(query.q)) : undefined,
   );
   const column =
     query.sort.field === "invoiceDate" ? supplierInvoices.invoiceDate : supplierInvoices.createdAt;
