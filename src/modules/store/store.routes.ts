@@ -5,6 +5,7 @@ import {
   createCreditTransferClaimBodySchema,
   startCreditRepaymentBodySchema,
   ownConsentBodySchema,
+  ownDataRequestBodySchema,
   checkoutBodySchema,
   checkoutQuoteBodySchema,
   idParamSchema,
@@ -26,6 +27,8 @@ import * as mandates from "../credit/mandates.service";
 import * as repayments from "../credit/repayments.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
+import { sendDownload } from "../../lib/send-file";
+import * as privacyRequests from "../privacy/requests.service";
 import { requireAuth, requirePermission, signedInUserId } from "../../middleware/auth";
 import { clientIp, storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
@@ -175,6 +178,47 @@ storeRouter.post(
     const customerId = await checkout.customerOf(context);
     const result = await messaging.recordOwnConsent(context, customerId, body);
     res.status(result.created ? 201 : 200).json({ data: result.consents });
+  },
+);
+
+/** CUS-09 (D-243): the customer's own data requests; their sign-in is the identity check. */
+storeRouter.get(
+  "/privacy/requests",
+  requireAuth(),
+  requirePermission("store.order"),
+  async (req, res) => {
+    const customerId = await checkout.customerOf(authedCtx(req));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await privacyRequests.ownRequests(customerId) });
+  },
+);
+
+const ownRequestSchemas = { body: ownDataRequestBodySchema };
+storeRouter.post(
+  "/privacy/requests",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(ownRequestSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { body } = input(req, ownRequestSchemas);
+    const customerId = await checkout.customerOf(context);
+    const result = await privacyRequests.createOwnRequest(context, customerId, body);
+    res.status(result.created ? 201 : 200).json({ data: result.request });
+  },
+);
+
+const ownExportSchemas = { params: idParamSchema };
+storeRouter.get(
+  "/privacy/requests/:id/export",
+  requireAuth(),
+  requirePermission("store.order"),
+  validate(ownExportSchemas),
+  async (req, res) => {
+    const context = authedCtx(req);
+    const { params } = input(req, ownExportSchemas);
+    const customerId = await checkout.customerOf(context);
+    sendDownload(res, await privacyRequests.exportRequest(context, params.id, customerId));
   },
 );
 

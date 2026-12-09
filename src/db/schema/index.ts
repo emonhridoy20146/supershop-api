@@ -60,3 +60,4 @@ export * from "./edi";
 export * from "./geocoding";
 export * from "./system";
 export * from "./legal-holds";
+export * from "./privacy-governance";

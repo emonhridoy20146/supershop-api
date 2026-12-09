@@ -75,6 +75,8 @@ import { evaluateAll as evaluateTiers } from "../modules/crm/tiers.service";
 import { generateFor } from "../modules/workflow/tasks.service";
 import { escalateDue } from "../modules/workflow/workflow.service";
 import { applyRetention } from "../modules/system/retention.service";
+import { warnBreachDeadlines } from "../modules/privacy/governance.service";
+import { eraseInactiveCustomers } from "../modules/privacy/erasure.service";
 import { archivePartitions } from "../modules/system/archive.service";
 
 export interface JobData {
@@ -219,7 +221,19 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       "Deletes or redacts expired personal and operational data by the retention settings; financial, audit and compliance records are kept (OPS-09).",
     schedule: "25 3 * * *",
     retryLimit: 2,
-    run: async () => ({ ...(await applyRetention()) }),
+    run: async () => ({
+      ...(await applyRetention()),
+      ...(await eraseInactiveCustomers()),
+    }),
+  },
+  {
+    name: "breach-deadlines",
+    label: "Breach notice deadlines",
+    description:
+      "Tells the owners about personal-data breaches whose notice to the authority falls due within 12 hours or is late (CUS-14).",
+    schedule: "7 * * * *",
+    retryLimit: 2,
+    run: async () => ({ ...(await warnBreachDeadlines()) }),
   },
   {
     name: "partition-archive",

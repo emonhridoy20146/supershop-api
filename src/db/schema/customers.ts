@@ -84,6 +84,8 @@ export const customers = pgTable(
     mergedIntoId: uuid().references((): AnyPgColumn => customers.id, restrict),
     mergedAt: timestamptz(),
     mergedBy: uuid().references(() => users.id, restrict),
+    /** CUS-10 (D-243): personal data erased; documents keep pointing at the row. */
+    anonymisedAt: timestamptz(),
   },
   (t) => [
     index("customers_merged_into_id_idx").on(t.mergedIntoId),
