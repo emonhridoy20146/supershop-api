@@ -1,3 +1,4 @@
+import type { SalesRegisterDocumentType } from "@supershop/shared";
 import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { branches, business, users, vatNotes } from "../../db/schema";
@@ -36,7 +37,7 @@ function salesRegisterSql(scope: VatScope): SQL {
   const transferBranch = branchFilter(sql`t.from_branch_id`, scope.branchIds);
   const adBillBranch = branchFilter(sql`ab.branch_id`, scope.branchIds);
   return sql`
-    select 'sale' as kind, s.id as document_id, s.invoice_no as document_number,
+    select 'sale' as kind, 'sale' as document_type, s.id as document_id, s.invoice_no as document_number,
       null::text as original_invoice_no, s.business_date::text as business_date, s.branch_id,
       s.buyer_name, s.buyer_bin, x.rate as vat_rate_bp, x.exempt,
       sum(x.amount - x.vat)::bigint as taxable, sum(x.vat)::bigint as vat, sum(x.amount)::bigint as total
@@ -53,7 +54,7 @@ function salesRegisterSql(scope: VatScope): SQL {
       and ${saleBranch}
     group by s.id, s.invoice_no, s.business_date, s.branch_id, s.buyer_name, s.buyer_bin, x.rate, x.exempt
     union all
-    select 'return', r.id, r.number, s.invoice_no, r.business_date::text, r.branch_id,
+    select 'return', 'sale_return', r.id, r.number, s.invoice_no, r.business_date::text, r.branch_id,
       s.buyer_name, s.buyer_bin, i.vat_rate_bp, i.vat_exempt,
       -sum(ri.amount_paisa - ri.vat_paisa)::bigint, -sum(ri.vat_paisa)::bigint, -sum(ri.amount_paisa)::bigint
     from sale_returns r
@@ -65,7 +66,7 @@ function salesRegisterSql(scope: VatScope): SQL {
       i.vat_rate_bp, i.vat_exempt
     union all
     -- D-159 (Q-ORG13): sales to the owner's other legal entities, on the seller's Mushak-6.3.
-    select 'sale', t.id, t.invoice_no, null::text, t.dispatch_date::text, t.from_branch_id,
+    select 'sale', 'transfer', t.id, t.invoice_no, null::text, t.dispatch_date::text, t.from_branch_id,
       ${entityName(sql`be`)}, ${entityBin(sql`be`)}, ti.vat_rate_bp, false,
       sum(ti.net_paisa)::bigint, sum(ti.vat_paisa)::bigint, sum(ti.net_paisa + ti.vat_paisa)::bigint
     from transfers t
@@ -78,14 +79,14 @@ function salesRegisterSql(scope: VatScope): SQL {
       bz.name, bz.bin, ti.vat_rate_bp
     union all
     -- ADS-02 (D-225): advertising service billed to suppliers (Mushak-6.3), and cancellations.
-    select 'sale', ab.id, ab.number, null::text, ab.business_date::text, ab.branch_id,
+    select 'sale', 'ad_bill', ab.id, ab.number, null::text, ab.business_date::text, ab.branch_id,
       sp.name, sp.bin, ab.vat_rate_bp, false,
       ab.net_paisa::bigint, ab.vat_paisa::bigint, ab.total_paisa::bigint
     from ad_booking_bills ab
     join suppliers sp on sp.id = ab.supplier_id
     where ab.business_date between ${scope.from}::date and ${scope.to}::date and ${adBillBranch}
     union all
-    select 'return', ab.id, ab.number, ab.number, ab.cancel_business_date::text, ab.branch_id,
+    select 'return', 'ad_bill', ab.id, ab.number, ab.number, ab.cancel_business_date::text, ab.branch_id,
       sp.name, sp.bin, ab.vat_rate_bp, false,
       -ab.net_paisa::bigint, -ab.vat_paisa::bigint, -ab.total_paisa::bigint
     from ad_booking_bills ab
@@ -144,6 +145,7 @@ function purchaseRegisterSql(scope: VatScope): SQL {
 
 export type SalesRegisterRow = {
   kind: "sale" | "return";
+  document_type: SalesRegisterDocumentType;
   document_id: string;
   document_number: string;
   original_invoice_no: string | null;

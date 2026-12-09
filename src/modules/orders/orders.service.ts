@@ -1344,7 +1344,7 @@ export async function requestReturn(
       branchId: order.branchId,
       type: "order.return_requested",
       title: `Order ${order.number} is coming back: ${ORDER_RETURN_REASON_LABELS[body.reason]}`,
-      link: `/orders/${id}`,
+      link: `/online-orders/${id}`,
       data: { orderId: id, reason: body.reason },
       key: `order.return_requested:${id}`,
     });
@@ -1643,7 +1643,7 @@ export async function settleCod(
           branchId: shift.branchId,
           type: "order.cod_variance",
           title: `Cash on delivery ${variance < 0 ? "short" : "over"} by ${smsMoney(Math.abs(variance))}`,
-          link: "/orders/cod-deposits",
+          link: "/online-orders/cod-deposits",
           data: { depositId: body.id, riderId, variancePaisa: variance },
           key: `order.cod_variance:${body.id}`,
         });
@@ -2084,7 +2084,7 @@ export async function notifyDelays(now = new Date()): Promise<{ late: number }> 
         branchId: order.branchId,
         type: "order.delayed",
         title: `Order ${order.number} is running late`,
-        link: `/orders/${id}`,
+        link: `/online-orders/${id}`,
         data: { orderId: id, previousEta: order.etaAt.toISOString(), eta: eta.toISOString() },
         key: `order.delayed:${id}`,
       });
@@ -2137,7 +2137,7 @@ export async function checkGuidelineTimers(
           branchId: order.branchId,
           type: `order.${kind}_overdue`,
           title,
-          link: `/orders/${order.id}`,
+          link: `/online-orders/${order.id}`,
           data: {
             orderId: order.id,
             deadline: (kind === "handover" ? order.handoverBy : order.deliverBy)?.toISOString(),

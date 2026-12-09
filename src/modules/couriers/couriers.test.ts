@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -278,7 +279,7 @@ describe("courier parcels for out-of-area orders (ONL-18, INT-03, D-171)", () =>
     const body = {
       id: newId(),
       courier: "steadfast",
-      paidOn: new Date().toISOString().slice(0, 10),
+      paidOn: businessDateOf(new Date()),
       reference,
       cashAccountId: bankId,
       netPaisa: 30_500,
@@ -613,6 +614,23 @@ describe("courier locations and the phone risk check (INT-13, INT-14, D-215)", (
     expect(check.status, JSON.stringify(check.body)).toBe(200);
     expect(check.body.data).toMatchObject({ level: "high", successBp: 3000, cached: false });
     expect(check.body.data.phone).not.toBe(phone);
+    // End-to-end runs reach fixed records by the last digits (D-227).
+    const fixed = async (suffix: string) => {
+      const res = await request(app)
+        .post(`${API}/risk-checks`)
+        .set(s.owner.headers)
+        .send({
+          branchId: s.shop.branch.id,
+          phone: `017${newId().replace(/\D/g, "").slice(-4)}${suffix}`,
+          fresh: true,
+        });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body.data;
+    };
+    // (Digits of a fresh id, e.g. "0190f0a0" gives "01900"; https://regex101.com/?regex=%5CD)
+    expect(await fixed("9990")).toMatchObject({ level: "high", successBp: 2000 });
+    expect(await fixed("9991")).toMatchObject({ successBp: 8000 });
+    expect((await fixed("9991")).level).not.toBe("high");
 
     const held = await s.book(packed.id, "pathao");
     expect(held.status).toBe(422);

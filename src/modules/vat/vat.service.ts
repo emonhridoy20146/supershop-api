@@ -60,6 +60,7 @@ function totalsOf(row: vatRepository.RegisterTotalsRow | undefined): VatRegister
 function salesRow(row: vatRepository.SalesRegisterRow): SalesRegisterRowDto {
   return {
     kind: row.kind,
+    documentType: row.document_type,
     documentId: row.document_id,
     documentNumber: row.document_number,
     originalInvoiceNo: row.original_invoice_no,

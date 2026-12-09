@@ -86,6 +86,7 @@ export async function performanceOf(
   const sum = (pick: (row: repository.DeliveryRow) => number, list = rows) =>
     list.reduce((total, row) => total + pick(row), 0);
   const delivered = sum((row) => row.units);
+  const excluded = sum((row) => row.excluded);
   const clicks = sum((row) => row.clicks);
   const dates = [...new Set(rows.map((row) => row.date))];
   const branchIds = [...new Set(rows.map((row) => row.branchId))];
@@ -109,6 +110,7 @@ export async function performanceOf(
     to,
     delivered,
     deliveredToDate: toDate,
+    excluded,
     guaranteedUnits: booking.guaranteedUnits,
     guaranteeBp: booking.guaranteedUnits === null ? null : shareBp(toDate, booking.guaranteedUnits),
     plays:
@@ -123,13 +125,25 @@ export async function performanceOf(
     clickThroughBp: unit === "view" ? shareBp(clicks, delivered) : null,
     byDay: dates.map((date) => {
       const day = rows.filter((row) => row.date === date);
-      return { date, units: sum((row) => row.units, day), clicks: sum((row) => row.clicks, day) };
+      return {
+        date,
+        units: sum((row) => row.units, day),
+        excluded: sum((row) => row.excluded, day),
+        clicks: sum((row) => row.clicks, day),
+      };
     }),
     byBranch: branchIds.flatMap((branchId) => {
       const branch = branches.get(branchId);
       const own = rows.filter((row) => row.branchId === branchId);
       return branch
-        ? [{ branch, units: sum((row) => row.units, own), clicks: sum((row) => row.clicks, own) }]
+        ? [
+            {
+              branch,
+              units: sum((row) => row.units, own),
+              excluded: sum((row) => row.excluded, own),
+              clicks: sum((row) => row.clicks, own),
+            },
+          ]
         : [];
     }),
     charge: {

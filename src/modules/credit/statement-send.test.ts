@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { and, desc, eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -41,7 +42,7 @@ async function scene(phone: string | null) {
     .send({
       id: newId(),
       amountPaisa: 40_000,
-      dueDate: new Date().toISOString().slice(0, 10),
+      dueDate: businessDateOf(new Date()),
       reference: "Khata",
       reason: "Paper book",
     })

@@ -70,6 +70,18 @@ async function authenticateApiKey(req: Request, token: string): Promise<void> {
   req.auth = { actor, sessionId: actor.sessionId, terminalId: null, viaCookie: false };
 }
 
+/**
+ * D-227: the signed-in user behind a public request, if its session is live; never throws and
+ * never clears a cookie (public routes stay public). API keys are not people, so they count
+ * as no one.
+ */
+export async function signedInUserId(req: Request): Promise<string | null> {
+  const credential = readCredential(req);
+  if (!credential || (!credential.viaCookie && looksLikeApiKey(credential.token))) return null;
+  const found = await authenticate(credential.token);
+  return found?.user.id ?? null;
+}
+
 export function requireAuth(
   options: { allowPendingPasswordChange?: boolean } = {},
 ): RequestHandler {

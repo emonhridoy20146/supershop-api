@@ -67,11 +67,15 @@ describe("ad proof of play and billing (ADS-02, D-225)", () => {
       productIds: [shop.oil.product.id],
       slots: ["home"],
     });
-    const serve = () =>
-      request(app).get(`/api/v1/store/sponsored?branchId=${shop.branch.id}&slot=home`);
-    const first = await serve();
-    await serve();
-    await serve();
+    // Each visitor's view counts once within the window (D-227); the repeat is shown as excluded.
+    const serve = (visitor: string) =>
+      request(app)
+        .get(`/api/v1/store/sponsored?branchId=${shop.branch.id}&slot=home`)
+        .set("X-Forwarded-For", visitor);
+    const first = await serve("203.0.113.1");
+    await serve("203.0.113.2");
+    await serve("203.0.113.3");
+    await serve("203.0.113.1");
     await request(app)
       .post("/api/v1/store/ad-clicks")
       .send({
@@ -92,12 +96,13 @@ describe("ad proof of play and billing (ADS-02, D-225)", () => {
       to: today,
       delivered: 3,
       deliveredToDate: 3,
+      excluded: 1,
       guaranteeBp: 3000,
       plays: null,
       clicks: 1,
       clickThroughBp: 3333,
-      byDay: [{ date: today, units: 3, clicks: 1 }],
-      byBranch: [{ branch: { id: shop.branch.id }, units: 3, clicks: 1 }],
+      byDay: [{ date: today, units: 3, excluded: 1, clicks: 1 }],
+      byBranch: [{ branch: { id: shop.branch.id }, units: 3, excluded: 1, clicks: 1 }],
       // 3 views at 500 taka per 1,000.
       charge: { toDatePaisa: 150, billedPaisa: 0, unbilledPaisa: 150 },
     });
@@ -154,7 +159,7 @@ describe("ad proof of play and billing (ADS-02, D-225)", () => {
     expect(empty.body.error.details.rule).toBe("NOTHING_TO_BILL");
 
     // A fourth view is billed from where the last bill stopped.
-    await serve();
+    await serve("203.0.113.4");
     const secondId = newId();
     const second = await request(app)
       .post(`/api/v1/ad-bookings/${id}/bills`)

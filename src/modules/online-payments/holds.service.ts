@@ -153,7 +153,7 @@ async function lapse(id: string, now: Date): Promise<void> {
       branchId: order.branchId,
       type: "order.payment_hold_lapsed",
       title: `Order ${order.number}: the payment hold lapsed — send the pay link again`,
-      link: `/orders/${order.id}`,
+      link: `/online-orders/${order.id}`,
       data: { orderId: order.id, intentId: row.id },
       key: `order.payment_hold_lapsed:${row.id}`,
     });

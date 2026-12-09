@@ -7,6 +7,7 @@ import {
   type Options,
   type RateLimitRequestHandler,
 } from "express-rate-limit";
+import { env } from "../config/env";
 import { AppError } from "../lib/errors";
 
 /**
@@ -40,7 +41,8 @@ function limiter(
   });
 }
 
-function clientIp(req: Request): string {
+/** The caller's network address, IPv6 grouped by /56 as the limiters count it. */
+export function clientIp(req: Request): string {
   return ipKeyGenerator(req.ip ?? "unknown");
 }
 
@@ -177,10 +179,16 @@ export const otpDailyLimiter = limiter({
   message: "Too many codes asked for this number today. Try again tomorrow.",
 });
 
-/** AUTH-04: 10 sign-in codes an hour per network address. */
+/** AUTH-04: the sign-in codes a network address may ask for in an hour. */
+export const OTP_IP_HOURLY_LIMIT = 10;
+
+/**
+ * AUTH-04: 10 sign-in codes an hour per network address. `OTP_IP_HOURLY_LIMIT` may change it for
+ * end-to-end runs only; the server refuses to start with it in production (D-227).
+ */
 export const otpIpLimiter = limiter({
   windowMs: 60 * MINUTE,
-  limit: 10,
+  limit: env.OTP_IP_HOURLY_LIMIT ?? OTP_IP_HOURLY_LIMIT,
   keyGenerator: (req) => `otp-ip:${clientIp(req)}`,
   message: "Too many codes asked from this network. Try again in an hour.",
 });

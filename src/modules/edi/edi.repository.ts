@@ -2,7 +2,8 @@
  * Queries for supplier EDI (SRM-12, D-213): connections and the message log.
  */
 import type { EdiDirection, EdiDocumentType, EdiMessageStatus } from "@supershop/shared";
-import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { likePattern } from "../../lib/pagination";
 import type { DbOrTx, Tx } from "../../db/client";
 import { ediConnections, ediMessages, purchaseOrders, suppliers, users } from "../../db/schema";
 import { rowsOf } from "../reports/report-kit";
@@ -139,12 +140,25 @@ export async function findListed(
 
 export async function listConnections(
   database: DbOrTx,
-  filters: { readonly status: "active" | "inactive" | "all"; readonly supplierId?: string },
+  filters: {
+    readonly status: "active" | "inactive" | "all";
+    readonly supplierId?: string;
+    /** Supplier name or code, or the partner id. */
+    readonly q?: string;
+  },
   page: { readonly limit: number; readonly offset: number; readonly sort: string },
 ): Promise<{ rows: ConnectionListed[]; total: number }> {
+  const pattern = filters.q ? likePattern(filters.q) : undefined;
   const conditions = [
     filters.status === "all" ? undefined : eq(ediConnections.isActive, filters.status === "active"),
     filters.supplierId ? eq(ediConnections.supplierId, filters.supplierId) : undefined,
+    pattern
+      ? or(
+          ilike(suppliers.name, pattern),
+          ilike(suppliers.code, pattern),
+          ilike(ediConnections.partnerId, pattern),
+        )
+      : undefined,
   ].filter((condition): condition is SQL => condition !== undefined);
   const where = conditions.length > 0 ? and(...conditions) : undefined;
   const order =
@@ -167,6 +181,7 @@ export async function listConnections(
     database
       .select({ total: sql<number>`count(*)::int` })
       .from(ediConnections)
+      .innerJoin(suppliers, eq(suppliers.id, ediConnections.supplierId))
       .where(where),
   ]);
   return { rows: await withCreators(database, rows), total: count?.total ?? 0 };
@@ -270,6 +285,8 @@ export interface MessageFilters {
   readonly documentType?: EdiDocumentType;
   readonly status?: EdiMessageStatus;
   readonly purchaseOrderId?: string;
+  /** The interchange reference or the partner's document number. */
+  readonly q?: string;
   /** "all", or the branches the caller may see (messages without a branch are always shown). */
   readonly branchIds: ReadonlySet<string> | "all";
 }
@@ -288,6 +305,12 @@ export async function listMessages(
   const conditions = [
     filters.connectionId ? eq(ediMessages.connectionId, filters.connectionId) : undefined,
     filters.supplierId ? eq(ediMessages.supplierId, filters.supplierId) : undefined,
+    filters.q
+      ? or(
+          ilike(ediMessages.controlRef, likePattern(filters.q)),
+          ilike(ediMessages.partnerDocumentNo, likePattern(filters.q)),
+        )
+      : undefined,
     filters.direction ? eq(ediMessages.direction, filters.direction) : undefined,
     filters.documentType ? eq(ediMessages.documentType, filters.documentType) : undefined,
     filters.status ? eq(ediMessages.status, filters.status) : undefined,

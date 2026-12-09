@@ -1,6 +1,6 @@
 /** ADS-01 (D-224): queries for supplier ad bookings, sponsored serving and ad events. */
 import type { SponsoredSlot } from "@supershop/shared";
-import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   adBookingBranches,
@@ -265,7 +265,7 @@ export async function liveSponsored(
     sql`select b.id, b.pricing::text as pricing, b.amount_paisa, b.rate_per_thousand_paisa,
         b.keywords,
         (select count(*) from ad_events e
-          where e.booking_id = b.id and e.kind = 'impression')::int as views
+          where e.booking_id = b.id and e.kind = 'impression' and e.counted)::int as views
       from ad_bookings b
       where b.placement = 'sponsored_product' and b.status = 'confirmed'
         and b.starts_on <= ${today}::date and b.ends_on >= ${today}::date
@@ -284,6 +284,37 @@ export async function liveSponsored(
     keywords: Array.isArray(row.keywords) ? row.keywords.map(String) : [],
     views: num(row.views),
   }));
+}
+
+/**
+ * D-227: serialises the views of one visitor, so two quick requests cannot both count the same
+ * product (held until the transaction ends).
+ */
+export async function lockVisitor(tx: Tx, visitorHash: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${visitorHash}, 0))`);
+}
+
+/** D-227: the booking-product pairs already counted for the visitor since an instant. */
+export async function countedViewKeys(
+  tx: Tx,
+  visitorHash: string,
+  bookingIds: readonly string[],
+  since: Date,
+): Promise<Set<string>> {
+  if (bookingIds.length === 0) return new Set();
+  const rows = await tx
+    .selectDistinct({ bookingId: adEvents.bookingId, productId: adEvents.productId })
+    .from(adEvents)
+    .where(
+      and(
+        eq(adEvents.visitorHash, visitorHash),
+        eq(adEvents.counted, true),
+        eq(adEvents.kind, "impression"),
+        inArray(adEvents.bookingId, [...bookingIds]),
+        gt(adEvents.occurredAt, since),
+      ),
+    );
+  return new Set(rows.map((row) => `${row.bookingId}:${row.productId}`));
 }
 
 /** Inserts the events; a tap on a view already tapped is skipped. Returns the ids written. */

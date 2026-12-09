@@ -34,8 +34,10 @@ import {
   type recordAdClicksBodySchema,
   type storeSponsoredQuerySchema,
 } from "@supershop/shared";
+import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, type SQL } from "drizzle-orm";
 import type { z } from "zod";
+import { env } from "../../config/env";
 import { db, type DbOrTx, type Tx } from "../../db/client";
 import { adBookings } from "../../db/schema";
 import { AppError, conflictError, duplicateError, forbidden, notFound } from "../../lib/errors";
@@ -60,6 +62,7 @@ const DAYS_PER_WEEK = 7;
 const EVERY_DAY = Array.from({ length: DAYS_PER_WEEK }, (_, index) => index + 1);
 /** A tap counts within a day of its view. */
 const CLICK_WINDOW_MS = 86_400_000;
+const MINUTE_MS = 60_000;
 /** A device's clock may run a little off. */
 const CLOCK_SKEW_MS = 600_000;
 
@@ -561,9 +564,59 @@ function wordsOf(text: string): Set<string> {
   );
 }
 
-/** The sponsored products of a store page at a branch; each one served is counted as a view. */
+/** D-227: who a view went to, keyed so the address or account cannot be read back. */
+function visitorHashOf(visitor: string): string {
+  return createHmac("sha256", env.SESSION_SECRET).update(`ad-view:${visitor}`).digest("hex");
+}
+
+/**
+ * Logs the views served; a booking-product pair already counted for the same visitor within the
+ * de-duplication window is logged as not counted (D-227), so a refresh loop bills nothing.
+ */
+async function logViews(
+  branchId: string,
+  slot: SponsoredSlot,
+  visitor: string,
+  chosen: readonly { bookingId: string; productId: string; impressionId: string }[],
+  now: Date,
+): Promise<void> {
+  const minutes = await getSetting("online.sponsoredViewDedupMinutes");
+  const visitorHash = visitorHashOf(visitor);
+  const since = new Date(now.getTime() - minutes * MINUTE_MS);
+  await db.transaction(async (tx) => {
+    await repository.lockVisitor(tx, visitorHash);
+    const counted = await repository.countedViewKeys(
+      tx,
+      visitorHash,
+      [...new Set(chosen.map((pair) => pair.bookingId))],
+      since,
+    );
+    await repository.insertEvents(
+      tx,
+      chosen.map((pair) => ({
+        id: pair.impressionId,
+        kind: "impression" as const,
+        bookingId: pair.bookingId,
+        productId: pair.productId,
+        branchId,
+        slot,
+        impressionId: null,
+        occurredAt: now,
+        businessDate: businessDateOf(now),
+        visitorHash,
+        counted: !counted.has(`${pair.bookingId}:${pair.productId}`),
+      })),
+    );
+  });
+}
+
+/**
+ * The sponsored products of a store page at a branch; each one served is logged as a view, and
+ * counted once per visitor (`user:<id>` or `ip:<address>`) within the window (D-227).
+ */
 export async function sponsored(
   query: z.output<typeof storeSponsoredQuerySchema>,
+  visitor: string,
   now = new Date(),
 ): Promise<StoreSponsoredItemDto[]> {
   await catalog.assertOnlineBranch(query.branchId);
@@ -627,22 +680,7 @@ export async function sponsored(
     .slice(0, limit)
     .map((pair) => ({ ...pair, impressionId: newId() }));
   if (chosen.length === 0) return [];
-  await db.transaction((tx) =>
-    repository.insertEvents(
-      tx,
-      chosen.map((pair) => ({
-        id: pair.impressionId,
-        kind: "impression" as const,
-        bookingId: pair.bookingId,
-        productId: pair.productId,
-        branchId: query.branchId,
-        slot: query.slot,
-        impressionId: null,
-        occurredAt: now,
-        businessDate: date,
-      })),
-    ),
-  );
+  await logViews(query.branchId, query.slot, visitor, chosen, now);
   return chosen.map((pair) => ({
     impressionId: pair.impressionId,
     bookingId: pair.bookingId,
@@ -652,7 +690,11 @@ export async function sponsored(
   }));
 }
 
-/** Taps on served views: unknown or stale views are not counted; a view counts one tap. */
+/**
+ * Taps on served views: unknown or stale views are not counted; a view counts one tap. A tap on a
+ * view that was not counted (served again within the window, D-227) is not counted either, so
+ * taps never outnumber counted views.
+ */
 export async function recordClicks(
   body: z.output<typeof recordAdClicksBodySchema>,
   now = new Date(),
@@ -667,6 +709,7 @@ export async function recordClicks(
     const seen = view?.occurredAt.getTime() ?? 0;
     const fresh =
       view !== undefined &&
+      view.counted &&
       at.getTime() >= seen - CLOCK_SKEW_MS &&
       at.getTime() <= seen + CLICK_WINDOW_MS &&
       at.getTime() <= now.getTime() + CLOCK_SKEW_MS;

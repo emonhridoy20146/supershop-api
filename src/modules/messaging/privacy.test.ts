@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { eq } from "drizzle-orm";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -24,7 +25,7 @@ afterEach(() => {
 });
 
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  return businessDateOf(new Date());
 }
 
 async function newCustomer(headers: Record<string, string>, body: object) {

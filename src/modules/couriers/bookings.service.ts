@@ -536,7 +536,7 @@ async function moveOrder(
       branchId: order.branchId,
       type: `courier.${to}`,
       title: `Order ${order.number}: ${COURIER_BOOKING_STATUS_LABELS[to].toLowerCase()} by ${courier}`,
-      link: `/orders/${order.id}`,
+      link: `/online-orders/${order.id}`,
       data: { orderId: order.id, bookingId: booking.id },
       key: `courier.${to}:${booking.id}`,
     });
@@ -591,7 +591,7 @@ async function apply(bookingId: string, state: ParcelState, now: Date): Promise<
         branchId: booking.branchId,
         type: "courier.short",
         title: `${COURIER_PROVIDER_LABELS[booking.courier]} collected ${formatBDT(paisa(state.collectedPaisa))} of ${formatBDT(paisa(booking.codPaisa))}`,
-        link: `/orders/${booking.orderId}`,
+        link: `/online-orders/${booking.orderId}`,
         data: { orderId: booking.orderId, bookingId },
         key: `courier.short:${bookingId}`,
       });

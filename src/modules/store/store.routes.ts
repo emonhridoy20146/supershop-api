@@ -26,8 +26,8 @@ import * as mandates from "../credit/mandates.service";
 import * as repayments from "../credit/repayments.service";
 import { listMeta } from "../../lib/pagination";
 import { authedCtx } from "../../lib/request-context";
-import { requireAuth, requirePermission } from "../../middleware/auth";
-import { storefrontLimiter } from "../../middleware/rate-limit";
+import { requireAuth, requirePermission, signedInUserId } from "../../middleware/auth";
+import { clientIp, storefrontLimiter } from "../../middleware/rate-limit";
 import { input, validate } from "../../middleware/validate";
 import * as catalog from "./catalog.service";
 import { cancelByCustomer } from "../orders/orders.service";
@@ -57,13 +57,16 @@ storeRouter.get("/tiers", async (_req, res) => {
 
 /**
  * ADS-01 (D-224): the sponsored products of a search, category or home page, each marked
- * Sponsored. Serving counts a view, so the answer is never cached.
+ * Sponsored. Serving counts a view, so the answer is never cached. D-227: a view counts once per
+ * visitor (the signed-in customer, else the network address) within the de-duplication window.
  */
 const sponsoredSchemas = { query: storeSponsoredQuerySchema };
 storeRouter.get("/sponsored", validate(sponsoredSchemas), async (req, res) => {
   const { query } = input(req, sponsoredSchemas);
+  const userId = await signedInUserId(req);
+  const visitor = userId ? `user:${userId}` : `ip:${clientIp(req)}`;
   res.setHeader("Cache-Control", "private, no-store");
-  res.json({ data: await adBookings.sponsored(query) });
+  res.json({ data: await adBookings.sponsored(query, visitor) });
 });
 
 /** ADS-01 (D-224): taps on sponsored products, each against the view it was served with. */

@@ -1,3 +1,4 @@
+import { businessDateOf } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -149,7 +150,13 @@ describe("shelf camera pilot (INT-17)", () => {
     });
     const taskId = first.body.data.taskId as string;
     const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
-    expect(task).toMatchObject({ source: "shelf_camera", priority: "urgent" });
+    // The task points back at its capture, so the task page can link to it (D-227).
+    expect(task).toMatchObject({
+      source: "shelf_camera",
+      priority: "urgent",
+      refType: "shelf_capture",
+      refId: first.body.data.id,
+    });
     expect(task?.checklist).toHaveLength(5);
     expect(task?.checklist.map((item) => item.label).join("\n")).toContain("till charges");
 
@@ -243,8 +250,8 @@ describe("shelf camera pilot (INT-17)", () => {
     );
     expect(cleared.body.meta.total).toBe(3);
 
-    const day = new Date(start.getTime() + 6 * 3_600_000).toISOString().slice(0, 10);
-    const from = new Date(start.getTime() - 24 * 3_600_000).toISOString().slice(0, 10);
+    const day = businessDateOf(start);
+    const from = businessDateOf(new Date(start.getTime() - 24 * 3_600_000));
     const report = await get(
       w.owner.headers,
       `/shelf-cameras/report?branchId=${w.branch.id}&from=${from}&to=${day}`,

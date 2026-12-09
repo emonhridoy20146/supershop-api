@@ -94,8 +94,10 @@ export async function listBookingColumns(
 export interface DeliveryRow {
   readonly date: string;
   readonly branchId: string;
-  /** Completed plays or served views. */
+  /** Completed plays or counted views. */
   readonly units: number;
+  /** D-227: views served again to the same visitor within the window (not counted). */
+  readonly excluded: number;
   readonly started: number;
   readonly playedMs: number;
   readonly clicks: number;
@@ -112,14 +114,16 @@ export async function deliveries(
   if (!sponsored && booking.playlistId === null) return [];
   const query = sponsored
     ? sql`select e.business_date::text as date, e.branch_id,
-          count(*) filter (where e.kind = 'impression') as units, 0 as started, 0 as played_ms,
+          count(*) filter (where e.kind = 'impression' and e.counted) as units,
+          count(*) filter (where e.kind = 'impression' and not e.counted) as excluded,
+          0 as started, 0 as played_ms,
           count(*) filter (where e.kind = 'click') as clicks
         from ad_events e
         where e.booking_id = ${booking.id}
           and e.business_date between ${from}::date and ${to}::date
         group by 1, 2`
     : sql`select p.business_date::text as date, p.branch_id,
-          count(*) filter (where p.completed) as units, count(*) as started,
+          count(*) filter (where p.completed) as units, 0 as excluded, count(*) as started,
           coalesce(sum(p.played_ms), 0) as played_ms, 0 as clicks
         from display_plays p
         where p.playlist_id = ${booking.playlistId}
@@ -130,6 +134,7 @@ export async function deliveries(
     date: String(row.date),
     branchId: String(row.branch_id),
     units: num(row.units),
+    excluded: num(row.excluded),
     started: num(row.started),
     playedMs: num(row.played_ms),
     clicks: num(row.clicks),

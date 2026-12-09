@@ -73,6 +73,7 @@ export const DOCUMENT_LOCATORS: Readonly<Record<DocRefType, Locator>> = {
   supplier: { table: "suppliers", idColumn: "id", branchColumns: [], auditEntity: "supplier" },
   product: { table: "products", idColumn: "id", branchColumns: [], auditEntity: "product" },
   task: branch("tasks"),
+  shelf_capture: branch("shelf_captures"),
 };
 
 export interface LocatedDocument {

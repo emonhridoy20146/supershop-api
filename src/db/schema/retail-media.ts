@@ -16,6 +16,7 @@ import {
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   check,
   date,
   index,
@@ -208,14 +209,31 @@ export const adEvents = pgTable(
     impressionId: uuid().references((): AnyPgColumn => adEvents.id, restrict),
     occurredAt: timestamptz().notNull(),
     businessDate: date({ mode: "string" }).notNull(),
+    /**
+     * D-227: who a view was served to, as an HMAC of the signed-in customer or the network
+     * address (never the address itself). Null on taps and on views before 0165.
+     */
+    visitorHash: text(),
+    /**
+     * D-227: false for a view served again to the same visitor, booking and product within
+     * `online.sponsoredViewDedupMinutes` — logged for the proof, never counted or billed.
+     */
+    counted: boolean().notNull().default(true),
     createdAt: createdAt(),
   },
   (t) => [
     index("ad_events_booking_idx").on(t.bookingId, t.kind, t.businessDate),
+    index("ad_events_visitor_idx")
+      .on(t.visitorHash, t.bookingId, t.productId, t.occurredAt)
+      .where(sql`${t.visitorHash} is not null and ${t.counted}`),
     index("ad_events_branch_idx").on(t.branchId, t.businessDate),
     index("ad_events_product_idx").on(t.productId),
     uniqueIndex("ad_events_click_uq").on(t.impressionId),
     check("ad_events_click_ck", sql`(${t.kind}::text = 'click') = (${t.impressionId} is not null)`),
+    check(
+      "ad_events_counted_ck",
+      sql`${t.kind}::text = 'impression' or (${t.counted} and ${t.visitorHash} is null)`,
+    ),
   ],
 );
 

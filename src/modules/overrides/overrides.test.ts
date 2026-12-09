@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../app";
@@ -11,6 +11,42 @@ import { actor } from "../inventory/doc-test-helpers";
 import * as overridesService from "./overrides.service";
 
 const app = createApp();
+
+interface Leaf {
+  readonly key: string;
+  readonly value: string;
+}
+
+/** Every string inside a logged value, with the key it sits under. */
+function leaves(value: unknown, key: string): Leaf[] {
+  if (typeof value === "string") return [{ key, value }];
+  if (Array.isArray(value)) return value.flatMap((item) => leaves(item, key));
+  if (value !== null && typeof value === "object") {
+    return Object.entries(value).flatMap(([inner, item]) => leaves(item, inner));
+  }
+  return [];
+}
+
+/** Every key at any depth of a logged value. */
+function keysOf(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(keysOf);
+  if (value !== null && typeof value === "object") {
+    return Object.entries(value).flatMap(([key, item]) => [key, ...keysOf(item)]);
+  }
+  return [];
+}
+
+// A key naming an id or hash, e.g. "approverId", "refId", "id", "pinHash".
+// https://regex101.com/?regex=(%3F%3A%5E%7CId%7Cid%7C%5BhH%5Dash)%24&testString=approverId
+const ID_OR_HASH_KEY = /(?:^id|Id|[hH]ash)$/;
+// A uuid or plain hex value, e.g. "0190f0a0-0000-7000-8000-000000000000" or "9f86d081".
+// https://regex101.com/?regex=%5E%5B0-9a-f-%5D%2B%24&testString=0190f0a0-0000-7000-8000-000000000000
+const ID_OR_HASH_VALUE = /^[0-9a-f-]+$/i;
+
+function notIdOrHash(leaf: Leaf): boolean {
+  return !(ID_OR_HASH_KEY.test(leaf.key) && ID_OR_HASH_VALUE.test(leaf.value));
+}
+
 const URL = "/api/v1/overrides";
 
 async function scene() {
@@ -127,17 +163,19 @@ describe("manager approvals (docs/06 §3)", () => {
       ),
     ).rejects.toMatchObject({ details: { rule: "OVERRIDE_INVALID" } });
 
-    const refused = await db.select().from(auditLog).where(eq(auditLog.action, "override.refused"));
+    const refused = await db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "override.refused"), eq(auditLog.branchId, branch.id)));
     expect(refused.length).toBeGreaterThanOrEqual(3);
-    // The PIN is never logged: no field holds it and no key names it. (Hashes and ids are random
-    // hex, so a substring search over the whole row could match "9999" by chance.)
-    const logged = refused.flatMap((row) =>
-      [row.before, row.after, row.reason].flatMap((part) =>
-        part !== null && typeof part === "object" ? Object.entries(part) : [["reason", part]],
-      ),
-    );
-    expect(logged.map(([, value]) => value)).not.toContain("9999");
-    expect(logged.map(([key]) => String(key).toLowerCase())).not.toContain("pin");
+    // The PIN is never logged: no string at any depth of before, after or reason contains a PIN
+    // tried here, and no key at any depth is "pin". Only ids and hashes are skipped (random hex
+    // could hold "9999" by chance).
+    const parts = refused.flatMap((row) => [row.before, row.after, row.reason]);
+    const strings = parts.flatMap((part) => leaves(part, "reason")).filter(notIdOrHash);
+    const tried = ["9999", TEST_PIN];
+    expect(strings.filter((leaf) => tried.some((pin) => leaf.value.includes(pin)))).toEqual([]);
+    expect(parts.flatMap(keysOf).filter((key) => key.toLowerCase() === "pin")).toEqual([]);
     await expect(db.delete(overrides).where(eq(overrides.id, id))).rejects.toThrow();
   });
 

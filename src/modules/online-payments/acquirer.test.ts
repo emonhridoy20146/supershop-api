@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseEmvQr } from "@supershop/shared";
+import { businessDateOf, parseEmvQr } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import { buildBranch, buildTerminal } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 
 const app = createApp();
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessDateOf(new Date());
 
 const MERCHANT = {
   tag: "26",

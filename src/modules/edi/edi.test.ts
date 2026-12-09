@@ -276,6 +276,24 @@ describe("supplier EDI (SRM-12, D-213)", () => {
       .get(`/api/v1/edi/messages/${String(log.body.data[4].id)}`)
       .set(w.owner.headers);
     expect(detail.body.data.payload).toContain("MOA+77:1200.00");
+    // Search: messages by interchange reference, connections by supplier code or partner id.
+    const ref = String(log.body.data[1].controlRef);
+    const byRef = await request(app)
+      .get(`/api/v1/edi/messages?supplierId=${w.supplier.id}&q=${encodeURIComponent(ref)}`)
+      .set(w.owner.headers);
+    expect(byRef.status, JSON.stringify(byRef.body)).toBe(200);
+    expect(byRef.body.data.map((message: { controlRef: string }) => message.controlRef)).toEqual([
+      ref,
+    ]);
+    const searchConnections = async (q: string) =>
+      (
+        await request(app)
+          .get(`/api/v1/edi/connections?supplierId=${w.supplier.id}&q=${encodeURIComponent(q)}`)
+          .set(w.owner.headers)
+      ).body.meta.total as number;
+    expect(await searchConnections(w.supplier.code.toLowerCase())).toBe(1);
+    expect(await searchConnections(partnerId.slice(2, 9))).toBe(1);
+    expect(await searchConnections("no-such-partner")).toBe(0);
     // A purchaser sees the log but cannot set up connections.
     const purchaser = await staff(w.branch.id, ["supplier.view", "supplier.edi.view"]);
     expect((await request(app).get("/api/v1/edi/messages").set(purchaser.headers)).status).toBe(

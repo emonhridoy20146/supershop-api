@@ -562,6 +562,8 @@ export async function receiveCapture(
         branchId: camera.branchId,
         source: "shelf_camera",
         sourceKey: `shelf_camera:${body.id}`,
+        refType: "shelf_capture",
+        refId: body.id,
         title: `Shelf ${fixture?.code ?? camera.code}: ${String(fresh.length)} thing${fresh.length === 1 ? "" : "s"} to fix`,
         description: `Camera ${camera.code} saw these at ${capturedAt.toISOString()}. Fix each, then tick it.`,
         priority: urgent ? "urgent" : "high",

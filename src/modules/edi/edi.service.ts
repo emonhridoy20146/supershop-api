@@ -152,7 +152,11 @@ export async function listConnections(
 ): Promise<{ rows: EdiConnectionDto[]; total: number }> {
   const { rows, total } = await repository.listConnections(
     db,
-    { status: query.status, ...(query.supplierId ? { supplierId: query.supplierId } : {}) },
+    {
+      status: query.status,
+      ...(query.supplierId ? { supplierId: query.supplierId } : {}),
+      ...(query.q ? { q: query.q } : {}),
+    },
     { ...pageWindow(query), sort: sortOf(query.sort) },
   );
   const backlog = await repository.backlogOf(
@@ -389,6 +393,7 @@ export async function listMessages(
       ...(query.documentType ? { documentType: query.documentType } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.purchaseOrderId ? { purchaseOrderId: query.purchaseOrderId } : {}),
+      ...(query.q ? { q: query.q } : {}),
       branchIds: context.actor.branchIds,
     },
     { ...pageWindow(query), sort: sortOf(query.sort) },

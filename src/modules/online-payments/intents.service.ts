@@ -832,7 +832,7 @@ async function heldForOrder(
     branchId: order.branchId,
     type: "order.paid",
     title: `Order ${order.number}: payment held online`,
-    link: `/orders/${order.id}`,
+    link: `/online-orders/${order.id}`,
     data: { orderId: order.id, intentId: intent.id },
     key: `order.paid:${order.id}`,
   });
@@ -893,7 +893,7 @@ async function receivedForOrder(
     branchId: order.branchId,
     type: "order.paid",
     title: `Order ${order.number} is paid online`,
-    link: `/orders/${order.id}`,
+    link: `/online-orders/${order.id}`,
     data: { orderId: order.id, intentId: intent.id },
     key: `order.paid:${order.id}`,
   });

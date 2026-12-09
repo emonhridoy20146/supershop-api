@@ -2,15 +2,19 @@ import { businessDateOf } from "@supershop/shared";
 import { and, eq, sql } from "drizzle-orm";
 import sharp from "sharp";
 import request from "supertest";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "../../db/client";
 import { adEvents, displayPlaylists } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
-import { buildSupplier } from "../../test/builders";
+import { buildSupplier, systemRole } from "../../test/builders";
 import { app, staff } from "../purchasing/test-support";
-import { onlineShop } from "../store/test-support";
+import { onlineShop, shopper } from "../store/test-support";
+import * as adBookings from "./ad-bookings.service";
 
+beforeAll(async () => {
+  await systemRole(db, "customer");
+});
 beforeEach(() => {
   resetRateLimits();
 });
@@ -217,8 +221,11 @@ describe("supplier ad bookings (ADS-01, D-224)", () => {
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     expect(made.body.data.keywords).toEqual(["cooking"]);
     const id = made.body.data.id as string;
-    const sponsored = (query: string) =>
-      request(app).get(`/api/v1/store/sponsored?branchId=${shop.branch.id}&${query}`);
+    // Different visitors, so each view counts (one visitor's repeats do not, D-227).
+    const sponsored = (query: string, visitor = "198.51.100.1") =>
+      request(app)
+        .get(`/api/v1/store/sponsored?branchId=${shop.branch.id}&${query}`)
+        .set("X-Forwarded-For", visitor);
 
     // Nothing is served before the booking is confirmed.
     expect((await sponsored("slot=home")).body.data).toEqual([]);
@@ -242,11 +249,11 @@ describe("supplier ad bookings (ADS-01, D-224)", () => {
     expect((await sponsored("slot=category")).body.data).toEqual([]);
     expect((await sponsored("slot=search")).body.data).toEqual([]);
     // A search word of the booking shows it even when the product name does not match.
-    const search = await sponsored("slot=search&q=cooking%20oil");
+    const search = await sponsored("slot=search&q=cooking%20oil", "198.51.100.2");
     expect(search.body.data.map((item: { bookingId: string }) => item.bookingId)).toEqual([id]);
     expect(await events(id, "impression")).toBe(2);
     // The budget bought two views: the booking stops being served.
-    expect((await sponsored("slot=home")).body.data).toEqual([]);
+    expect((await sponsored("slot=home", "198.51.100.3")).body.data).toEqual([]);
 
     // Taps count once, only on views the server served, within a day of the view.
     const impressionId = home.body.data[0].impressionId as string;
@@ -275,5 +282,108 @@ describe("supplier ad bookings (ADS-01, D-224)", () => {
     await expect(
       db.update(adEvents).set({ branchId: shop.branch.id }).where(eq(adEvents.id, impressionId)),
     ).rejects.toThrow();
+  });
+
+  it("counts a sponsored view once per visitor within the window and shows the rest as excluded (D-227)", async () => {
+    const shop = await onlineShop();
+    const supplier = await buildSupplier(db);
+    const today = businessDateOf(new Date());
+    const made = await request(app)
+      .post("/api/v1/ad-bookings")
+      .set(shop.owner.headers)
+      .send({
+        id: newId(),
+        supplierId: supplier.id,
+        branchId: shop.branch.id,
+        name: "Oil on the home page",
+        placement: "sponsored_product",
+        startsOn: today,
+        endsOn: "2099-12-31",
+        branchIds: [shop.branch.id],
+        pricing: "per_thousand",
+        amountPaisa: 100_000,
+        ratePerThousandPaisa: 50_000,
+        productIds: [shop.oil.product.id],
+        slots: ["home"],
+      });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const id = made.body.data.id as string;
+    await request(app)
+      .post(`/api/v1/ad-bookings/${id}/confirm`)
+      .set(shop.owner.headers)
+      .send({})
+      .expect(200);
+    const serve = (visitor: string, headers: Record<string, string> = {}) =>
+      request(app)
+        .get(`/api/v1/store/sponsored?branchId=${shop.branch.id}&slot=home`)
+        .set(headers)
+        .set("X-Forwarded-For", visitor);
+    const counted = async () => {
+      const rows = await db
+        .select({ counted: adEvents.counted })
+        .from(adEvents)
+        .where(and(eq(adEvents.bookingId, id), eq(adEvents.kind, "impression")));
+      return rows.filter((row) => row.counted).length;
+    };
+
+    // A refresh from the same address is served and logged, but counted once.
+    const first = await serve("192.0.2.10");
+    const refresh = await serve("192.0.2.10");
+    expect(refresh.body.data).toHaveLength(1);
+    expect(await events(id, "impression")).toBe(2);
+    expect(await counted()).toBe(1);
+    // A signed-in customer is a visitor of their own, whatever the address.
+    const customer = await shopper();
+    await serve("192.0.2.10", customer).expect(200);
+    await serve("192.0.2.11", customer).expect(200);
+    expect(await events(id, "impression")).toBe(4);
+    expect(await counted()).toBe(2);
+    // Parallel requests from one new address count once.
+    await Promise.all([serve("192.0.2.12"), serve("192.0.2.12"), serve("192.0.2.12")]);
+    expect(await events(id, "impression")).toBe(7);
+    expect(await counted()).toBe(3);
+
+    // A tap on a view that was not counted is not counted either.
+    const tapped = await request(app)
+      .post("/api/v1/store/ad-clicks")
+      .send({
+        clicks: [
+          { impressionId: refresh.body.data[0].impressionId, occurredAt: new Date().toISOString() },
+          { impressionId: first.body.data[0].impressionId, occurredAt: new Date().toISOString() },
+        ],
+      });
+    expect(tapped.body.data).toEqual({ recorded: 1, duplicates: 0, ignored: 1 });
+
+    // The proof shows the views not counted; only counted views are billed.
+    const proof = await request(app)
+      .get(`/api/v1/ad-bookings/${id}/performance`)
+      .set(shop.owner.headers);
+    expect(proof.status, JSON.stringify(proof.body)).toBe(200);
+    expect(proof.body.data).toMatchObject({
+      delivered: 3,
+      deliveredToDate: 3,
+      excluded: 4,
+      clicks: 1,
+      byDay: [{ date: today, units: 3, excluded: 4, clicks: 1 }],
+      // 3 views at 500 taka per 1,000.
+      charge: { toDatePaisa: 150 },
+    });
+
+    // Once the window (60 minutes by default) has passed, the same visitor counts again.
+    const later = new Date(Date.now() + 61 * 60_000);
+    const query = { branchId: shop.branch.id, slot: "home" as const };
+    await adBookings.sponsored(query, "ip:192.0.2.10", later);
+    expect(await counted()).toBe(4);
+    await adBookings.sponsored(query, "ip:192.0.2.10", later);
+    expect(await counted()).toBe(4);
+    // The visitor is stored only as a keyed hash, never the address or the account.
+    const keys = await db
+      .selectDistinct({ visitorHash: adEvents.visitorHash })
+      .from(adEvents)
+      .where(and(eq(adEvents.bookingId, id), eq(adEvents.kind, "impression")));
+    expect(keys).toHaveLength(3);
+    // A SHA-256 hex digest, e.g. "9f86d081…0a08" (64 characters).
+    // https://regex101.com/?regex=%5E%5B0-9a-f%5D%7B64%7D%24
+    expect(keys.every((key) => /^[0-9a-f]{64}$/.test(key.visitorHash ?? ""))).toBe(true);
   });
 });

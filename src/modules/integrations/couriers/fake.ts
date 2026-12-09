@@ -16,6 +16,22 @@ const FAKE_LOCATIONS: readonly CourierLocationRow[] = [
 const phoneRecords = new Map<string, PhoneRecord>();
 let fakeLocations: readonly CourierLocationRow[] = FAKE_LOCATIONS;
 
+/**
+ * End-to-end runs reach a risky record over HTTP by the number's last digits (D-227): ending
+ * 9990 is 10 parcels with 2 delivered (high risk at the default threshold), ending 9991 is 10
+ * with 8 delivered. Any other number has no history unless a test set one.
+ */
+const FIXED_RECORDS: Readonly<Record<string, PhoneRecord>> = {
+  "9990": { parcels: 10, delivered: 2, returned: 8, note: "Fake record: mostly returned" },
+  "9991": { parcels: 10, delivered: 8, returned: 2, note: "Fake record: some returns" },
+};
+const FIXED_SUFFIX_DIGITS = 4;
+const NO_HISTORY: PhoneRecord = { parcels: 0, delivered: 0, returned: 0, note: null };
+
+function fakePhoneRecord(phone: string): PhoneRecord {
+  return phoneRecords.get(phone) ?? FIXED_RECORDS[phone.slice(-FIXED_SUFFIX_DIGITS)] ?? NO_HISTORY;
+}
+
 /** Tests: what the courier's phone check says about a number (default: no history). */
 export function setFakePhoneRecord(phone: string, record: PhoneRecord): void {
   phoneRecords.set(phone, record);
@@ -77,9 +93,6 @@ export function fakeCourier(name: CourierProvider): CourierAdapter {
     },
     trackingUrl: (code) => `https://courier.example/${name}/track/${code}`,
     locations: () => Promise.resolve(fakeLocations),
-    phoneRecord: (phone) =>
-      Promise.resolve(
-        phoneRecords.get(phone) ?? { parcels: 0, delivered: 0, returned: 0, note: null },
-      ),
+    phoneRecord: (phone) => Promise.resolve(fakePhoneRecord(phone)),
   };
 }

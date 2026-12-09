@@ -165,6 +165,12 @@ const schema = z.object({
   AI_PROVIDER: z.enum(["none", "anthropic"]).default("none"),
   ANTHROPIC_API_KEY: blankIsUnset(z.string().min(1).optional()),
   AI_MODEL: z.string().min(1).default("claude-opus-5-5"),
+  /**
+   * D-227: sign-in codes one network address may ask for in an hour, for end-to-end test runs
+   * only (every test shopper signs in from 127.0.0.1). Unset: the real limit (10). Refused at
+   * boot in production; the per-number and per-day limits never change.
+   */
+  OTP_IP_HOURLY_LIMIT: blankIsUnset(z.coerce.number().int().min(1).max(10_000).optional()),
 });
 
 const REQUIRED_FOR: readonly {
@@ -284,7 +290,8 @@ const REQUIRED_FOR: readonly {
   { key: "AI_PROVIDER", value: "anthropic", needs: ["ANTHROPIC_API_KEY"] },
 ];
 
-const checked = schema.superRefine((value, ctx) => {
+/** The environment schema with its cross-field rules (exported for its tests). */
+export const envSchema = schema.superRefine((value, ctx) => {
   if (value.SMS_PROVIDER !== "log") {
     for (const key of ["SMS_API_URL", "SMS_API_TOKEN", "SMS_SENDER_ID"] as const) {
       if (!value[key]) {
@@ -342,6 +349,13 @@ const checked = schema.superRefine((value, ctx) => {
       }
     }
   }
+  if (value.NODE_ENV === "production" && value.OTP_IP_HOURLY_LIMIT !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["OTP_IP_HOURLY_LIMIT"],
+      message: "the test-run sign-in budget is refused in production: unset it",
+    });
+  }
   if (value.NODE_ENV === "production" && value.SMS_PROVIDER === "log") {
     ctx.addIssue({
       code: "custom",
@@ -351,7 +365,7 @@ const checked = schema.superRefine((value, ctx) => {
   }
 });
 
-const parsed = checked.safeParse(process.env);
+const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   // Fail fast: a misconfigured server must not start.
   console.error("Invalid environment configuration:\n" + z.prettifyError(parsed.error));

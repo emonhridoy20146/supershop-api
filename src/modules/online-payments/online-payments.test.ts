@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { priceCart, type PosCatalogDto } from "@supershop/shared";
+import { businessDateOf, priceCart, type PosCatalogDto } from "@supershop/shared";
 import { and, eq } from "drizzle-orm";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -677,7 +677,7 @@ describe("gateway settlements (PAY-07, D-170)", () => {
     const body = {
       id: newId(),
       provider: "bkash",
-      settledOn: new Date().toISOString().slice(0, 10),
+      settledOn: businessDateOf(new Date()),
       reference: `STL-${newId().slice(-8)}`,
       cashAccountId: bankId,
       netPaisa: 23_000 + 23_000 - 23_000 + 500 - 690,
@@ -754,7 +754,7 @@ describe("gateway settlements (PAY-07, D-170)", () => {
       ).body.data.status,
     ).toBe("cancelled");
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessDateOf(new Date());
     const report = await request(app)
       .get("/api/v1/online-payments/reconciliation")
       .query({ from: today, to: today })
