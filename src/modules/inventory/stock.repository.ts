@@ -56,9 +56,13 @@ export async function listStock(database: DbOrTx, filters: StockListFilters) {
   }
   if (filters.q) {
     const pattern = likePattern(filters.q);
+    // 8.5 (D-242): index-backed lookups unioned into one id list, not an OR read row by row.
     conditions.push(
-      sql`(v.sku ilike ${pattern} or v.name ilike ${pattern} or p.name ilike ${pattern}
-        or exists (select 1 from barcodes b where b.variant_id = v.id and b.is_active and b.code = ${filters.q}))`,
+      sql`v.id in (
+        select v2.id from variants v2 where v2.sku ilike ${pattern} or v2.name ilike ${pattern}
+        union select v2.id from variants v2 join products p2 on p2.id = v2.product_id
+          where p2.name ilike ${pattern}
+        union select b.variant_id from barcodes b where b.is_active and b.code = ${filters.q})`,
     );
   }
   const state: Record<StockListFilters["state"], SQL | undefined> = {
@@ -87,12 +91,16 @@ export async function listStock(database: DbOrTx, filters: StockListFilters) {
     join products p on p.id = v.product_id
     left join variant_branch vb on vb.variant_id = v.id and vb.branch_id = ${filters.branchId}
     left join variant_costs vc on vc.variant_id = v.id and vc.branch_id = ${filters.branchId}
-    cross join lateral (
-      select coalesce(sum(sl.qty_milli), 0) as on_hand,
-        coalesce(sum(sl.qty_milli) filter (where l.is_sellable), 0) as sellable
+    left join (
+      select sl.variant_id, sum(sl.qty_milli) as on_hand,
+        sum(sl.qty_milli) filter (where l.is_sellable) as sellable
       from stock_levels sl
       join locations l on l.id = sl.location_id
-      where sl.variant_id = v.id and sl.branch_id = ${filters.branchId} ${locationFilter}
+      where sl.branch_id = ${filters.branchId} ${locationFilter}
+      group by sl.variant_id
+    ) agg on agg.variant_id = v.id
+    cross join lateral (
+      select coalesce(agg.on_hand, 0) as on_hand, coalesce(agg.sellable, 0) as sellable
     ) s
     ${where}
     order by ${order}, v.id

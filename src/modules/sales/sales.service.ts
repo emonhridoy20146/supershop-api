@@ -22,6 +22,7 @@ import {
   unitCostOf,
   milliQty,
   type createSaleBodySchema,
+  type FiscalStampDto,
   type OverrideType,
   type PricingCart,
   type PricingIssue,
@@ -68,15 +69,87 @@ type ListQuery = z.output<typeof saleListQuerySchema>;
 // ---------------------------------------------------------------------------------------------
 // Reading
 
+type HeadRow = Awaited<ReturnType<typeof salesRepository.salesByKeys>>[number];
+type ItemRow = Awaited<ReturnType<typeof salesRepository.itemsOfSales>>[number];
+type PaymentRow = Awaited<ReturnType<typeof salesRepository.paymentsOfSales>>[number];
+type ChargeRow = Awaited<ReturnType<typeof salesRepository.chargesOfSales>>[number];
+type PromotionRow = Awaited<ReturnType<typeof salesRepository.promotionsOfSales>>[number];
+type ReturnRow = Awaited<ReturnType<typeof salesRepository.returnsOfSales>>[number];
+
+/** Everything one sale's DTO is built from. */
+interface SaleParts {
+  readonly row: HeadRow;
+  readonly items: readonly ItemRow[];
+  readonly payments: readonly PaymentRow[];
+  readonly charges: readonly ChargeRow[];
+  readonly promotions: readonly PromotionRow[];
+  readonly returns: readonly ReturnRow[];
+  readonly fiscal: FiscalStampDto | null;
+  readonly voidFiscal: FiscalStampDto | null;
+}
+
+function groupBy<T>(rows: readonly T[], keyOf: (row: T) => string): Map<string, T[]> {
+  return rows.reduce((groups, row) => {
+    const key = keyOf(row);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+    return groups;
+  }, new Map<string, T[]>());
+}
+
+/**
+ * 8.5 (D-242): the DTOs of several sales with one query per part, not six per sale — the
+ * sales list read a page of 50 bills one by one before. Missing sales are left out.
+ */
+async function toDtos(
+  context: AuthedContext,
+  keys: readonly salesRepository.SaleKey[],
+): Promise<SaleDto[]> {
+  if (keys.length === 0) return [];
+  const ids = keys.map((key) => key.id);
+  const [heads, items, payments, charges, promotions, returns, stamps, voidStamps] =
+    await Promise.all([
+      salesRepository.salesByKeys(db, keys),
+      salesRepository.itemsOfSales(db, keys),
+      salesRepository.paymentsOfSales(db, keys),
+      salesRepository.chargesOfSales(db, ids),
+      salesRepository.promotionsOfSales(db, ids),
+      salesRepository.returnsOfSales(db, ids),
+      fiscal.stampsOf(db, "sale", ids),
+      fiscal.stampsOf(db, "void", ids),
+    ]);
+  const headOf = new Map(heads.map((head) => [head.sale.id, head]));
+  const itemsOf = groupBy(items, (item) => item.saleId);
+  const paymentsOf = groupBy(payments, (payment) => payment.saleId);
+  const chargesOf = groupBy(charges, (charge) => charge.saleId);
+  const promotionsOf = groupBy(promotions, (promotion) => promotion.row.saleId);
+  const returnsOf = groupBy(returns, (ret) => ret.saleId);
+  return keys.flatMap((key) => {
+    const row = headOf.get(key.id);
+    if (!row || row.sale.soldAt.getTime() !== key.soldAt.getTime()) return [];
+    return [
+      assemble(context, {
+        row,
+        items: itemsOf.get(key.id) ?? [],
+        payments: paymentsOf.get(key.id) ?? [],
+        charges: chargesOf.get(key.id) ?? [],
+        promotions: promotionsOf.get(key.id) ?? [],
+        returns: returnsOf.get(key.id) ?? [],
+        fiscal: stamps.get(key.id) ?? null,
+        voidFiscal: voidStamps.get(key.id) ?? null,
+      }),
+    ];
+  });
+}
+
 async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<SaleDto> {
-  const row = await salesRepository.findSale(db, id, soldAt);
-  if (!row) throw notFound("Sale");
+  const [sale] = await toDtos(context, [{ id, soldAt }]);
+  if (!sale) throw notFound("Sale");
+  return sale;
+}
+
+function assemble(context: AuthedContext, parts: SaleParts): SaleDto {
+  const { row, items, payments, charges, promotions, returns } = parts;
   const { sale } = row;
-  const items = await salesRepository.itemsOf(db, id, soldAt);
-  const payments = await salesRepository.paymentsOf(db, id, soldAt);
-  const charges = await salesRepository.chargesOf(db, id);
-  const promotions = await salesRepository.promotionsOf(db, id);
-  const returns = await salesRepository.returnsOf(db, id);
   const showCost = context.actor.permissions.has("cost.view");
   const vat = new Map<number, { netPaisa: number; vatPaisa: number }>();
   for (const item of items) {
@@ -197,8 +270,8 @@ async function toDto(context: AuthedContext, id: string, soldAt: Date): Promise<
       sale.buyerName !== null && sale.buyerAddress !== null
         ? { name: sale.buyerName, address: sale.buyerAddress, bin: sale.buyerBin }
         : null,
-    fiscal: (await fiscal.stampsOf(db, "sale", [id])).get(id) ?? null,
-    voidFiscal: (await fiscal.stampsOf(db, "void", [id])).get(id) ?? null,
+    fiscal: parts.fiscal,
+    voidFiscal: parts.voidFiscal,
     returns: returns.map((ret) => ({
       id: ret.id,
       number: ret.number,
@@ -271,11 +344,11 @@ export async function list(
     },
     query,
   );
-  const rows: SaleDto[] = [];
-  for (const row of result.rows) {
-    const sale = await toDto(context, row.id, row.soldAt);
-    rows.push(query.variantId ? { ...sale, matched: matchedOf(sale, query.variantId) } : sale);
-  }
+  const sales = await toDtos(context, result.rows);
+  const { variantId } = query;
+  const rows = variantId
+    ? sales.map((sale) => ({ ...sale, matched: matchedOf(sale, variantId) }))
+    : sales;
   return { rows, total: result.total };
 }
 

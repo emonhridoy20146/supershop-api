@@ -19,6 +19,7 @@ import {
   invoiceChainHeads,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
+import { soldBefore, soldFrom } from "../reports/report-kit";
 import { sellerIdentity } from "../org/seller-identity";
 
 export type SaleRow = typeof sales.$inferSelect;
@@ -50,6 +51,96 @@ export async function findSale(database: DbOrTx, id: string, soldAt: Date) {
   return row;
 }
 
+/** A sale is addressed by its id and the partition key it was sold at. */
+export interface SaleKey {
+  readonly id: string;
+  readonly soldAt: Date;
+}
+
+function keyParts(keys: readonly SaleKey[]): { ids: string[]; times: Date[] } {
+  const times = new Map(keys.map((key) => [key.soldAt.getTime(), key.soldAt]));
+  return { ids: keys.map((key) => key.id), times: [...times.values()] };
+}
+
+/** Several sales at once, with the names their DTO shows (the list reads a page in one go). */
+export function salesByKeys(database: DbOrTx, keys: readonly SaleKey[]) {
+  const { ids, times } = keyParts(keys);
+  return database
+    .select({
+      sale: sales,
+      branchCode: branches.code,
+      branchName: branches.name,
+      terminalCode: terminals.code,
+      shiftNumber: shifts.number,
+      cashierName: users.name,
+      customerCode: customers.code,
+      customerName: customers.name,
+    })
+    .from(sales)
+    .innerJoin(branches, eq(branches.id, sales.branchId))
+    .innerJoin(terminals, eq(terminals.id, sales.terminalId))
+    .innerJoin(users, eq(users.id, sales.cashierId))
+    .leftJoin(shifts, eq(shifts.id, sales.shiftId))
+    .leftJoin(customers, eq(customers.id, sales.customerId))
+    .where(and(inArray(sales.id, ids), inArray(sales.soldAt, times)));
+}
+
+export function itemsOfSales(database: DbOrTx, keys: readonly SaleKey[]) {
+  const { ids, times } = keyParts(keys);
+  return database
+    .select()
+    .from(saleItems)
+    .where(and(inArray(saleItems.saleId, ids), inArray(saleItems.soldAt, times)))
+    .orderBy(asc(saleItems.saleId), asc(saleItems.lineNo));
+}
+
+export function paymentsOfSales(database: DbOrTx, keys: readonly SaleKey[]) {
+  const { ids, times } = keyParts(keys);
+  return database
+    .select()
+    .from(salePayments)
+    .where(and(inArray(salePayments.saleId, ids), inArray(salePayments.soldAt, times)))
+    .orderBy(asc(salePayments.saleId), asc(salePayments.lineNo));
+}
+
+export function chargesOfSales(database: DbOrTx, saleIds: readonly string[]) {
+  return database
+    .select()
+    .from(saleCharges)
+    .where(inArray(saleCharges.saleId, [...saleIds]))
+    .orderBy(asc(saleCharges.saleId), asc(saleCharges.lineNo));
+}
+
+export function promotionsOfSales(database: DbOrTx, saleIds: readonly string[]) {
+  return database
+    .select({
+      row: salePromotions,
+      name: promotions.name,
+      funder: { id: promotionFunders.id, name: promotionFunders.name, kind: promotionFunders.kind },
+    })
+    .from(salePromotions)
+    .innerJoin(promotions, eq(promotions.id, salePromotions.promotionId))
+    .leftJoin(promotionFunders, eq(promotionFunders.id, promotions.funderId))
+    .where(inArray(salePromotions.saleId, [...saleIds]))
+    .orderBy(asc(promotions.name));
+}
+
+/** Returns against several sales, oldest first (`SaleDto.returns`). */
+export function returnsOfSales(database: DbOrTx, saleIds: readonly string[]) {
+  return database
+    .select({
+      saleId: saleReturns.originalSaleId,
+      id: saleReturns.id,
+      number: saleReturns.number,
+      returnedAt: saleReturns.returnedAt,
+      amountPaisa: saleReturns.amountPaisa,
+      refundPaisa: saleReturns.refundPaisa,
+    })
+    .from(saleReturns)
+    .where(inArray(saleReturns.originalSaleId, [...saleIds]))
+    .orderBy(asc(saleReturns.returnedAt), asc(saleReturns.id));
+}
+
 export function itemsOf(database: DbOrTx, saleId: string, soldAt: Date) {
   return database
     .select()
@@ -72,20 +163,6 @@ export function chargesOf(database: DbOrTx, saleId: string) {
     .from(saleCharges)
     .where(eq(saleCharges.saleId, saleId))
     .orderBy(asc(saleCharges.lineNo));
-}
-
-export function promotionsOf(database: DbOrTx, saleId: string) {
-  return database
-    .select({
-      row: salePromotions,
-      name: promotions.name,
-      funder: { id: promotionFunders.id, name: promotionFunders.name, kind: promotionFunders.kind },
-    })
-    .from(salePromotions)
-    .innerJoin(promotions, eq(promotions.id, salePromotions.promotionId))
-    .leftJoin(promotionFunders, eq(promotionFunders.id, promotions.funderId))
-    .where(eq(salePromotions.saleId, saleId))
-    .orderBy(asc(promotions.name));
 }
 
 /** The BIN on a branch's invoices: its own (unit registration), else its legal entity's (ORG-13). */
@@ -172,7 +249,9 @@ export async function listSales(
 ) {
   const where = and(
     filters.from ? gte(sales.businessDate, filters.from) : undefined,
+    filters.from ? soldFrom(sql`${sales.soldAt}`, filters.from) : undefined,
     filters.to ? lte(sales.businessDate, filters.to) : undefined,
+    filters.to ? soldBefore(sql`${sales.soldAt}`, filters.to) : undefined,
     filters.status === "all" ? undefined : eq(sales.status, filters.status),
     filters.terminalId ? eq(sales.terminalId, filters.terminalId) : undefined,
     filters.cashierId ? eq(sales.cashierId, filters.cashierId) : undefined,
@@ -209,21 +288,6 @@ export async function listSales(
       .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
-}
-
-/** Returns against a sale, oldest first (`SaleDto.returns`). */
-export function returnsOf(database: DbOrTx, saleId: string) {
-  return database
-    .select({
-      id: saleReturns.id,
-      number: saleReturns.number,
-      returnedAt: saleReturns.returnedAt,
-      amountPaisa: saleReturns.amountPaisa,
-      refundPaisa: saleReturns.refundPaisa,
-    })
-    .from(saleReturns)
-    .where(eq(saleReturns.originalSaleId, saleId))
-    .orderBy(asc(saleReturns.returnedAt), asc(saleReturns.id));
 }
 
 /** POS-28: the review fields are the only ones a posted sale lets change (SS003). */

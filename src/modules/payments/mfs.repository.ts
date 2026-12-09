@@ -280,18 +280,19 @@ export async function markCustomerPaymentsVerified(
     .where(inArray(customerPayments.id, [...ids]));
 }
 
-/** PAY-04: unverified MFS takings of one branch and business date. */
+/** PAY-04: unverified MFS takings of the branches on one business date. */
 export async function unverifiedOn(
   database: DbOrTx,
-  branchId: string,
+  branchIds: readonly string[],
   date: string,
 ): Promise<{ count: number; amountPaisa: number }> {
-  const filters: MfsFilters = { branchIds: [branchId], status: "unverified", from: date, to: date };
-  const rows = [
-    ...(await saleRows(database, filters)),
-    ...(await collectionRows(database, filters)),
-    ...(await storedValueRows(database, filters)),
-  ];
+  const filters: MfsFilters = { branchIds, status: "unverified", from: date, to: date };
+  const parts = await Promise.all([
+    saleRows(database, filters),
+    collectionRows(database, filters),
+    storedValueRows(database, filters),
+  ]);
+  const rows = parts.flat();
   return {
     count: rows.length,
     amountPaisa: addPaisa(...rows.map((row) => paisa(row.amountPaisa))),

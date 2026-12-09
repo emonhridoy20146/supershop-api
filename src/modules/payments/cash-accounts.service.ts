@@ -429,7 +429,7 @@ export async function position(
     branchRef(db, branchId),
     cashRepository.positionOf(db, branchId, date),
     cashRepository.depositsOn(db, branchId, date),
-    mfsRepository.unverifiedOn(db, branchId, date),
+    mfsRepository.unverifiedOn(db, [branchId], date),
   ]);
   const byType = Object.fromEntries(CASH_ACCOUNT_TYPES.map((type) => [type, 0])) as Record<
     CashAccountType,

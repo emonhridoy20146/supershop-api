@@ -150,10 +150,12 @@ export async function onlineProducts(
   }
   if (filters.q) {
     const pattern = likePattern(filters.q);
-    conditions.push(sql`(p.name ilike ${pattern}
-      or exists (select 1 from product_aliases a where a.product_id = p.id and a.alias ilike ${pattern})
-      or exists (select 1 from variants v2 where v2.product_id = p.id and v2.status = 'active'
-        and (v2.name ilike ${pattern} or v2.sku ilike ${pattern})))`);
+    // 8.5 (D-242): trigram-indexed lookups unioned into one id list, not an OR read row by row.
+    conditions.push(sql`p.id in (
+      select p2.id from products p2 where p2.name ilike ${pattern}
+      union select a.product_id from product_aliases a where a.alias ilike ${pattern}
+      union select v2.product_id from variants v2 where v2.status = 'active'
+        and (v2.name ilike ${pattern} or v2.sku ilike ${pattern}))`);
   }
   // A product shows only where its default SKU is active and listed at the branch.
   conditions.push(sql`dv.id is not null and dv.status = 'active'

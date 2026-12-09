@@ -198,6 +198,8 @@ export const journalEntries = pgTable(
       .where(sql`${t.reversalOfId} is not null`),
     index("journal_entries_branch_date_idx").on(t.branchId, t.businessDate),
     index("journal_entries_posted_by_idx").on(t.postedBy),
+    index("journal_entries_posted_at_idx").on(t.postedAt, t.id),
+    index("journal_entries_date_idx").on(t.businessDate, t.id),
   ],
 );
 
@@ -229,7 +231,14 @@ export const journalLines = pgTable(
     primaryKey({ columns: [t.id, t.createdAt] }),
     index("journal_lines_cost_centre_idx").on(t.costCentreId, t.businessDate),
     index("journal_lines_entry_idx").on(t.journalEntryId),
-    index("journal_lines_account_date_idx").on(t.accountId, t.businessDate),
+    // 8.5 (D-242): the amounts ride in the key so a balance is an index-only scan.
+    index("journal_lines_account_date_idx").on(
+      t.accountId,
+      t.businessDate,
+      t.branchId,
+      t.debitPaisa,
+      t.creditPaisa,
+    ),
     index("journal_lines_branch_date_idx").on(t.branchId, t.businessDate),
     check(
       "journal_lines_side_ck",

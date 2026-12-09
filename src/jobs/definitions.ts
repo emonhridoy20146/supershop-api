@@ -27,6 +27,7 @@ import { businessDateOf, type JobName } from "@supershop/shared";
 import { sql } from "drizzle-orm";
 import { db } from "../db/client";
 import { ensurePartitions } from "../db/migrate";
+import { purgeRateLimitCounters } from "../middleware/pg-rate-store";
 import { newId } from "../lib/ids";
 import { systemContext } from "../lib/request-context";
 import { sendOwnerDailySummary } from "../modules/sms/sms.service";
@@ -224,6 +225,7 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     run: async () => ({
       ...(await applyRetention()),
       ...(await eraseInactiveCustomers()),
+      rateLimitCountersPurged: await purgeRateLimitCounters(),
     }),
   },
   {

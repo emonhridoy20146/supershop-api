@@ -4,7 +4,7 @@
  */
 import { BACKUP_KINDS, BACKUP_STATUSES } from "@supershop/shared";
 import { sql } from "drizzle-orm";
-import { bigint, check, index, pgEnum, pgTable, text } from "drizzle-orm/pg-core";
+import { bigint, check, index, integer, pgEnum, pgTable, text } from "drizzle-orm/pg-core";
 import { createdAt, id, timestamptz } from "./columns";
 
 export const backupKind = pgEnum("backup_kind", BACKUP_KINDS);
@@ -36,5 +36,23 @@ export const backupRuns = pgTable(
       "backup_runs_failed_note_ck",
       sql`${t.status} = 'succeeded' or nullif(btrim(${t.note}), '') is not null`,
     ),
+  ],
+);
+
+/**
+ * 8.5 (D-242): rate-limit counters shared by every API instance (docs/06 §6). The key is an
+ * HMAC of the limiter key, so no phone number or address is stored; a row lives for one window.
+ */
+export const rateLimitCounters = pgTable(
+  "rate_limit_counters",
+  {
+    key: text().primaryKey(),
+    hits: integer().notNull(),
+    resetAt: timestamptz().notNull(),
+  },
+  (t) => [
+    index("rate_limit_counters_reset_idx").on(t.resetAt),
+    check("rate_limit_counters_hits_ck", sql`${t.hits} >= 0`),
+    check("rate_limit_counters_key_ck", sql`${t.key} ~ '^[0-9a-f]{64}$'`),
   ],
 );

@@ -7,23 +7,25 @@ import {
   rateLimit,
   type Options,
   type RateLimitRequestHandler,
+  type Store,
 } from "express-rate-limit";
 import { env } from "../config/env";
 import { AppError } from "../lib/errors";
+import { postgresRateLimitStore } from "./pg-rate-store";
 
 /**
- * Rate limits (docs/06-security.md §6). Counters live in process memory: correct for one API
- * process. With several instances each keeps its own counters, so the effective limit grows with
- * the instance count; moving the store to PostgreSQL or Redis is the documented scale step.
+ * Rate limits (docs/06-security.md §6). Counters live in PostgreSQL (8.5, D-242), so every API
+ * instance counts against the same limit; `RATE_LIMIT_STORE=memory` keeps them in this process,
+ * for tests and a single-process development server only (refused with several workers).
  */
 const MINUTE = 60_000;
-const stores: MemoryStore[] = [];
+const stores: Store[] = [];
 
 function limiter(
   options: Pick<Options, "windowMs" | "limit" | "keyGenerator"> &
     Partial<Pick<Options, "skipSuccessfulRequests" | "skip">> & { message: string },
 ): RateLimitRequestHandler {
-  const store = new MemoryStore();
+  const store = env.RATE_LIMIT_STORE === "memory" ? new MemoryStore() : postgresRateLimitStore();
   stores.push(store);
   const handler = rateLimit({
     store,
@@ -156,7 +158,7 @@ export function applyLimiter(handler: RequestHandler, req: Request, res: Respons
 
 /** Clears every counter. Tests only. */
 export function resetRateLimits(): void {
-  for (const store of stores) store.resetAll();
+  stores.forEach((store) => void store.resetAll?.());
 }
 
 /** The phone in an OTP request body, normalised so every spelling shares one counter. */

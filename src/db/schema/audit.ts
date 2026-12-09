@@ -45,6 +45,7 @@ export const auditLog = pgTable(
   (t) => [
     primaryKey({ columns: [t.id, t.at] }),
     index("audit_log_seq_idx").on(t.seq),
+    index("audit_log_at_seq_idx").on(t.at, t.seq),
     index("audit_log_entity_idx").on(t.entityType, t.entityId, t.at),
     index("audit_log_actor_id_at_idx").on(t.actorId, t.at),
     index("audit_log_branch_id_at_idx").on(t.branchId, t.at),

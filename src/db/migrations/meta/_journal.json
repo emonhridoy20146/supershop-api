@@ -1212,6 +1212,20 @@
       "when": 1796810380666,
       "tag": "0172_data_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "7",
+      "when": 1796813656655,
+      "tag": "0173_perf_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1796814531543,
+      "tag": "0174_rate_limit_counters",
+      "breakpoints": true
     }
   ]
 }

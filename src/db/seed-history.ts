@@ -107,7 +107,7 @@ async function findBranch(codeOrId: string) {
 }
 
 /** The seed cashier and its counter in the branch, created once. */
-async function seedCashier(branchId: string, branchCode: string) {
+export async function seedCashier(branchId: string, branchCode: string) {
   const username = `${SEED_USERNAME}-${branchCode.toLowerCase()}`;
   return db.transaction(async (tx) => {
     const [cashierRole] = await tx.select().from(roles).where(eq(roles.key, "cashier"));
@@ -148,7 +148,7 @@ async function seedCashier(branchId: string, branchCode: string) {
   });
 }
 
-async function contextFor(
+export async function contextFor(
   user: typeof users.$inferSelect,
   branchId: string,
   terminalId: string,
@@ -173,7 +173,7 @@ async function contextFor(
   };
 }
 
-async function ensureShift(context: AuthedContext, terminalId: string): Promise<void> {
+export async function ensureShift(context: AuthedContext, terminalId: string): Promise<void> {
   const [open] = await db
     .select({ id: shifts.id, cashierId: shifts.cashierId })
     .from(shifts)
@@ -218,6 +218,17 @@ function pickItems(items: PosCatalogDto["items"], skus: readonly string[] | unde
   return items.filter((item) => item.saleType === "piece").slice(0, DEFAULT_SKUS);
 }
 
+/** Monthly partitions covering the past `days` (one table at a time: in parallel it deadlocks). */
+export async function ensurePastPartitions(days: number): Promise<void> {
+  await PARTITIONED_TABLES.reduce<Promise<unknown>>(async (previous, table) => {
+    await previous;
+    return db.execute(
+      sql`select ensure_monthly_partitions(${table}::regclass,
+        ${Math.ceil(days / DAYS_PER_MONTH) + 1}, ${MONTHS_AHEAD})`,
+    );
+  }, Promise.resolve());
+}
+
 export async function seedHistory(options: HistoryOptions): Promise<HistoryResult> {
   if (env.NODE_ENV === "production") {
     throw new Error("seed:history is for development and tests; it never runs in production");
@@ -231,17 +242,7 @@ export async function seedHistory(options: HistoryOptions): Promise<HistoryResul
   const today = businessDateOf(now);
   const from = addBusinessDays(today, -options.days);
   const to = addBusinessDays(today, -1);
-  // One table at a time: creating partitions of related tables in parallel deadlocks.
-  await PARTITIONED_TABLES.reduce<Promise<unknown>>(
-    (previous, table) =>
-      previous.then(() =>
-        db.execute(
-          sql`select ensure_monthly_partitions(${table}::regclass,
-            ${Math.ceil(options.days / DAYS_PER_MONTH) + 1}, ${MONTHS_AHEAD})`,
-        ),
-      ),
-    Promise.resolve(),
-  );
+  await ensurePastPartitions(options.days);
   const { user, terminal } = await seedCashier(branch.id, branch.code);
   const context = await contextFor(user, branch.id, terminal.id);
   await ensureShift(context, terminal.id);

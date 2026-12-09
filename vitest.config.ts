@@ -21,6 +21,7 @@ export default defineConfig({
     hookTimeout: 60_000,
     env: {
       NODE_ENV: "test",
+      RATE_LIMIT_STORE: "memory",
       DATABASE_URL: testDatabaseUrl,
       SESSION_SECRET: "test-secret-test-secret-test-secret-test",
       CORS_ORIGINS: "http://localhost:3000",

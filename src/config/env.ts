@@ -189,6 +189,16 @@ const schema = z.object({
    * boot in production; the per-number and per-day limits never change.
    */
   OTP_IP_HOURLY_LIMIT: blankIsUnset(z.coerce.number().int().min(1).max(10_000).optional()),
+  /**
+   * 8.5 (D-242): where rate-limit counters live. `postgres` (default) is shared by every API
+   * instance; `memory` is for tests and a one-process development server only.
+   */
+  RATE_LIMIT_STORE: z.enum(["postgres", "memory"]).default("postgres"),
+  /**
+   * 8.5 (D-242): API processes this server runs (Node cluster), one per core the database can
+   * spare. Each instance behind a load balancer may run several.
+   */
+  API_WORKERS: z.coerce.number().int().min(1).max(64).default(1),
   /** ADM-05 (D-230): the release shown on the system health page; set by the deploy. */
   APP_VERSION: z.string().trim().min(1).max(64).default("dev"),
   /** OPS-02 (D-233): where unexpected errors are reported (Sentry DSN). Unset: not reported. */
@@ -377,6 +387,17 @@ export const envSchema = schema.superRefine((value, ctx) => {
         });
       }
     }
+  }
+  if (
+    value.RATE_LIMIT_STORE === "memory" &&
+    (value.API_WORKERS > 1 || value.NODE_ENV === "production")
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["RATE_LIMIT_STORE"],
+      message:
+        "in-memory counters are per process: use postgres in production or with several workers",
+    });
   }
   if (value.NODE_ENV === "production" && value.OTP_IP_HOURLY_LIMIT !== undefined) {
     ctx.addIssue({

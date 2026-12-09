@@ -1,6 +1,9 @@
 /** Building blocks shared by every report: the scope, SQL helpers, columns and totals. */
 import {
+  addBusinessDays,
   addPaisa,
+  businessDateEnd,
+  businessDateStart,
   divRoundHalfUp,
   paisa,
   type ReportCell,
@@ -62,6 +65,35 @@ export function inBranches(columnSql: SQL, branchIds: readonly string[] | "all")
     branchIds.map((id) => sql`${id}::uuid`),
     sql`, `,
   )})`;
+}
+
+/**
+ * 8.5 (D-242): a `sold_at` window around business dates `from`…`to`, so a query on the
+ * partitioned sale tables reads only the months it needs. A business date is the Dhaka day of
+ * `sold_at`; the window keeps a day's margin on each side and the date filter stays exact.
+ */
+export function soldWithin(columnSql: SQL, from: string, to: string): SQL {
+  return sql`${soldFrom(columnSql, from)} and ${soldBefore(columnSql, to)}`;
+}
+
+/** The lower half of `soldWithin`: sold no earlier than the day before `from`. */
+export function soldFrom(columnSql: SQL, from: string): SQL {
+  const start = businessDateStart(addBusinessDays(from, -1)).toISOString();
+  return sql`${columnSql} >= ${start}::timestamptz`;
+}
+
+/** The upper half of `soldWithin`: sold before the end of the day after `to`. */
+export function soldBefore(columnSql: SQL, to: string): SQL {
+  const end = businessDateEnd(addBusinessDays(to, 1)).toISOString();
+  return sql`${columnSql} < ${end}::timestamptz`;
+}
+
+/** `soldWithin` the report's dates, for each partitioned table's `sold_at` in the query. */
+export function soldIn(scope: ReportScope, ...columns: readonly SQL[]): SQL {
+  return sql.join(
+    columns.map((columnSql) => soldWithin(columnSql, scope.from, scope.to)),
+    sql` and `,
+  );
 }
 
 export function between(columnSql: SQL, scope: ReportScope): SQL {

@@ -2,6 +2,16 @@
 services:
   postgres:
     image: postgres:17
+    # Slow-query capture for the 8.5 performance pass (D-242): statements over 250 ms are logged and
+    # pg_stat_statements keeps per-statement timings (`CREATE EXTENSION pg_stat_statements` once).
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - log_min_duration_statement=250
     environment:
       POSTGRES_USER: supershop
       POSTGRES_PASSWORD: supershop

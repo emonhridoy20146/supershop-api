@@ -252,6 +252,7 @@ export const variants = pgTable(
       .on(t.productId)
       .where(sql`${t.isDefault}`),
     index("variants_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
+    index("variants_sku_trgm_idx").using("gin", sql`${t.sku} gin_trgm_ops`),
     index("variants_product_id_idx").on(t.productId),
     index("variants_created_by_idx").on(t.createdBy),
     index("variants_updated_by_idx").on(t.updatedBy),

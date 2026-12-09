@@ -14,14 +14,14 @@ import {
   type DashboardDayDto,
   type DashboardDto,
 } from "@supershop/shared";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import type { AuthedContext } from "../../lib/request-context";
 import { assertBranchInScope } from "../inventory/scope";
 import * as mfsRepository from "../payments/mfs.repository";
 import * as paymentsRepository from "../payments/supplier-payments.repository";
 import { listBranchScope } from "../purchasing/common";
-import { costTimesQty, inBranches, num, rowsOf } from "./report-kit";
+import { costTimesQty, inBranches, num, rowsOf, soldWithin } from "./report-kit";
 
 type DayFigures = Map<string, { sales: number; bills: number; returns: number; margin: number }>;
 
@@ -31,27 +31,35 @@ async function dayFigures(branchIds: readonly string[] | "all", dates: readonly 
     dates.map((date) => sql`${date}::date`),
     sql`, `,
   );
-  const sales = await rowsOf(
-    db,
-    sql`
+  const sorted = [...dates].sort();
+  const first = sorted[0] ?? businessDateOf(new Date());
+  const last = sorted.at(-1) ?? first;
+  const sold = (columnSql: SQL) => soldWithin(columnSql, first, last);
+  const [sales, cost, returns] = await Promise.all([
+    rowsOf(
+      db,
+      sql`
     select s.branch_id, s.business_date::text as date, count(*)::int as bills,
       sum(s.net_paisa)::text as net, sum(s.vat_paisa)::text as vat
     from sales s
-    where s.status = 'completed' and s.business_date in (${list}) and ${inBranches(sql`s.branch_id`, branchIds)}
+    where s.status = 'completed' and s.business_date in (${list}) and ${sold(sql`s.sold_at`)}
+      and ${inBranches(sql`s.branch_id`, branchIds)}
     group by 1, 2`,
-  );
-  const cost = await rowsOf(
-    db,
-    sql`
+    ),
+    rowsOf(
+      db,
+      sql`
     select s.branch_id, s.business_date::text as date,
       sum(round(${costTimesQty(sql`i.unit_cost_paisa`, sql`i.qty_milli`)}))::text as cost
     from sale_items i join sales s on s.id = i.sale_id and s.sold_at = i.sold_at
-    where s.status = 'completed' and s.business_date in (${list}) and ${inBranches(sql`s.branch_id`, branchIds)}
+    where s.status = 'completed' and s.business_date in (${list})
+      and ${sold(sql`s.sold_at`)} and ${sold(sql`i.sold_at`)}
+      and ${inBranches(sql`s.branch_id`, branchIds)}
     group by 1, 2`,
-  );
-  const returns = await rowsOf(
-    db,
-    sql`
+    ),
+    rowsOf(
+      db,
+      sql`
     select r.branch_id, r.business_date::text as date, sum(r.amount_paisa)::text as amount,
       sum(r.vat_paisa)::text as vat,
       (select coalesce(sum(round(${costTimesQty(sql`ri.unit_cost_paisa`, sql`ri.qty_milli`)})), 0)
@@ -60,7 +68,8 @@ async function dayFigures(branchIds: readonly string[] | "all", dates: readonly 
     from sale_returns r
     where r.business_date in (${list}) and ${inBranches(sql`r.branch_id`, branchIds)}
     group by r.branch_id, r.business_date`,
-  );
+    ),
+  ]);
   const figures = new Map<string, DayFigures>();
   const slot = (branchId: string, date: string) => {
     const byDate = figures.get(branchId) ?? new Map();
@@ -163,6 +172,7 @@ export async function dashboard(
           coalesce(sum(s.net_paisa) filter (where s.business_date = ${yesterday}::date), 0)::text as yesterday
         from sales s
         where s.status = 'completed' and s.business_date in (${date}::date, ${yesterday}::date)
+          and ${soldWithin(sql`s.sold_at`, yesterday, date)}
           and ${inBranches(sql`s.branch_id`, branchIds)}
         group by 1`,
       ),
@@ -175,23 +185,17 @@ export async function dashboard(
         join sales s on s.id = i.sale_id and s.sold_at = i.sold_at
         join variants v on v.id = i.variant_id join products p on p.id = v.product_id
         where s.status = 'completed' and s.business_date = ${date}::date
+          and ${soldWithin(sql`s.sold_at`, date, date)} and ${soldWithin(sql`i.sold_at`, date, date)}
           and ${inBranches(sql`s.branch_id`, branchIds)}
         group by v.id, p.name, v.name order by sum(i.net_paisa) desc limit 10`,
       ),
     ]);
 
-  const unverified = query.branchId
-    ? await mfsRepository.unverifiedOn(db, query.branchId, date)
-    : await (async () => {
-        let count = 0;
-        let amount = paisa(0);
-        for (const row of branchRows) {
-          const one = await mfsRepository.unverifiedOn(db, String(row.id), date);
-          count += one.count;
-          amount = addPaisa(amount, paisa(one.amountPaisa));
-        }
-        return { count, amountPaisa: amount };
-      })();
+  const unverified = await mfsRepository.unverifiedOn(
+    db,
+    query.branchId ? [query.branchId] : branchRows.map((row) => String(row.id)),
+    date,
+  );
 
   const cashOf = new Map(cashRows.map((row) => [String(row.branch_id), num(row.balance)]));
   const shiftsOf = new Map(shiftRows.map((row) => [String(row.branch_id), num(row.n)]));

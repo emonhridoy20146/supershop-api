@@ -9,6 +9,7 @@ import {
   num,
   rowsOf,
   shareBp,
+  soldIn,
   sumOf,
   type ReportRunner,
 } from "./report-kit";
@@ -66,6 +67,7 @@ export const salesSummary: ReportRunner = async (database, scope) => {
       sum(s.net_paisa)::text as net, sum(s.vat_paisa)::text as vat, sum(s.total_paisa)::text as total
     from sales s ${dimension.join}
     where s.status = 'completed' and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)}
     group by 1, 2 order by 1`,
   );
@@ -167,6 +169,7 @@ async function itemFigures(
     join sales s on s.id = i.sale_id and s.sold_at = i.sold_at
     ${itemJoins()}
     where s.status = 'completed' and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`, sql`i.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)} ${category}
     group by 1, 2`,
   );
@@ -287,6 +290,7 @@ export const salesByPayment: ReportRunner = async (database, scope) => {
     from sale_payments pm
     join sales s on s.id = pm.sale_id and s.sold_at = pm.sold_at
     where s.status = 'completed' and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`, sql`pm.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)}
     group by 1`,
   );
@@ -295,6 +299,7 @@ export const salesByPayment: ReportRunner = async (database, scope) => {
     sql`
     select coalesce(sum(s.change_paisa), 0)::text as change from sales s
     where s.status = 'completed' and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)}`,
   );
   const refunds = await rowsOf(
@@ -350,6 +355,7 @@ export const discounts: ReportRunner = async (database, scope) => {
     join sales s on s.id = i.sale_id and s.sold_at = i.sold_at
     left join promotions pr on pr.id = i.promotion_id
     where s.status = 'completed' and i.discount_paisa > 0 and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`, sql`i.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)}
     group by 1, 2, 3`,
   );
@@ -363,6 +369,7 @@ export const discounts: ReportRunner = async (database, scope) => {
       coalesce(sum(s.net_paisa), 0)::text as net
     from sales s
     where s.status = 'completed' and ${between(sql`s.business_date`, scope)}
+      and ${soldIn(scope, sql`s.sold_at`)}
       and ${inBranches(sql`s.branch_id`, scope.branchIds)}`,
   );
   const head = header[0] ?? {};

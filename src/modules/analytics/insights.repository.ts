@@ -6,7 +6,7 @@
 import type { LossSubject } from "@supershop/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
-import { inBranches, num, rowsOf, type SqlRow } from "../reports/report-kit";
+import { inBranches, num, rowsOf, soldWithin, type SqlRow } from "../reports/report-kit";
 
 type Branches = readonly string[] | "all";
 
@@ -145,10 +145,7 @@ export async function categorySales(
     readonly level: "department" | "category";
   },
 ): Promise<SqlRow[]> {
-  const group =
-    input.level === "department"
-      ? sql`(select c.id from chain c where c.start_id = p.category_id and c.parent_id is null)`
-      : sql`p.category_id`;
+  const group = input.level === "department" ? sql`r.root_id` : sql`l.category_id`;
   return rowsOf(
     database,
     sql`
@@ -157,22 +154,32 @@ export async function categorySales(
       union all
       select chain.start_id, c.id, c.parent_id from chain join categories c on c.id = chain.parent_id
     ),
+    roots as (select start_id, id as root_id from chain where parent_id is null),
     lines as (
-      select ${group} as category_id, i.qty_milli - i.returned_milli as qty,
-        case when i.qty_milli = 0 then 0
-          else round(i.net_paisa::numeric * (i.qty_milli - i.returned_milli) / i.qty_milli) end as sales,
-        round(i.unit_cost_paisa::numeric * (i.qty_milli - i.returned_milli) / 1000) as cost
+      select p.category_id,
+        sum(i.qty_milli - i.returned_milli) as qty,
+        sum(case when i.qty_milli = 0 then 0
+          else round(i.net_paisa::numeric * (i.qty_milli - i.returned_milli) / i.qty_milli) end) as sales,
+        sum(round(i.unit_cost_paisa::numeric * (i.qty_milli - i.returned_milli) / 1000)) as cost
       from sale_items i
       join sales s on s.id = i.sale_id and s.sold_at = i.sold_at
       join variants v on v.id = i.variant_id join products p on p.id = v.product_id
       where s.status = 'completed' and s.business_date between ${input.from}::date and ${input.to}::date
+        and ${soldWithin(sql`s.sold_at`, input.from, input.to)}
+        and ${soldWithin(sql`i.sold_at`, input.from, input.to)}
         and ${inBranches(sql`s.branch_id`, input.branchIds)}
+      group by p.category_id
+    ),
+    grouped as (
+      select ${group} as category_id, sum(l.sales) as sales, sum(l.qty) as qty,
+        sum(l.sales - l.cost) as margin
+      from lines l left join roots r on r.start_id = l.category_id
+      group by 1
     )
-    select l.category_id::text as id, coalesce(c.name, 'Uncategorised') as name,
-      sum(l.sales)::text as sales, sum(l.qty)::text as qty, sum(l.sales - l.cost)::text as margin
-    from lines l left join categories c on c.id = l.category_id
-    group by l.category_id, c.name
-    order by sum(l.sales) desc`,
+    select g.category_id::text as id, coalesce(c.name, 'Uncategorised') as name,
+      g.sales::text as sales, g.qty::text as qty, g.margin::text as margin
+    from grouped g left join categories c on c.id = g.category_id
+    order by g.sales desc`,
   );
 }
 

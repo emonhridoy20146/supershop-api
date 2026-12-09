@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import {
   barcodes,
@@ -158,34 +158,14 @@ export async function listProducts(
   }
   if (filters.q) {
     const pattern = likePattern(filters.q);
+    // 8.5 (D-242): one id list from three index-backed lookups (name and SKU trigram indexes,
+    // the barcode key); an OR of correlated EXISTS read every product.
     conditions.push(
-      or(
-        ilike(products.name, pattern),
-        exists(
-          database
-            .select({ one: sql`1` })
-            .from(variants)
-            .where(
-              and(
-                eq(variants.productId, products.id),
-                or(ilike(variants.name, pattern), ilike(variants.sku, pattern)),
-              ),
-            ),
-        ),
-        exists(
-          database
-            .select({ one: sql`1` })
-            .from(barcodes)
-            .innerJoin(variants, eq(variants.id, barcodes.variantId))
-            .where(
-              and(
-                eq(variants.productId, products.id),
-                eq(barcodes.code, filters.q),
-                eq(barcodes.isActive, true),
-              ),
-            ),
-        ),
-      ),
+      sql`${products.id} in (
+        select p2.id from products p2 where p2.name ilike ${pattern}
+        union select v.product_id from variants v where v.name ilike ${pattern} or v.sku ilike ${pattern}
+        union select v.product_id from barcodes b join variants v on v.id = b.variant_id
+          where b.code = ${filters.q} and b.is_active)`,
     );
   }
   const where = and(...conditions);
