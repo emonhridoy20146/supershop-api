@@ -106,9 +106,14 @@ export const employees = pgTable(
     /** HRM-08 */
     paymentMethod: salaryPaymentMethod().notNull().default("cash"),
     bankName: text(),
-    bankAccountNo: text(),
+    /** 06 §12a (D-232): sealed with AES-256-GCM (`lib/secret-box`, purpose `hr.bank-account`). */
+    bankAccountNoEnc: text(),
     mfsProvider: text(),
-    mfsNumber: text(),
+    /** Sealed like the bank account (purpose `hr.mfs-number`). */
+    mfsNumberEnc: text(),
+    /** Plain values from before D-232; the migrator seals and empties them, a later release drops them. */
+    legacyBankAccountNo: text("bank_account_no"),
+    legacyMfsNumber: text("mfs_number"),
     tin: text(),
     /** HRM-17 (D-154): how salary tax is withheld (`slab`, `fixed`, `none`). */
     taxMode: text().notNull().default("slab"),
@@ -122,6 +127,10 @@ export const employees = pgTable(
   },
   (t) => [
     check("employees_tax_mode_ck", sql`${t.taxMode} in ('slab', 'fixed', 'none')`),
+    check(
+      "employees_sealed_ck",
+      sql`(${t.legacyBankAccountNo} is null or ${t.bankAccountNoEnc} is null) and (${t.legacyMfsNumber} is null or ${t.mfsNumberEnc} is null)`,
+    ),
     uniqueIndex("employees_user_uq")
       .on(t.userId)
       .where(sql`${t.userId} is not null`),
@@ -189,11 +198,18 @@ export const salaryComponents = pgTable(
       .references(() => salaryStructures.id, restrict),
     component: salaryComponent().notNull(),
     label: text(),
-    amountPaisa: paisaColumn().notNull(),
+    /** 06 §12a (D-232): the amount in paisa as text, sealed (purpose `hr.salary-amount`). */
+    amountEnc: text(),
+    /** The plain amount from before D-232; the migrator seals and empties it. */
+    legacyAmountPaisa: bigint("amount_paisa", { mode: "number" }),
   },
   (t) => [
     index("salary_components_structure_idx").on(t.structureId),
-    check("salary_components_amount_ck", sql`${t.amountPaisa} >= 0`),
+    check("salary_components_amount_ck", sql`${t.legacyAmountPaisa} >= 0`),
+    check(
+      "salary_components_sealed_ck",
+      sql`num_nonnulls(${t.legacyAmountPaisa}, ${t.amountEnc}) = 1`,
+    ),
   ],
 );
 
@@ -241,8 +257,11 @@ export const attendance = pgTable(
     clockIn: timestamptz(),
     clockOut: timestamptz(),
     source: attendanceSource().notNull(),
-    lat: numeric({ precision: 9, scale: 6 }),
-    lng: numeric({ precision: 9, scale: 6 }),
+    /** 06 §12a (D-232): `lat,lng` of a phone clock, sealed (purpose `hr.attendance-location`). */
+    locationEnc: text(),
+    /** Plain position from before D-232; the migrator seals and empties it. */
+    legacyLat: numeric("lat", { precision: 9, scale: 6 }),
+    legacyLng: numeric("lng", { precision: 9, scale: 6 }),
     status: attendanceStatus().notNull().default("present"),
     /** Minutes worked beyond the roster, for overtime (HRM-06). */
     overtimeMinutes: integer().notNull().default(0),
@@ -261,6 +280,7 @@ export const attendance = pgTable(
       sql`${t.clockOut} is null or ${t.clockIn} is null or ${t.clockOut} > ${t.clockIn}`,
     ),
     check("attendance_overtime_ck", sql`${t.overtimeMinutes} >= 0`),
+    check("attendance_sealed_ck", sql`${t.legacyLat} is null or ${t.locationEnc} is null`),
   ],
 );
 

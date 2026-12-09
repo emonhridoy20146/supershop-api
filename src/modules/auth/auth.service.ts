@@ -13,7 +13,7 @@ import {
 } from "@supershop/shared";
 import { env } from "../../config/env";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import { AppError, notFound, ruleError } from "../../lib/errors";
+import { AppError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import {
   hashSecret,
@@ -33,6 +33,7 @@ import { assertPasswordFitsAccount } from "./password-policy";
 import * as sessionRepository from "./session.repository";
 import * as totpRepository from "./totp.repository";
 import * as totp from "./totp.service";
+import { backOfficeAllows, staffSessionLifetime } from "./network-policy";
 import { hashSessionToken, newSessionToken, SESSION_LIFETIMES } from "./session-tokens";
 import { isSessionLive } from "./session.service";
 import { bannerOf, stop as stopImpersonation } from "../platform/impersonation.service";
@@ -248,6 +249,7 @@ export async function login(
   }
   // AUTH-03, OPS-10: a second step unless this device was remembered — the authenticator when
   // set up, otherwise an SMS code; a role that requires the authenticator then has to set it up.
+  await assertNetworkAllowed(context, user, input.client);
   const plan = await secondFactorPlan(user);
   const rehashed = secretNeedsRehash(passwordHash) ? await hashSecret(input.password) : null;
   if (plan.enrolled || plan.smsRequired || plan.totpRequired) {
@@ -582,6 +584,30 @@ export async function changePin(
 
 type SignInUser = NonNullable<Awaited<ReturnType<typeof findSupplierAccount>>>;
 
+/**
+ * 06 §12a (D-232): staff sign in only from the back-office allow-list (when it is on for this
+ * kind of session); a refusal is audited and says nothing about the account.
+ */
+async function assertNetworkAllowed(
+  context: RequestContext,
+  user: SignInUser,
+  client: SessionClient,
+): Promise<void> {
+  if (user.type !== "staff" || (await backOfficeAllows(context.ip, client))) return;
+  await db.transaction((tx) =>
+    audit.record(tx, context, {
+      action: "auth.login_blocked",
+      entityType: "user",
+      entityId: user.id,
+      actor: null,
+      after: { reason: "ip_not_allowed", client },
+    }),
+  );
+  throw forbidden("Sign-in is not allowed from this network", {
+    rule: BUSINESS_RULES.IP_NOT_ALLOWED,
+  });
+}
+
 /** Opens a session for a user who has proved who they are. */
 async function openSession(
   context: RequestContext,
@@ -591,8 +617,11 @@ async function openSession(
   rehashed: string | null,
   totpEnrolmentRequired = false,
 ): Promise<LoginOutcome> {
+  await assertNetworkAllowed(context, user, client);
   const token = newSessionToken();
-  const lifetime = SESSION_LIFETIMES[user.type];
+  const roleKeys = (await loadAccess(user)).roles.map((role) => role.key);
+  const lifetime =
+    user.type === "staff" ? await staffSessionLifetime(roleKeys) : SESSION_LIFETIMES[user.type];
   const session = await db.transaction(async (tx) => {
     await authRepository.recordSuccessfulLogin(tx, user.id, now, rehashed);
     const created = await sessionRepository.insertSession(tx, {

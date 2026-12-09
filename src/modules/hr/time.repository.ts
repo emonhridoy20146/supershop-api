@@ -24,6 +24,7 @@ import {
   rosters,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
+import { openEmployee } from "./sensitive";
 
 export type RosterRow = typeof rosters.$inferSelect;
 export type AttendanceRow = typeof attendance.$inferSelect;
@@ -88,18 +89,20 @@ export async function clearRoster(tx: Tx, employeeId: string, workDate: string) 
 
 export async function employeesByIds(database: DbOrTx, ids: readonly string[]) {
   if (ids.length === 0) return [];
-  return database
+  const rows = await database
     .select()
     .from(employees)
     .where(inArray(employees.id, [...new Set(ids)]));
+  return rows.map(openEmployee);
 }
 
 export async function employeesByCodes(database: DbOrTx, codes: readonly string[]) {
   if (codes.length === 0) return [];
-  return database
+  const rows = await database
     .select()
     .from(employees)
     .where(inArray(employees.code, [...new Set(codes)]));
+  return rows.map(openEmployee);
 }
 
 // Attendance ------------------------------------------------------------------------------------

@@ -51,6 +51,7 @@ import * as hrRepository from "./hr.repository";
 import type { EmployeeRow } from "./hr.repository";
 import * as repository from "./time.repository";
 import type { AttendanceRow, LeaveRequestRow, LeaveTypeRow, RosterRow } from "./time.repository";
+import { sealLocation } from "./sensitive";
 
 const DHAKA_OFFSET = "+06:00";
 
@@ -330,7 +331,8 @@ async function clockDay(tx: Tx, employeeId: string, action: "in" | "out", now: D
   if (overnight && !overnight.isDayOff && overnight.endsNextDay && overnight.shiftEnd !== null) {
     const previous = await repository.lockAttendance(tx, employeeId, yesterday);
     const running = now < instantOf(today, overnight.shiftEnd);
-    const open = previous?.clockIn !== null && previous?.clockIn !== undefined && !previous.clockOut;
+    const open =
+      previous?.clockIn !== null && previous?.clockIn !== undefined && !previous.clockOut;
     const belongs = action === "in" ? running && !previous?.clockOut : open;
     if (belongs) return { workDate: yesterday, shift: overnight, current: previous };
   }
@@ -368,10 +370,7 @@ export async function clock(
   }
   const id = await db.transaction(async (tx) => {
     const { workDate, shift, current } = await clockDay(tx, employee.id, body.action, now);
-    const position =
-      body.lat !== undefined && body.lng !== undefined
-        ? { lat: body.lat.toFixed(6), lng: body.lng.toFixed(6) }
-        : {};
+    const position = sealLocation(body.lat, body.lng);
     let rowId: string;
     if (body.action === "in") {
       if (current?.clockIn) {

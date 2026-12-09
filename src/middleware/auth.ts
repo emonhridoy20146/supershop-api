@@ -5,6 +5,7 @@ import type { Actor } from "../lib/request-context";
 import { authenticate } from "../modules/auth/session.service";
 import { authenticateKey, looksLikeApiKey } from "../modules/platform/api-keys.service";
 import { actorFor, assertMayWrite } from "../modules/platform/impersonation.service";
+import { backOfficeAllows } from "../modules/auth/network-policy";
 import { SESSION_COOKIE } from "../modules/auth/session-tokens";
 import { checkBranchAccess } from "../modules/users/access.service";
 import { applyLimiter, sessionLimiter } from "./rate-limit";
@@ -130,6 +131,12 @@ export function requireAuth(
     if (user.mustChangePassword && !options.allowPendingPasswordChange) {
       throw forbidden("Change your password to continue", {
         rule: BUSINESS_RULES.PASSWORD_CHANGE_REQUIRED,
+      });
+    }
+    // 06 §12a (D-232): a staff session works only from the back-office allow-list.
+    if (user.type === "staff" && !(await backOfficeAllows(req.ip ?? null, session.client))) {
+      throw forbidden("This network is not allowed for the back office", {
+        rule: BUSINESS_RULES.IP_NOT_ALLOWED,
       });
     }
     // OPS-10 (D-231): a session whose role requires the authenticator may only set it up.

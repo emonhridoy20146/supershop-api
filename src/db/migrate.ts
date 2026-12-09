@@ -25,6 +25,20 @@ export async function ensurePartitions(database: Pick<NodePgDatabase, "execute">
   return created;
 }
 
+/**
+ * Seals plain sensitive HR values left from before migration 0168 (D-232). The sealing module
+ * needs the environment's key, so it loads only when such rows exist.
+ */
+async function sealLegacyIfAny(database: NodePgDatabase<typeof schema>): Promise<void> {
+  const result = await database.execute<{ n: number }>(sql`select
+    (select count(*) from employees where bank_account_no is not null or mfs_number is not null)
+    + (select count(*) from salary_components where amount_paisa is not null)
+    + (select count(*) from attendance where lat is not null or lng is not null) as n`);
+  if (Number(result.rows[0]?.n ?? 0) === 0) return;
+  const { sealLegacyColumns } = await import("./seal-legacy");
+  await database.transaction((tx) => sealLegacyColumns(tx));
+}
+
 /** Applies pending migrations (each run is one transaction), then tops up partitions. */
 export async function runMigrations(connectionString: string): Promise<void> {
   const pool = new pg.Pool({ connectionString, max: 1, application_name: "supershop-migrate" });
@@ -34,6 +48,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
     await ensurePartitions(database);
     // New permission keys and system roles of this release (seed does the same).
     await database.transaction((tx) => syncCatalogue(tx));
+    await sealLegacyIfAny(database);
   } finally {
     await pool.end();
   }

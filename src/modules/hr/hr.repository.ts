@@ -12,10 +12,18 @@ import {
   users,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
+import {
+  openComponent,
+  openEmployee,
+  sealComponent,
+  sealEmployee,
+  type EmployeeInsert,
+  type SalaryComponentInsert,
+} from "./sensitive";
 
 export type DepartmentRow = typeof departments.$inferSelect;
 export type DesignationRow = typeof designations.$inferSelect;
-export type EmployeeRow = typeof employees.$inferSelect;
+export type { EmployeeRow } from "./sensitive";
 export type SalaryStructureRow = typeof salaryStructures.$inferSelect;
 
 // Departments and designations ------------------------------------------------------------------
@@ -80,12 +88,12 @@ export async function updateDesignation(
 
 export async function findEmployee(database: DbOrTx, id: string) {
   const [row] = await database.select().from(employees).where(eq(employees.id, id));
-  return row;
+  return row && openEmployee(row);
 }
 
 export async function lockEmployee(tx: Tx, id: string) {
   const [row] = await tx.select().from(employees).where(eq(employees.id, id)).for("update");
-  return row;
+  return row && openEmployee(row);
 }
 
 export async function isCodeTaken(database: DbOrTx, code: string, exceptId?: string) {
@@ -119,18 +127,18 @@ export async function employeeOfUser(database: DbOrTx, userId: string, exceptId?
   return row;
 }
 
-export async function insertEmployee(tx: Tx, row: typeof employees.$inferInsert) {
-  await tx.insert(employees).values(row);
+export async function insertEmployee(tx: Tx, row: EmployeeInsert) {
+  await tx.insert(employees).values(sealEmployee(row));
 }
 
-export async function updateEmployee(
-  tx: Tx,
-  id: string,
-  changes: Partial<typeof employees.$inferInsert>,
-) {
-  const [row] = await tx.update(employees).set(changes).where(eq(employees.id, id)).returning();
+export async function updateEmployee(tx: Tx, id: string, changes: Partial<EmployeeInsert>) {
+  const [row] = await tx
+    .update(employees)
+    .set(sealEmployee(changes))
+    .where(eq(employees.id, id))
+    .returning();
   if (!row) throw new Error("employee update returned nothing");
-  return row;
+  return openEmployee(row);
 }
 
 export async function listEmployees(
@@ -184,7 +192,7 @@ export async function listEmployees(
       .offset(offset),
     database.select({ n: count() }).from(employees).where(where),
   ]);
-  return { rows, total: total?.n ?? 0 };
+  return { rows: rows.map(openEmployee), total: total?.n ?? 0 };
 }
 
 export async function userNames(database: DbOrTx, ids: readonly (string | null)[]) {
@@ -260,9 +268,10 @@ export async function structuresOf(database: DbOrTx, employeeIds: readonly strin
             ),
           )
           .orderBy(asc(salaryComponents.structureId), asc(salaryComponents.id));
+  const opened = components.map(openComponent);
   return rows.map((row) => ({
     ...row,
-    components: components.filter((line) => line.structureId === row.id),
+    components: opened.filter((line) => line.structureId === row.id),
   }));
 }
 
@@ -274,8 +283,8 @@ export async function findStructure(database: DbOrTx, id: string) {
 export async function insertStructure(
   tx: Tx,
   row: typeof salaryStructures.$inferInsert,
-  components: (typeof salaryComponents.$inferInsert)[],
+  components: SalaryComponentInsert[],
 ) {
   await tx.insert(salaryStructures).values(row);
-  await tx.insert(salaryComponents).values(components);
+  await tx.insert(salaryComponents).values(components.map(sealComponent));
 }

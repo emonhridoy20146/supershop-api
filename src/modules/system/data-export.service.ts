@@ -23,7 +23,12 @@ import * as repository from "./system.repository";
 /** One sheet holds 1,048,576 rows; the header takes one. */
 const SHEET_ROW_LIMIT = 1_048_575;
 const SECRET_SUFFIXES = ["_hash", "_enc"] as const;
-const PERSONAL_COLUMNS: ReadonlySet<string> = new Set(["nid_no", "bank_account_no", "account_no"]);
+const PERSONAL_COLUMNS: ReadonlySet<string> = new Set([
+  "nid_no",
+  "bank_account_no",
+  "mfs_number",
+  "account_no",
+]);
 
 function requireWholeBusiness(context: AuthedContext): void {
   if (context.actor.branchIds !== "all") {

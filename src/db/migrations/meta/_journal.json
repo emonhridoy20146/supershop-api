@@ -1177,6 +1177,13 @@
       "when": 1796785470579,
       "tag": "0167_totp_second_factor",
       "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1796787970706,
+      "tag": "0168_sensitive_columns_sealed",
+      "breakpoints": true
     }
   ]
 }

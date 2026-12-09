@@ -15,6 +15,7 @@ import {
   payslips,
 } from "../../db/schema";
 import { pageWindow } from "../../lib/pagination";
+import { openEmployee } from "./sensitive";
 
 export type PayrollRunRow = typeof payrollRuns.$inferSelect;
 export type PayslipRow = typeof payslips.$inferSelect;
@@ -272,8 +273,12 @@ export function payrollPeriodsOf(database: DbOrTx, employeeId: string) {
 // Inputs of a payslip ---------------------------------------------------------------------------
 
 /** Staff a run covers: not separated, joined by the end of the period. */
-export function employeesForRun(database: DbOrTx, branchId: string | null, periodEnd: string) {
-  return database
+export async function employeesForRun(
+  database: DbOrTx,
+  branchId: string | null,
+  periodEnd: string,
+) {
+  const rows = await database
     .select()
     .from(employees)
     .where(
@@ -284,6 +289,7 @@ export function employeesForRun(database: DbOrTx, branchId: string | null, perio
       ),
     )
     .orderBy(asc(employees.code));
+  return rows.map(openEmployee);
 }
 
 export function attendanceBetween(

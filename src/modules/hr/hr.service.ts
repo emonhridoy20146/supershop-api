@@ -578,10 +578,11 @@ export async function addStructure(
         entityType: "salary_structure",
         entityId: body.id,
         branchId: employee.branchId,
+        // Amounts stay in the sealed structure only (06 §12a, D-232).
         after: {
           employeeId,
           effectiveFrom: body.effectiveFrom,
-          ...salaryTotals(body.components),
+          components: body.components.map((line) => line.component),
         },
       });
     });

@@ -17,6 +17,7 @@ import { isEnabled } from "../platform/feature-flags.service";
 import { db, type DbOrTx } from "../../db/client";
 import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
+import { ipAllowed } from "../../lib/ip-ranges";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { fileRef, requireFileFor } from "../files/files.service";
@@ -87,6 +88,18 @@ export async function getSetting<K extends SettingKey>(
   const row = branchRow ?? (await settingsRepository.findSetting(database, key, null));
   const parsed = definition.schema.safeParse(row ? row.value : definition.defaultValue);
   return (parsed.success ? parsed.data : definition.defaultValue) as SettingValue<K>;
+}
+
+/** 06 §12a (D-232): an allow-list that would shut out the network saving it is refused. */
+function assertNoLockout(context: AuthedContext, key: SettingKey, value: unknown): void {
+  if (key !== "security.backOfficeIpAllowList") return;
+  const policy = SETTING_DEFINITIONS["security.backOfficeIpAllowList"].schema.parse(value);
+  if (!policy.enabled || ipAllowed(context.ip, policy.ranges)) return;
+  throw ruleError(
+    BUSINESS_RULES.IP_ALLOWLIST_LOCKOUT,
+    `Add this network (${context.ip ?? "unknown"}) to the list first, or you would be shut out`,
+    { ip: context.ip },
+  );
 }
 
 /** PAY-11 (D-203): the central Bangla QR settlement account must be an active bank account. */
@@ -231,6 +244,7 @@ export async function update(
   }
   await assertSettingFiles(key, parsed.data);
   await assertSettingAccounts(key, parsed.data);
+  assertNoLockout(context, key, parsed.data);
   const current = await settingsRepository.findSetting(db, key, branchId);
   if (
     current &&
