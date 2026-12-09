@@ -22,7 +22,8 @@
     "openapi": "tsx --env-file-if-exists=.env src/openapi/write.ts",
     "perf:data": "tsx --env-file-if-exists=.env src/perf/perf-data.ts",
     "perf:load": "tsx --env-file-if-exists=.env src/perf/perf-load.ts",
-    "worker": "tsx --env-file-if-exists=.env src/worker.ts"
+    "worker": "tsx --env-file-if-exists=.env src/worker.ts",
+    "exit:phase8": "vitest run --config vitest.exit.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

@@ -4,9 +4,10 @@
 #   deploy.sh <release> [web-release]     deploy (images supershop-api:<release>, supershop-web:…)
 #   deploy.sh --rollback                  move traffic back to the previous colour
 #
-# 1. checks: images present, the migration gate in the image passes, the database answers;
-# 2. marks a named restore point, then migrates as the table owner (expand-only: the live
-#    colour keeps working on the new schema, src/db/migration-gate.ts);
+# 1. checks: images present, the migration gate on the image's own migrations passes;
+# 2. marks a named restore point (which also proves the database answers), then migrates and
+#    seeds as the table owner (expand-only: the live colour keeps working on the new schema,
+#    src/db/migration-gate.ts; the seed only adds what is missing, 03 §5);
 # 3. starts the new colour next to the live one and waits until it is ready;
 # 4. moves Caddy to it (in-flight requests finish on the old colour), smoke-tests through Caddy;
 # 5. stops the old colour after a drain period, but keeps its containers for --rollback.
@@ -111,10 +112,15 @@ echo "$api_image" >"$STATE/$next.api-image"
 echo "$web_image" >"$STATE/$next.web-image"
 echo "$release" >"$STATE/$next.release"
 
-log "restore point and migrations"
+app "$next" run --rm --no-deps migrate node dist/ops-cli.js check-migrations ||
+  die "the migration gate refused this release's migrations; nothing was changed"
+
+log "restore point, migrations and seed"
 app "$next" run --rm --no-deps migrate node dist/ops-cli.js restore-point "before-$release" ||
   die "could not mark the restore point (is the database up?)"
 app "$next" run --rm --no-deps migrate || die "migrations failed; the live colour is untouched"
+app "$next" run --rm --no-deps migrate node dist/ops-cli.js seed ||
+  die "the seed failed after migrating; the live colour is untouched and runs on the new schema"
 
 log "starting $next"
 app "$next" up -d --force-recreate api worker web

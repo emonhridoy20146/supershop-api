@@ -10,3 +10,7 @@ overrides:
   "tsup>esbuild": "^0.28.1"
   # Zip Slip in unzipper <=0.12.3 (exceljs's streaming reader, unused by the API) — D-240.
   "exceljs>unzipper": "^0.12.5"
+  # uuid buffer bounds check (v3/v5/v6; exceljs calls only v4) and minimatch cache-key bypass
+  # (via @sentry/node's build plugins). glob 7 under archiver-utils is accepted — D-246.
+  "exceljs>uuid": "^11.1.1"
+  "minimatch@>=11.0.6 <11.0.10": "^11.0.10"

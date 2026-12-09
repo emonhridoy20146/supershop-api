@@ -2,7 +2,10 @@
  * The production command line (D-245). The image runs compiled JavaScript only, so the deploy,
  * backup and restore-drill scripts call:
  *
+ *   node dist/ops-cli.js check-migrations            (the expand/contract gate on the image's own
+ *                                                     migrations, src/db/migration-gate.ts)
  *   node dist/ops-cli.js migrate                     (as the table owner; see src/db/migrate.ts)
+ *   node dist/ops-cli.js seed                        (idempotent base data, every deploy; 03 §5)
  *   node dist/ops-cli.js restore-point <label>       (a named point-in-time-recovery target,
  *                                                     marked by deploy.sh before migrating)
  *   node dist/ops-cli.js record-backup --status …    (see src/db/record-backup.ts)
@@ -49,6 +52,39 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function checkMigrationsCommand(): Promise<void> {
+  const { MIGRATIONS_FOLDER } = await import("./db/migrate");
+  const { gatedMigrations, ungatedContractSteps } = await import("./db/migration-gate");
+  const findings = ungatedContractSteps(MIGRATIONS_FOLDER);
+  if (findings.length > 0) {
+    findings.forEach((finding) =>
+      console.error(`${finding.file}: ${finding.phrase} — ${finding.statement}`),
+    );
+    throw new Error("migrations remove or reshape something the live release uses (D-245)");
+  }
+  console.warn(
+    `Migration gate passed (${String(gatedMigrations(MIGRATIONS_FOLDER).length)} gated).`,
+  );
+}
+
+async function seedCommand(): Promise<void> {
+  const { seedDatabase, seedOptionsFromEnv } = await import("./db/seed");
+  const { db, closeDatabase } = await import("./db/client");
+  try {
+    const options = seedOptionsFromEnv(process.env);
+    const result = await db.transaction((tx) => seedDatabase(tx, options));
+    console.warn("Seed complete:", { ...result, generatedOwnerPassword: undefined });
+    if (result.generatedOwnerPassword) {
+      // First deploy only: shown once on the operator's terminal, never logged elsewhere.
+      console.warn(
+        `\nOwner account created. Sign in as "${options.owner.username}" with this temporary password:\n\n  ${result.generatedOwnerPassword}\n`,
+      );
+    }
+  } finally {
+    await closeDatabase();
+  }
+}
+
 async function recordBackupCommand(): Promise<void> {
   const { backupRunFromArgs, backupRunFromJson } = await import("./db/record-backup");
   const input =
@@ -64,7 +100,9 @@ async function recordBackupCommand(): Promise<void> {
 }
 
 const COMMANDS: Readonly<Record<string, () => Promise<void>>> = {
+  "check-migrations": checkMigrationsCommand,
   migrate: migrateCommand,
+  seed: seedCommand,
   "restore-point": restorePointCommand,
   "record-backup": recordBackupCommand,
 };
