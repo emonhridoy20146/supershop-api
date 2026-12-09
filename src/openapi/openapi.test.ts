@@ -17,17 +17,72 @@ type Doc = {
   paths: Record<string, Record<string, Record<string, unknown>>>;
 };
 
-/** Routes anyone may call: sign-in, provider callbacks, token links, the storefront. */
-const PUBLIC_PREFIXES = [
-  "/api/v1/health",
-  "/api/v1/auth/login",
-  "/api/v1/auth/otp/",
-  "/api/v1/webhooks/",
-  "/api/v1/public/",
-  "/api/v1/store/",
-  "/api/v1/media/",
-  "/api/v1/maps/",
-];
+/**
+ * Every route anyone may call, exactly (docs/06-security.md §3; adding one needs a DECISIONS
+ * record): sign-in, health, provider callbacks, hashed token links, the storefront and maps.
+ */
+const PUBLIC_OPERATIONS = new Set([
+  "POST /api/v1/webhooks/bangla-qr",
+  "POST /api/v1/webhooks/couriers/:courier",
+  "POST /api/v1/webhooks/voice",
+  "GET /api/v1/webhooks/whatsapp",
+  "POST /api/v1/webhooks/whatsapp",
+  "POST /api/v1/webhooks/sms",
+  "GET /api/v1/public/payments/:gateway/return",
+  "POST /api/v1/public/payments/:gateway/return",
+  "POST /api/v1/public/payments/:gateway/notify",
+  "GET /api/v1/public/payments/:gateway/fake-pay",
+  "GET /api/v1/health",
+  "GET /api/v1/health/ready",
+  "POST /api/v1/auth/login",
+  "POST /api/v1/auth/login/verify",
+  "POST /api/v1/auth/login/sms-code",
+  "POST /api/v1/auth/otp/request",
+  "POST /api/v1/auth/otp/verify",
+  "GET /api/v1/media/:key",
+  "GET /api/v1/store/branches",
+  "GET /api/v1/store/tiers",
+  "GET /api/v1/store/sponsored",
+  "POST /api/v1/store/ad-clicks",
+  "GET /api/v1/store/zones",
+  "GET /api/v1/store/zones/match",
+  "GET /api/v1/store/slots",
+  "GET /api/v1/store/recommendations",
+  "GET /api/v1/store/home",
+  "GET /api/v1/store/info",
+  "GET /api/v1/store/banners",
+  "GET /api/v1/store/featured",
+  "GET /api/v1/store/catalog/categories",
+  "GET /api/v1/store/catalog/products",
+  "GET /api/v1/store/catalog/products/:slug",
+  "GET /api/v1/maps/autocomplete",
+  "GET /api/v1/maps/places/:placeId",
+  "GET /api/v1/maps/reverse",
+  "GET /api/v1/public/order-payments/:token",
+  "POST /api/v1/public/order-payments/:token/start",
+  "GET /api/v1/public/order-tracking/:token",
+  "GET /api/v1/public/receipts/:token",
+  "GET /api/v1/public/receipt-captures/:token",
+  "POST /api/v1/public/receipt-captures/:token",
+  "GET /api/v1/public/statements/:token",
+  "GET /api/v1/public/statements/:token/pdf",
+  "GET /api/v1/public/statements/:token/repayment",
+  "POST /api/v1/public/statements/:token/repayment",
+  "POST /api/v1/public/statements/:token/transfer-claims",
+  "POST /api/v1/public/statements/:token/auto-debit",
+  "POST /api/v1/public/statements/:token/auto-debit/:id/cancel",
+  "GET /api/v1/public/credit-repayments/:reference",
+  "GET /api/v1/public/auto-debit/bkash/return",
+  "GET /api/v1/public/auto-debit/bkash/fake-agree",
+  "GET /api/v1/public/auto-debit/result/:reference",
+  "GET /api/v1/public/feedback/:token",
+  "POST /api/v1/public/feedback/:token",
+  "POST /api/v1/public/gift-cards/balance",
+  "GET /api/v1/public/unsubscribe/:token",
+  "POST /api/v1/public/unsubscribe/:token",
+  "GET /api/v1/public/purchase-orders/:token",
+  "GET /api/v1/public/purchase-orders/:token/pdf",
+]);
 
 /**
  * Signed-in routes with no permission: each acts only on the caller's own account, session,
@@ -79,11 +134,10 @@ describe("route metadata (8.3, D-238)", () => {
     expect(login?.meta.schemas.body).toBeDefined();
   });
 
-  it("leaves no route open by mistake: public by prefix, or signed in with a permission", () => {
-    const open = operations.filter(
-      (op) => !op.meta.auth && !PUBLIC_PREFIXES.some((prefix) => op.path.startsWith(prefix)),
-    );
-    expect(open.map(key)).toEqual([]);
+  it("leaves no route open by mistake: on the public list, or signed in with a permission", () => {
+    const open = operations.filter((op) => !op.meta.auth).map(key);
+    expect(open.filter((operation) => !PUBLIC_OPERATIONS.has(operation))).toEqual([]);
+    expect([...PUBLIC_OPERATIONS].filter((operation) => !open.includes(operation))).toEqual([]);
     const unchecked = operations.filter(
       (op) =>
         op.meta.auth &&

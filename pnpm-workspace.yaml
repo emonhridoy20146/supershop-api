@@ -8,3 +8,5 @@ onlyBuiltDependencies:
 overrides:
   "@esbuild-kit/core-utils>esbuild": "^0.25.0"
   "tsup>esbuild": "^0.28.1"
+  # Zip Slip in unzipper <=0.12.3 (exceljs's streaming reader, unused by the API) — D-240.
+  "exceljs>unzipper": "^0.12.5"
