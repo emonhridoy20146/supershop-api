@@ -2,11 +2,14 @@ import type { ErasureBlocker } from "@supershop/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import type { PersonalDataField } from "./data-map";
+import { seal } from "../../lib/secret-box";
 
 const PLACEHOLDER = "Erased";
 
 function replacement(field: PersonalDataField): SQL {
   const text = field.placeholder ?? PLACEHOLDER;
+  // CUS-12 (D-244): a sealed column gets the placeholder sealed, so it still opens.
+  if (field.sealedWith) return sql`${seal(field.sealedWith, text)}::text`;
   if (field.json) return sql`jsonb_build_object('line', ${text}::text)`;
   if (field.unique) return sql`${text}::text || ':' || id::text`;
   return sql`${text}::text`;

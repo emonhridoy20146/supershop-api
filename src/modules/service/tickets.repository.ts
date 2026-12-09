@@ -3,6 +3,8 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { ticketActions, ticketMessages, tickets } from "../../db/schema";
 import { inBranches, rowsOf, type SqlRow } from "../reports/report-kit";
+import { phoneCondition } from "../customers/customers.repository";
+import { openPhoneIn } from "../customers/sealed";
 
 export type TicketRow = typeof tickets.$inferSelect;
 type Branches = readonly string[] | "all";
@@ -11,7 +13,7 @@ const VARIANT_LABEL = sql`p.name || case when v.name = 'Standard' then '' else '
 
 /** Every column a ticket DTO needs, with the names of what it points at. */
 const TICKET_SELECT = sql`
-  select t.*, b.name as branch_name, c.name as customer_name, c.phone as customer_phone,
+  select t.*, b.name as branch_name, c.name as customer_name, c.phone_enc as customer_phone_enc,
     au.name as assigned_name, cu.name as created_name,
     (select s.invoice_no from sales s where s.id = t.sale_id limit 1) as sale_number,
     o.number as order_number, v.sku as variant_sku, ${VARIANT_LABEL} as variant_name,
@@ -31,8 +33,8 @@ export async function insertTicket(tx: Tx, row: typeof tickets.$inferInsert): Pr
 }
 
 export async function findTicket(database: DbOrTx, id: string): Promise<SqlRow | undefined> {
-  const rows = await rowsOf(database, sql`${TICKET_SELECT} where t.id = ${id}::uuid`);
-  return rows[0];
+  const [row] = await rowsOf(database, sql`${TICKET_SELECT} where t.id = ${id}::uuid`);
+  return row && openPhoneIn(row, "customer_phone_enc", "customer_phone");
 }
 
 export async function lockTicket(tx: Tx, id: string): Promise<TicketRow | undefined> {
@@ -63,9 +65,11 @@ export interface TicketFilter {
   readonly statutory?: "any" | "due" | "breached" | undefined;
   readonly actorId: string;
   readonly search?: string | undefined;
+  /** The text typed, for the customer's sealed number (CUS-12). */
+  readonly searchText?: string | undefined;
 }
 
-function ticketWhere(filter: TicketFilter): SQL {
+function ticketWhere(filter: TicketFilter, byPhone: SQL | null): SQL {
   const optional = (value: string | undefined, column: SQL, cast: SQL) =>
     value === undefined ? sql`true` : sql`${column} = ${value}::${cast}`;
   const live = sql`t.status not in ('resolved', 'closed')`;
@@ -94,7 +98,7 @@ function ticketWhere(filter: TicketFilter): SQL {
     and ${
       filter.search
         ? sql`(t.number ilike ${filter.search} or t.subject ilike ${filter.search}
-            or c.name ilike ${filter.search} or c.phone ilike ${filter.search}
+            or c.name ilike ${filter.search}${byPhone ? sql` or ${byPhone}` : sql``}
             or t.contact_phone ilike ${filter.search})`
         : sql`true`
     }`;
@@ -113,7 +117,10 @@ export async function listTickets(
   filter: TicketFilter,
   page: { sort: { field: string; direction: "asc" | "desc" }; limit: number; offset: number },
 ): Promise<{ rows: SqlRow[]; total: number }> {
-  const where = ticketWhere(filter);
+  const byPhone = filter.searchText
+    ? await phoneCondition(database, filter.searchText, { hash: sql`c.phone_hash`, id: sql`c.id` })
+    : null;
+  const where = ticketWhere(filter, byPhone);
   const order = TICKET_SORT[page.sort.field] ?? sql`t.created_at`;
   const direction = page.sort.direction === "asc" ? sql`asc` : sql`desc`;
   const [rows, counted] = await Promise.all([
@@ -128,7 +135,10 @@ export async function listTickets(
         where ${where}`,
     ),
   ]);
-  return { rows, total: Number(counted[0]?.total ?? 0) };
+  return {
+    rows: rows.map((row) => openPhoneIn(row, "customer_phone_enc", "customer_phone")),
+    total: Number(counted[0]?.total ?? 0),
+  };
 }
 
 export async function insertMessage(

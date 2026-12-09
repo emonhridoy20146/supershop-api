@@ -62,8 +62,17 @@ export const customers = pgTable(
     id: id(),
     code: text().notNull().unique("customers_code_uq"),
     name: text().notNull(),
-    /** Normalised `01XXXXXXXXX`. */
-    phone: text(),
+    /**
+     * The plain mobile number from before CUS-12 (D-244); the migrator seals it into `phone_enc`
+     * and empties it. A later release drops the column.
+     */
+    legacyPhone: text("phone"),
+    /** CUS-12 (D-244): the normalised `01XXXXXXXXX`, sealed (AES-256-GCM). */
+    phoneEnc: text(),
+    /** Blind index of the whole number: sign-in, lookups, one customer per number. */
+    phoneHash: text(),
+    /** Blind index of the number's last four digits: search by the end of a number. */
+    phoneTail: text(),
     email: text(),
     groupId: uuid().references(() => customerGroups.id, restrict),
     marketingConsent: boolean().notNull().default(false),
@@ -95,14 +104,24 @@ export const customers = pgTable(
       sql`num_nulls(${t.mergedIntoId}, ${t.mergedAt}) in (0, 2) and (${t.mergedIntoId} is null or not ${t.isActive})`,
     ),
     uniqueIndex("customers_phone_uq")
-      .on(t.phone)
-      .where(sql`${t.phone} is not null`),
+      .on(t.legacyPhone)
+      .where(sql`${t.legacyPhone} is not null`),
+    uniqueIndex("customers_phone_hash_uq")
+      .on(t.phoneHash)
+      .where(sql`${t.phoneHash} is not null`),
+    index("customers_phone_tail_idx")
+      .on(t.phoneTail)
+      .where(sql`${t.phoneTail} is not null`),
+    check(
+      "customers_phone_sealed_ck",
+      sql`num_nulls(${t.phoneEnc}, ${t.phoneHash}, ${t.phoneTail}) in (0, 3) and (${t.legacyPhone} is null or ${t.phoneEnc} is null)`,
+    ),
     index("customers_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
     index("customers_group_id_idx").on(t.groupId),
     index("customers_home_branch_id_idx").on(t.homeBranchId),
     index("customers_created_by_idx").on(t.createdBy),
     index("customers_updated_by_idx").on(t.updatedBy),
-    check("customers_phone_ck", sql`${t.phone} ~ '^01[3-9][0-9]{8}$'`),
+    check("customers_phone_ck", sql`${t.legacyPhone} ~ '^01[3-9][0-9]{8}$'`),
     check("customers_code_ck", sql`${t.code} ~ '^[A-Z0-9][A-Z0-9-]{1,19}$'`),
   ],
 );
@@ -115,18 +134,29 @@ export const customerAddresses = pgTable(
       .notNull()
       .references(() => customers.id, restrict),
     label: text().notNull(),
-    line: text().notNull(),
-    area: text(),
+    /** Plain address parts from before CUS-12 (D-244); the migrator seals and empties them. */
+    legacyLine: text("line"),
+    legacyArea: text("area"),
     /** Delivery zone (phase 5); the FK arrives with `delivery_zones`. */
     deliveryZoneId: uuid(),
-    lat: numeric({ precision: 9, scale: 6 }),
-    lng: numeric({ precision: 9, scale: 6 }),
+    legacyLat: numeric("lat", { precision: 9, scale: 6 }),
+    legacyLng: numeric("lng", { precision: 9, scale: 6 }),
+    /** CUS-12 (D-244): the address line, area and map position (`lat,lng`), sealed. */
+    lineEnc: text(),
+    areaEnc: text(),
+    /** Blind index of the trimmed, lower-cased area: customer segments by area (MKT). */
+    areaHash: text(),
+    locationEnc: text(),
     isDefault: boolean().notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     index("customer_addresses_customer_id_idx").on(t.customerId),
+    check(
+      "customer_addresses_sealed_ck",
+      sql`num_nonnulls(${t.legacyLine}, ${t.lineEnc}) = 1 and (${t.legacyArea} is null or ${t.areaEnc} is null) and (${t.areaEnc} is null) = (${t.areaHash} is null) and (${t.legacyLat} is null or ${t.locationEnc} is null)`,
+    ),
     uniqueIndex("customer_addresses_default_uq")
       .on(t.customerId)
       .where(sql`${t.isDefault}`),

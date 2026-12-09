@@ -242,6 +242,7 @@ export async function list(
       statutory: query.statutory,
       actorId: context.actor.id,
       search: query.q ? likePattern(query.q) : undefined,
+      searchText: query.q,
     },
     { sort: query.sort, ...pageWindow(query) },
   );

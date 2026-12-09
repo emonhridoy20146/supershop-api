@@ -16,6 +16,7 @@ import { buildBranch, systemRole, uniquePhone } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 import { shopper } from "../store/test-support";
 import { eraseInactiveCustomers } from "./erasure.service";
+import { openAddress, sealAddress, sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/privacy/requests";
@@ -30,22 +31,26 @@ async function scene() {
   const branch = await buildBranch(db);
   const owner = await actor({ roles: ["owner"] }, branch.id);
   const customerId = newId();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Nasrin Akter",
-    phone: uniquePhone(),
-    email: "nasrin@example.com",
-    homeBranchId: branch.id,
-  });
-  await db.insert(customerAddresses).values({
-    id: newId(),
-    customerId,
-    label: "Home",
-    line: "House 12, Road 3, Mirpur",
-    area: "Mirpur",
-    isDefault: true,
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Nasrin Akter",
+      phone: uniquePhone(),
+      email: "nasrin@example.com",
+      homeBranchId: branch.id,
+    }),
+  );
+  await db.insert(customerAddresses).values(
+    sealAddress({
+      id: newId(),
+      customerId,
+      label: "Home",
+      line: "House 12, Road 3, Mirpur",
+      area: "Mirpur",
+      isDefault: true,
+    }),
+  );
   return { branch, owner, customerId };
 }
 
@@ -185,7 +190,10 @@ describe("erasure (CUS-10, D-243)", () => {
     const [row] = await db.select().from(customers).where(eq(customers.id, customerId));
     expect(row).toMatchObject({
       name: "Erased customer",
-      phone: null,
+      legacyPhone: null,
+      phoneEnc: null,
+      phoneHash: null,
+      phoneTail: null,
       email: null,
       isActive: false,
     });
@@ -194,7 +202,10 @@ describe("erasure (CUS-10, D-243)", () => {
       .select()
       .from(customerAddresses)
       .where(eq(customerAddresses.customerId, customerId));
-    expect(address).toMatchObject({ line: "Erased", area: null });
+    // CUS-12 (D-244): the placeholder is written sealed, so the address still opens.
+    expect(address?.lineEnc).not.toContain("Erased");
+    expect(address && openAddress(address)).toMatchObject({ line: "Erased", area: null });
+    expect(address).toMatchObject({ areaEnc: null, areaHash: null, legacyLine: null });
     const [sms] = await db.select().from(smsMessages).where(eq(smsMessages.id, smsId));
     expect(sms?.toPhone).toBe("");
 

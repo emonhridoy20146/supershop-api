@@ -15,6 +15,7 @@ import {
 } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { pageWindow } from "../../lib/pagination";
+import { openPhone } from "../customers/sealed";
 
 export type SerialRow = typeof serials.$inferSelect;
 
@@ -255,18 +256,20 @@ export async function saleForSlip(database: DbOrTx, saleId: string) {
       invoiceNo: sales.invoiceNo,
       businessDate: sales.businessDate,
       customerName: customers.name,
-      customerPhone: customers.phone,
+      customerPhoneEnc: customers.phoneEnc,
     })
     .from(sales)
     .leftJoin(customers, eq(customers.id, sales.customerId))
     .where(eq(sales.id, saleId))
     .limit(1);
   if (!sale) return undefined;
+  const { customerPhoneEnc, ...rest } = sale;
+  const opened = { ...rest, customerPhone: openPhone(customerPhoneEnc) };
   const items = await database
     .select({ id: saleItems.id })
     .from(saleItems)
     .where(and(eq(saleItems.saleId, saleId), eq(saleItems.soldAt, sale.soldAt)));
-  return { sale, itemIds: items.map((item) => item.id) };
+  return { sale: opened, itemIds: items.map((item) => item.id) };
 }
 
 /** D-159 (Q-SER1): units of a SKU travelling with a transfer, locked. */

@@ -22,6 +22,7 @@ import { buildBranch, buildProduct, buildTerminal, uniquePhone } from "../../tes
 import { createDefaultCashAccounts } from "../accounting/default-cash-accounts";
 import { actor } from "../inventory/doc-test-helpers";
 import { api, app, scene, type Headers } from "../purchasing/test-support";
+import { sealCustomer } from "../customers/sealed";
 
 const today = businessDateOf(new Date());
 const month = today.slice(0, 7);
@@ -81,12 +82,14 @@ describe("phase 4 exit check", () => {
 
     // A customer on credit.
     const customerId = newId();
-    await db.insert(customers).values({
-      id: customerId,
-      code: `C${customerId.slice(-7).toUpperCase()}`,
-      name: "Exit Check Store",
-      phone: uniquePhone(),
-    });
+    await db.insert(customers).values(
+      sealCustomer({
+        id: customerId,
+        code: `C${customerId.slice(-7).toUpperCase()}`,
+        name: "Exit Check Store",
+        phone: uniquePhone(),
+      }),
+    );
     await request(app)
       .post("/api/v1/credit-accounts")
       .set(owner.headers)

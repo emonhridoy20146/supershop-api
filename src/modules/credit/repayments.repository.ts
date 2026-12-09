@@ -9,8 +9,15 @@ import {
   customers,
   users,
 } from "../../db/schema";
+import {
+  openClaim,
+  sealClaim,
+  withPhone,
+  type ClaimInsert,
+  type ClaimRow,
+} from "../customers/sealed";
 
-export type ClaimRow = typeof creditTransferClaims.$inferSelect;
+export type { ClaimRow } from "../customers/sealed";
 
 const decider = alias(users, "decider");
 
@@ -42,9 +49,16 @@ function listed(database: DbOrTx) {
     .leftJoin(customerPayments, eq(customerPayments.id, creditTransferClaims.customerPaymentId));
 }
 
+type RawListed = Omit<ClaimListed, "claim"> & { claim: typeof creditTransferClaims.$inferSelect };
+
+/** The claim's sealed bank and reference opened (CUS-12). */
+function opened(row: RawListed): ClaimListed {
+  return { ...row, claim: openClaim(row.claim) };
+}
+
 export async function findClaim(database: DbOrTx, id: string): Promise<ClaimListed | undefined> {
   const [row] = await listed(database).where(eq(creditTransferClaims.id, id));
-  return row;
+  return row && opened(row);
 }
 
 export async function lockClaim(tx: Tx, id: string): Promise<ClaimRow | undefined> {
@@ -53,7 +67,7 @@ export async function lockClaim(tx: Tx, id: string): Promise<ClaimRow | undefine
     .from(creditTransferClaims)
     .where(eq(creditTransferClaims.id, id))
     .for("update");
-  return row;
+  return row && openClaim(row);
 }
 
 export async function listClaims(
@@ -73,7 +87,7 @@ export async function listClaims(
       .from(creditTransferClaims)
       .where(where),
   ]);
-  return { rows, total: totals[0]?.count ?? 0 };
+  return { rows: rows.map(opened), total: totals[0]?.count ?? 0 };
 }
 
 /** The customer's latest claims, newest first. */
@@ -82,17 +96,15 @@ export async function claimsOf(
   customerId: string,
   limit: number,
 ): Promise<ClaimListed[]> {
-  return listed(database)
+  const rows = await listed(database)
     .where(eq(creditTransferClaims.customerId, customerId))
     .orderBy(sql`${creditTransferClaims.createdAt} desc`, creditTransferClaims.id)
     .limit(limit);
+  return rows.map(opened);
 }
 
-export async function insertClaim(
-  tx: Tx,
-  row: typeof creditTransferClaims.$inferInsert,
-): Promise<void> {
-  await tx.insert(creditTransferClaims).values(row);
+export async function insertClaim(tx: Tx, row: ClaimInsert): Promise<void> {
+  await tx.insert(creditTransferClaims).values(sealClaim(row));
 }
 
 export async function decideClaim(
@@ -115,10 +127,10 @@ export async function customerFacts(database: DbOrTx, customerId: string) {
     .select({
       code: customers.code,
       name: customers.name,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       isActive: customers.isActive,
     })
     .from(customers)
     .where(eq(customers.id, customerId));
-  return row;
+  return row && withPhone(row);
 }

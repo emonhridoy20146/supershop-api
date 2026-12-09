@@ -3,6 +3,8 @@ import type { SegmentCondition, SegmentRules } from "@supershop/shared";
 import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { coupons, customers, segmentMembers, segments, users } from "../../db/schema";
+import { phoneCondition } from "../customers/customers.repository";
+import { areaHash, withPhone } from "../customers/sealed";
 
 export type SegmentRow = typeof segments.$inferSelect;
 
@@ -129,9 +131,10 @@ function conditionSql(condition: SegmentCondition, today: string): SQL {
             ) select id from tree)
       ), -1) >= greatest(${condition.minSpendPaisa}, 0)`;
     case "area":
+      // CUS-12 (D-244): areas are sealed; matched by the blind index of the trimmed lower case.
       return sql`exists (select 1 from customer_addresses a where a.customer_id = c.id
-        and lower(trim(a.area)) = any(array[${sql.join(
-          condition.areas.map((area) => sql`${area.trim().toLowerCase()}`),
+        and a.area_hash = any(array[${sql.join(
+          condition.areas.map((area) => sql`${areaHash(area)}`),
           sql`, `,
         )}]::text[]))`;
     case "credit_status": {
@@ -313,7 +316,7 @@ function memberSelect(database: DbOrTx, today: string) {
       customerId: customers.id,
       code: customers.code,
       name: customers.name,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       tierId: sql<
         string | null
       >`(select t.id from customer_tiers ct join tiers t on t.id = ct.tier_id
@@ -338,11 +341,10 @@ export async function listMembers(
   window: { limit: number; offset: number },
 ): Promise<{ rows: MemberRow[]; total: number }> {
   const q = options.q ? `%${options.q}%` : null;
+  const byPhone = options.q ? await phoneCondition(database, options.q) : null;
   const where = and(
     eq(segmentMembers.segmentId, segmentId),
-    q
-      ? or(ilike(customers.name, q), ilike(customers.code, q), ilike(customers.phone, q))
-      : undefined,
+    q ? or(ilike(customers.name, q), ilike(customers.code, q), byPhone ?? undefined) : undefined,
   );
   const by = options.asc ? asc : desc;
   const [rows, [count]] = await Promise.all([
@@ -360,7 +362,7 @@ export async function listMembers(
       .innerJoin(customers, eq(customers.id, segmentMembers.customerId))
       .where(where),
   ]);
-  return { rows, total: count?.n ?? 0 };
+  return { rows: rows.map(withPhone), total: count?.n ?? 0 };
 }
 
 /** Member-shaped rows for any customers (the preview sample). */
@@ -375,7 +377,7 @@ export async function customerBriefs(
       customerId: customers.id,
       code: customers.code,
       name: customers.name,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       tierId: sql<
         string | null
       >`(select t.id from customer_tiers ct join tiers t on t.id = ct.tier_id
@@ -392,7 +394,7 @@ export async function customerBriefs(
     .from(customers)
     .where(inArray(customers.id, [...ids]))
     .orderBy(asc(customers.name), asc(customers.id));
-  return rows;
+  return rows.map(withPhone);
 }
 
 // Targeted coupons (MKT-08) ----------------------------------------------------------------------

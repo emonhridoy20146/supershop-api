@@ -2,7 +2,9 @@
  * ADM-03 (task 8.2, D-230): every master table as a workbook (one sheet a table) or one table as
  * CSV, for a backup the business holds itself or a move to another system. Values are exactly as
  * stored: money in paisa, quantities in milli-units, times in ISO 8601. Password, PIN, key and
- * encrypted columns are never written; identity and bank numbers are masked unless asked for.
+ * hash columns are never written. Sealed personal columns (D-232, D-244) are opened under their
+ * plain name; identity, bank and mobile numbers are masked unless asked for. Sealed salary
+ * amounts and clock positions stay out (D-232).
  */
 import {
   BUSINESS_RULES,
@@ -19,25 +21,94 @@ import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import { CONTENT_TYPES, writeCsv, writeXlsx, type SheetSpec } from "../imports/tabular";
 import * as repository from "./system.repository";
+import { unseal } from "../../lib/secret-box";
+import { CUSTOMER_SEAL_PURPOSES } from "../customers/sealed";
+import { SEAL_PURPOSES } from "../hr/sensitive";
 
 /** One sheet holds 1,048,576 rows; the header takes one. */
 const SHEET_ROW_LIMIT = 1_048_575;
 const SECRET_SUFFIXES = ["_hash", "_enc"] as const;
+/** Blind indexes without the `_hash` suffix (CUS-12). */
+const SECRET_COLUMNS: ReadonlySet<string> = new Set(["phone_tail"]);
+
+const exportable = (column: string): boolean =>
+  !SECRET_COLUMNS.has(column) && !SECRET_SUFFIXES.some((suffix) => column.endsWith(suffix));
 const PERSONAL_COLUMNS: ReadonlySet<string> = new Set([
   "nid_no",
   "bank_account_no",
   "mfs_number",
   "account_no",
+  "phone",
 ]);
+
+interface OpenedColumn {
+  readonly purpose: string;
+  /** The plain name the opened value is written under. */
+  readonly as: string;
+  /** Plain columns from before sealing that it stands in for (left out). */
+  readonly replaces: readonly string[];
+}
+
+/** Sealed columns the export opens, by `table.column`. */
+const OPENED_COLUMNS: Readonly<Record<string, OpenedColumn>> = {
+  "customers.phone_enc": {
+    purpose: CUSTOMER_SEAL_PURPOSES.phone,
+    as: "phone",
+    replaces: ["phone"],
+  },
+  "customer_addresses.line_enc": {
+    purpose: CUSTOMER_SEAL_PURPOSES.addressLine,
+    as: "line",
+    replaces: ["line"],
+  },
+  "customer_addresses.area_enc": {
+    purpose: CUSTOMER_SEAL_PURPOSES.addressArea,
+    as: "area",
+    replaces: ["area"],
+  },
+  "customer_addresses.location_enc": {
+    purpose: CUSTOMER_SEAL_PURPOSES.addressLocation,
+    as: "location",
+    replaces: ["lat", "lng"],
+  },
+  "employees.bank_account_no_enc": {
+    purpose: SEAL_PURPOSES.bankAccount,
+    as: "bank_account_no",
+    replaces: ["bank_account_no"],
+  },
+  "employees.mfs_number_enc": {
+    purpose: SEAL_PURPOSES.mfsNumber,
+    as: "mfs_number",
+    replaces: ["mfs_number"],
+  },
+};
+
+interface ExportColumn {
+  readonly read: string;
+  readonly header: string;
+  readonly opened: OpenedColumn | undefined;
+}
+
+/** What a table's sheet reads and how each column is headed. */
+function exportColumns(table: string, columns: readonly string[]): ExportColumn[] {
+  const opened = columns.flatMap((column) => {
+    const spec = OPENED_COLUMNS[`${table}.${column}`];
+    return spec ? [{ column, spec }] : [];
+  });
+  const replaced = new Set(opened.flatMap(({ spec }) => spec.replaces));
+  return columns.flatMap((column): ExportColumn[] => {
+    const spec = OPENED_COLUMNS[`${table}.${column}`];
+    if (spec) return [{ read: column, header: spec.as, opened: spec }];
+    if (replaced.has(column) || !exportable(column)) return [];
+    return [{ read: column, header: column, opened: undefined }];
+  });
+}
 
 function requireWholeBusiness(context: AuthedContext): void {
   if (context.actor.branchIds !== "all") {
     throw forbidden("Exporting all master data needs access to every branch");
   }
 }
-
-const exportable = (column: string): boolean =>
-  !SECRET_SUFFIXES.some((suffix) => column.endsWith(suffix));
 
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -46,9 +117,10 @@ function cellText(value: unknown): string {
   return String(value);
 }
 
-function cellFor(column: string, value: unknown, masked: boolean): string {
-  const text = cellText(value);
-  if (!masked || !PERSONAL_COLUMNS.has(column) || text === "") return text;
+function cellFor(column: ExportColumn, value: unknown, masked: boolean): string {
+  const stored = cellText(value);
+  const text = column.opened && stored !== "" ? unseal(column.opened.purpose, stored) : stored;
+  if (!masked || !PERSONAL_COLUMNS.has(column.header) || text === "") return text;
   return maskTail(text) ?? "";
 }
 
@@ -79,12 +151,17 @@ async function readTables(
         keys.map(async (key) => {
           const shape = shapes.get(key);
           if (!shape) throw new Error(`master table ${key} is missing`);
-          const columns = shape.columns.filter(exportable);
-          const rows = await repository.tableRows(tx, key, { columns, key: shape.key });
+          const columns = exportColumns(key, shape.columns);
+          const rows = await repository.tableRows(tx, key, {
+            columns: columns.map((column) => column.read),
+            key: shape.key,
+          });
           return {
             key,
-            header: columns,
-            rows: rows.map((row) => columns.map((column) => cellFor(column, row[column], masked))),
+            header: columns.map((column) => column.header),
+            rows: rows.map((row) =>
+              columns.map((column) => cellFor(column, row[column.read], masked)),
+            ),
           };
         }),
       ),
@@ -111,10 +188,17 @@ function aboutSheet(
       ["Quantity", "Columns ending _milli are thousandths of the unit (1000 = 1 unit)"],
       ["Times", "ISO 8601 in UTC; business dates are YYYY-MM-DD in Bangladesh time"],
       [
-        "Identity and bank numbers",
+        "Identity, bank and mobile numbers",
         query.personal === "full" ? "Written in full" : "Masked to the last four characters",
       ],
-      ["Left out", "Password, PIN, key and encrypted columns are never exported"],
+      [
+        "Left out",
+        "Password, PIN, key and hash columns, sealed salary amounts and clock positions are never exported",
+      ],
+      [
+        "Sealed columns",
+        "Mobile numbers, addresses and bank numbers are opened under their usual name",
+      ],
       ...sheets.map((sheet) => [
         `${sheet.key}`,
         `${label.get(sheet.key) ?? sheet.key}: ${sheet.rows.length} rows`,

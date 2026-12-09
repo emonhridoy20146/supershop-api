@@ -8,6 +8,7 @@ import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { systemRole, uniquePhone } from "../../test/builders";
 import { devOutbox } from "../sms/provider";
+import { openPhone, phoneHash, sealCustomer, type CustomerInsert } from "../customers/sealed";
 
 const app = createApp();
 
@@ -63,7 +64,7 @@ describe("customer sign-in by SMS code (AUTH-04)", () => {
     expect(app2.status).toBe(200);
     expect(app2.body.data.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(app2.body.data.customer.id).toBe(signedIn.body.data.customer.id);
-    expect(await db.$count(customers, eq(customers.phone, phone))).toBe(1);
+    expect(await db.$count(customers, eq(customers.phoneHash, phoneHash(phone)))).toBe(1);
     // A browser cannot take a bearer token.
     const third = await askCode(phone);
     const fromBrowser = await request(app)
@@ -100,20 +101,22 @@ describe("customer sign-in by SMS code (AUTH-04)", () => {
   });
 
   it("signs a known number in as its customer, a merged one as the survivor, never a deactivated one", async () => {
-    const insert = async (values: Partial<typeof customers.$inferInsert> = {}) => {
+    const insert = async (values: Partial<CustomerInsert> = {}) => {
       const id = newId();
-      await db.insert(customers).values({
-        id,
-        code: `C${id.slice(-7).toUpperCase()}`,
-        name: "Known Customer",
-        phone: uniquePhone(),
-        ...values,
-      });
+      await db.insert(customers).values(
+        sealCustomer({
+          id,
+          code: `C${id.slice(-7).toUpperCase()}`,
+          name: "Known Customer",
+          phone: uniquePhone(),
+          ...values,
+        }),
+      );
       return id;
     };
     const known = await insert();
     const [knownRow] = await db.select().from(customers).where(eq(customers.id, known));
-    const phone = knownRow?.phone ?? "";
+    const phone = openPhone(knownRow?.phoneEnc ?? null) ?? "";
     const { code } = await askCode(phone);
     const res = await verify({ phone, code, name: "Ignored" });
     expect(res.status).toBe(200);

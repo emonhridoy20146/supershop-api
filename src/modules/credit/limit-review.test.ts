@@ -7,6 +7,7 @@ import { customers } from "../../db/schema";
 import { newId } from "../../lib/ids";
 import { buildBranch, uniquePhone } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/credit-accounts";
@@ -19,13 +20,15 @@ async function account(
   limitPaisa: number,
 ) {
   const customerId = newId();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name,
-    phone: uniquePhone(),
-    homeBranchId: branchId,
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name,
+      phone: uniquePhone(),
+      homeBranchId: branchId,
+    }),
+  );
   const opened = await request(app)
     .post(URL)
     .set(owner.headers)

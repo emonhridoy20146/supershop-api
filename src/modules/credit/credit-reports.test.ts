@@ -8,6 +8,7 @@ import { accounts, creditInvoices, customers, journalEntries, journalLines } fro
 import { newId } from "../../lib/ids";
 import { buildBranch, uniquePhone } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/credit-accounts";
@@ -19,12 +20,14 @@ async function world() {
   const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
   const customerId = newId();
   const phone = uniquePhone();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Rahima Store",
-    phone,
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Rahima Store",
+      phone,
+    }),
+  );
   const opened = await request(app)
     .post(URL)
     .set(owner.headers)

@@ -71,6 +71,7 @@ import * as consentRules from "./consents.service";
 import { promoProblem } from "./promo-guard";
 import * as repository from "./messaging.repository";
 import { channelProvider, type ChannelSendRequest, type MessageAttachment } from "./providers";
+import { phoneHash } from "../customers/sealed";
 
 // Consent ----------------------------------------------------------------------------------------
 
@@ -964,7 +965,8 @@ export async function handleWhatsappWebhook(
 
 export async function customerIdOf(database: DbOrTx, phone: string): Promise<string | null> {
   const result = await database.execute<{ id: string }>(
-    sql`select coalesce(merged_into_id, id) as id from customers where phone = ${phone} limit 1`,
+    sql`select coalesce(merged_into_id, id) as id from customers
+      where phone_hash = ${phoneHash(phone)} limit 1`,
   );
   return result.rows[0]?.id ?? null;
 }

@@ -26,14 +26,20 @@ export async function ensurePartitions(database: Pick<NodePgDatabase, "execute">
 }
 
 /**
- * Seals plain sensitive HR values left from before migration 0168 (D-232). The sealing module
- * needs the environment's key, so it loads only when such rows exist.
+ * Seals plain sensitive HR values left from before migration 0168 (D-232) and plain customer
+ * numbers, addresses and claim bank details from before 0175 (D-244). The sealing module needs
+ * the environment's key, so it loads only when such rows exist.
  */
 async function sealLegacyIfAny(database: NodePgDatabase<typeof schema>): Promise<void> {
   const result = await database.execute<{ n: number }>(sql`select
     (select count(*) from employees where bank_account_no is not null or mfs_number is not null)
     + (select count(*) from salary_components where amount_paisa is not null)
-    + (select count(*) from attendance where lat is not null or lng is not null) as n`);
+    + (select count(*) from attendance where lat is not null or lng is not null)
+    + (select count(*) from customers where phone is not null)
+    + (select count(*) from customer_addresses
+        where line is not null or area is not null or lat is not null or lng is not null)
+    + (select count(*) from credit_transfer_claims
+        where bank_name is not null or reference is not null) as n`);
   if (Number(result.rows[0]?.n ?? 0) === 0) return;
   const { sealLegacyColumns } = await import("./seal-legacy");
   await database.transaction((tx) => sealLegacyColumns(tx));

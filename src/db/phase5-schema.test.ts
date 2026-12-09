@@ -16,16 +16,19 @@ import {
   orders,
   smsMessages,
 } from "./schema";
+import { sealCustomer } from "../modules/customers/sealed";
 
 async function scene(tx: Tx) {
   const branch = await buildBranch(tx);
   const customerId = newId();
-  await tx.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Online Shopper",
-    phone: uniquePhone(),
-  });
+  await tx.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Online Shopper",
+      phone: uniquePhone(),
+    }),
+  );
   const zoneId = newId();
   await tx
     .insert(deliveryZones)

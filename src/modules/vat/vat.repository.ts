@@ -2,6 +2,7 @@ import type { SalesRegisterDocumentType } from "@supershop/shared";
 import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { branches, business, users, vatNotes } from "../../db/schema";
+import { openAddressLine } from "../customers/sealed";
 
 export interface VatScope {
   readonly branchIds: readonly string[] | "all";
@@ -381,7 +382,7 @@ export async function saleReturnForNote(database: DbOrTx, id: string) {
     buyer_bin: string | null;
     buyer_address: string | null;
     customer_name: string | null;
-    customer_address: string | null;
+    customer_address_enc: string | null;
     vat_rate_bp: number;
     taxable: string;
     vat: string;
@@ -389,8 +390,8 @@ export async function saleReturnForNote(database: DbOrTx, id: string) {
     select r.id, r.number, r.branch_id, r.business_date::text, r.reason, s.invoice_no,
       s.business_date::text as sale_date, s.buyer_name, s.buyer_bin, s.buyer_address,
       c.name as customer_name,
-      (select a.line from customer_addresses a where a.customer_id = c.id
-        order by a.is_default desc, a.created_at limit 1) as customer_address,
+      (select a.line_enc from customer_addresses a where a.customer_id = c.id
+        order by a.is_default desc, a.created_at limit 1) as customer_address_enc,
       i.vat_rate_bp, sum(ri.amount_paisa - ri.vat_paisa)::text as taxable, sum(ri.vat_paisa)::text as vat
     from sale_returns r
     join sales s on s.id = r.original_sale_id and s.sold_at = r.original_sold_at
@@ -400,7 +401,11 @@ export async function saleReturnForNote(database: DbOrTx, id: string) {
     where r.id = ${id}
     group by r.id, s.id, s.sold_at, c.id, c.name, i.vat_rate_bp
     order by i.vat_rate_bp desc`);
-  return result.rows;
+  // The customer's address is sealed (CUS-12).
+  return result.rows.map(({ customer_address_enc: sealed, ...row }) => ({
+    ...row,
+    customer_address: openAddressLine(sealed, null),
+  }));
 }
 
 /** What a purchase return's debit note says (one rate line: the receipt lines' VAT share). */

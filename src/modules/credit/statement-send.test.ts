@@ -9,6 +9,7 @@ import { newId } from "../../lib/ids";
 import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 
@@ -24,13 +25,15 @@ async function scene(phone: string | null) {
     .send({ value: ["bkash"], branchId: branch.id })
     .expect(200);
   const customerId = newId();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Baki customer",
-    phone,
-    homeBranchId: branch.id,
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Baki customer",
+      phone,
+      homeBranchId: branch.id,
+    }),
+  );
   await request(app)
     .post("/api/v1/credit-accounts")
     .set(owner.headers)

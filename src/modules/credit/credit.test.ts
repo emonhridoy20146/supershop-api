@@ -21,6 +21,7 @@ import { devOutbox } from "../sms/provider";
 import { previousMonth, sendActivitySms, sendMonthlyStatements } from "./credit-notify.service";
 import { actor } from "../inventory/doc-test-helpers";
 import * as ledgerService from "./credit-ledger.service";
+import { sealPhone } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/credit-accounts";
@@ -633,7 +634,7 @@ describe("credit SMS and monthly statements (CRD-16, CRD-17)", () => {
   it("tells the customer every credit sale and payment once, with the new balance", async () => {
     const world = await scene();
     const phone = uniquePhone();
-    await db.update(customers).set({ phone }).where(eq(customers.id, world.customerId));
+    await db.update(customers).set(sealPhone(phone)).where(eq(customers.id, world.customerId));
     await openAccount(world, 1_000_000);
     await creditSale(world, 12_000);
     await sendActivitySms();
@@ -685,7 +686,7 @@ describe("credit SMS and monthly statements (CRD-16, CRD-17)", () => {
   it("sends last month's figures with a link that opens the statement, once", async () => {
     const world = await scene();
     const phone = uniquePhone();
-    await db.update(customers).set({ phone }).where(eq(customers.id, world.customerId));
+    await db.update(customers).set(sealPhone(phone)).where(eq(customers.id, world.customerId));
     await openAccount(world, 1_000_000);
     await creditSale(world, 30_000);
     // Run "on the 1st of next month": this month is the statement month.

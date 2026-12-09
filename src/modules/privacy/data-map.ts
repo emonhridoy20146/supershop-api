@@ -10,7 +10,8 @@
  * The data-map test fails when a column that looks personal is in neither this list nor
  * `NOT_PERSONAL`, so a new column cannot skip the question.
  */
-import type { DataSubjectKind, PersonalDataClass } from "@supershop/shared";
+import type { DataSubjectKind, PersonalDataClass, PersonalDataProtection } from "@supershop/shared";
+import { CUSTOMER_SEAL_PURPOSES } from "../customers/sealed";
 
 export type EraseAction = "blank" | "null" | "replace" | "keep";
 
@@ -32,6 +33,19 @@ export interface PersonalDataField {
   readonly json?: boolean;
   /** The column is unique: `replace` appends the row id to the placeholder. */
   readonly unique?: boolean;
+  /**
+   * CUS-12 (D-244): the column holds a value sealed under this purpose. The subject export opens
+   * it; `replace` writes the placeholder sealed.
+   */
+  readonly sealedWith?: string;
+  /** A blind index of a sealed value: erased with it, never exported (it cannot be read). */
+  readonly searchIndex?: boolean;
+}
+
+/** How the column is kept at rest (CUS-12). */
+export function protectionOf(field: PersonalDataField): PersonalDataProtection {
+  if (field.searchIndex) return "search_index";
+  return field.sealedWith ? "sealed" : "plain";
 }
 
 const VAT_RECORD = "Tax invoice details are kept 12 years (VAT-08)";
@@ -62,14 +76,47 @@ export const PERSONAL_DATA_FIELDS: readonly PersonalDataField[] = [
   customer("customers", "name", "Name", "identity", "replace", {
     placeholder: "Erased customer",
   }),
-  customer("customers", "phone", "Mobile number", "contact", "null"),
+  customer("customers", "phone", "Mobile number (plain, before CUS-12)", "contact", "null"),
+  customer("customers", "phone_enc", "Mobile number", "contact", "null", {
+    sealedWith: CUSTOMER_SEAL_PURPOSES.phone,
+  }),
+  customer("customers", "phone_hash", "Mobile number search index", "contact", "null", {
+    searchIndex: true,
+  }),
+  customer("customers", "phone_tail", "Mobile number end search index", "contact", "null", {
+    searchIndex: true,
+  }),
   customer("customers", "email", "Email", "contact", "null"),
   customer("customers", "birth_date", "Date of birth", "identity", "null"),
   customer("customers", "notes", "Staff notes", "behavioural", "null"),
-  customer("customer_addresses", "line", "Address", "location", "replace"),
-  customer("customer_addresses", "area", "Area", "location", "null"),
-  customer("customer_addresses", "lat", "Map position (latitude)", "location", "null"),
-  customer("customer_addresses", "lng", "Map position (longitude)", "location", "null"),
+  customer("customer_addresses", "line", "Address (plain, before CUS-12)", "location", "null"),
+  customer("customer_addresses", "line_enc", "Address", "location", "replace", {
+    sealedWith: CUSTOMER_SEAL_PURPOSES.addressLine,
+  }),
+  customer("customer_addresses", "area", "Area (plain, before CUS-12)", "location", "null"),
+  customer("customer_addresses", "area_enc", "Area", "location", "null", {
+    sealedWith: CUSTOMER_SEAL_PURPOSES.addressArea,
+  }),
+  customer("customer_addresses", "area_hash", "Area search index", "location", "null", {
+    searchIndex: true,
+  }),
+  customer(
+    "customer_addresses",
+    "lat",
+    "Map position (latitude, before CUS-12)",
+    "location",
+    "null",
+  ),
+  customer(
+    "customer_addresses",
+    "lng",
+    "Map position (longitude, before CUS-12)",
+    "location",
+    "null",
+  ),
+  customer("customer_addresses", "location_enc", "Map position", "location", "null", {
+    sealedWith: CUSTOMER_SEAL_PURPOSES.addressLocation,
+  }),
   customer("customer_consents", "guardian_name", "Guardian name", "identity", "keep", {
     keepReason: CONSENT_EVIDENCE,
   }),
@@ -114,10 +161,50 @@ export const PERSONAL_DATA_FIELDS: readonly PersonalDataField[] = [
     keepReason: "Proof of a payment authority the customer gave",
     readPermission: "credit.view",
   }),
-  customer("credit_transfer_claims", "bank_name", "Bank of a transfer", "financial", "keep", {
+  customer(
+    "credit_transfer_claims",
+    "bank_name",
+    "Bank of a transfer (plain, before CUS-12)",
+    "financial",
+    "keep",
+    {
+      keepReason: "Proof of a credit repayment",
+      readPermission: "credit.view",
+    },
+  ),
+  customer("credit_transfer_claims", "bank_name_enc", "Bank of a transfer", "financial", "keep", {
     keepReason: "Proof of a credit repayment",
     readPermission: "credit.view",
+    sealedWith: CUSTOMER_SEAL_PURPOSES.bankName,
   }),
+  customer(
+    "credit_transfer_claims",
+    "reference",
+    "Transfer reference (plain, before CUS-12)",
+    "financial",
+    "keep",
+    {
+      keepReason: "Proof of a credit repayment",
+      readPermission: "credit.view",
+    },
+  ),
+  customer("credit_transfer_claims", "reference_enc", "Transfer reference", "financial", "keep", {
+    keepReason: "Proof of a credit repayment",
+    readPermission: "credit.view",
+    sealedWith: CUSTOMER_SEAL_PURPOSES.transferReference,
+  }),
+  customer(
+    "credit_transfer_claims",
+    "reference_hash",
+    "Transfer reference search index",
+    "financial",
+    "keep",
+    {
+      keepReason: "Stops one receipt being claimed twice",
+      readPermission: "credit.view",
+      searchIndex: true,
+    },
+  ),
   {
     table: "business_buyers",
     column: "name",

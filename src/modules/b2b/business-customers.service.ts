@@ -191,8 +191,9 @@ export async function list(
   if (query.priceListId) conditions.push(eq(businessCustomers.priceListId, query.priceListId));
   if (query.q) {
     const pattern = likePattern(query.q);
+    const byPhone = await customersRepository.phoneCondition(db, query.q);
     conditions.push(
-      sql`(${businessCustomers.legalName} ilike ${pattern} or ${customers.name} ilike ${pattern} or ${customers.code} ilike ${pattern} or ${customers.phone} ilike ${pattern} or ${businessCustomers.bin} ilike ${pattern})`,
+      sql`(${businessCustomers.legalName} ilike ${pattern} or ${customers.name} ilike ${pattern} or ${customers.code} ilike ${pattern}${byPhone ? sql` or ${byPhone}` : sql``} or ${businessCustomers.bin} ilike ${pattern})`,
     );
   }
   const column = SORT_COLUMNS[query.sort.field];

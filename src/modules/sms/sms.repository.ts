@@ -2,6 +2,7 @@ import type { SmsPurpose, SmsRoute, SmsStatus, SmsTemplateKey } from "@supershop
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { business, smsMessages, smsTemplates } from "../../db/schema";
+import { phoneHash } from "../customers/sealed";
 
 export type SmsMessageRow = typeof smsMessages.$inferSelect;
 
@@ -23,7 +24,8 @@ export async function updateMessage(
 /** MKT-11: the active customer who has this number (merged customers point to their survivor). */
 export async function customerIdByPhone(database: DbOrTx, phone: string): Promise<string | null> {
   const result = await database.execute<{ id: string }>(
-    sql`select coalesce(merged_into_id, id) as id from customers where phone = ${phone} limit 1`,
+    sql`select coalesce(merged_into_id, id) as id from customers
+      where phone_hash = ${phoneHash(phone)} limit 1`,
   );
   return result.rows[0]?.id ?? null;
 }

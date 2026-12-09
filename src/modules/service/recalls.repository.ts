@@ -7,6 +7,7 @@ import { eq, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { recallDisclosures, recallItems, recallNotices, recalls } from "../../db/schema";
 import { inBranches, rowsOf, type SqlRow } from "../reports/report-kit";
+import { openPhoneIn } from "../customers/sealed";
 
 export type RecallRow = typeof recalls.$inferSelect;
 type Branches = readonly string[] | "all";
@@ -180,7 +181,7 @@ export async function affectedSales(
       sql`with lines as (${affectedLines(recallId, branchIds)})
       select l.sale_id::text, s.invoice_no as sale_number, s.sold_at, l.branch_id::text,
         b.name as branch_name, c.id::text as customer_id, c.name as customer_name,
-        c.phone as customer_phone, l.variant_id::text, v.sku, l.batch_no, l.qty::text as qty,
+        c.phone_enc as customer_phone_enc, l.variant_id::text, v.sku, l.batch_no, l.qty::text as qty,
         exists (select 1 from recall_notices n where n.recall_id = ${recallId}::uuid
           and n.customer_id = c.id and n.sent) as notified
       from lines l
@@ -196,7 +197,10 @@ export async function affectedSales(
       sql`with lines as (${affectedLines(recallId, branchIds)}) select count(*)::int as total from lines`,
     ),
   ]);
-  return { rows, total: Number(counted[0]?.total ?? 0) };
+  return {
+    rows: rows.map((row) => openPhoneIn(row, "customer_phone_enc", "customer_phone")),
+    total: Number(counted[0]?.total ?? 0),
+  };
 }
 
 /**
@@ -218,7 +222,7 @@ export async function customersToNotify(
       where s.customer_id is not null
       group by s.customer_id
     )
-    select b.customer_id::text, b.skus, b.batches, b.branch_id, c.name, c.phone, c.email
+    select b.customer_id::text, b.skus, b.batches, b.branch_id, c.name, c.phone_enc, c.email
     from buyers b join customers c on c.id = b.customer_id
     where not exists (select 1 from recall_notices n where n.recall_id = ${recallId}::uuid
       and n.customer_id = b.customer_id and (n.sent or ${!input.retryFailed}::boolean))`;
@@ -226,7 +230,10 @@ export async function customersToNotify(
     rowsOf(database, sql`${pending} order by b.customer_id limit ${input.limit}`),
     rowsOf(database, sql`select count(*)::int as total from (${pending}) p`),
   ]);
-  return { rows, remaining: Math.max(0, Number(counted[0]?.total ?? 0) - rows.length) };
+  return {
+    rows: rows.map((row) => openPhoneIn(row, "phone_enc", "phone")),
+    remaining: Math.max(0, Number(counted[0]?.total ?? 0) - rows.length),
+  };
 }
 
 export async function insertNotice(

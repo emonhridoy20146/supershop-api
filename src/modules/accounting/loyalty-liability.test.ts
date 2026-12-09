@@ -11,6 +11,7 @@ import { buildBranch } from "../../test/builders";
 import * as points from "../customers/points.service";
 import { actor } from "../inventory/doc-test-helpers";
 import * as posting from "./posting.service";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const FIRST_DAY = "2024-01-10";
@@ -36,13 +37,15 @@ describe("loyalty points liability (FIN-15, D-205)", () => {
     const branch = await buildBranch(db);
     const owner = await actor({ roles: ["owner"] }, branch.id);
     const customerId = newId();
-    await db.insert(customers).values({
-      id: customerId,
-      code: `C${customerId.slice(-7).toUpperCase()}`,
-      name: "Points customer",
-      phone: null,
-      homeBranchId: branch.id,
-    });
+    await db.insert(customers).values(
+      sealCustomer({
+        id: customerId,
+        code: `C${customerId.slice(-7).toUpperCase()}`,
+        name: "Points customer",
+        phone: null,
+        homeBranchId: branch.id,
+      }),
+    );
 
     // The first run measures the day asked for and recognises the points outstanding then.
     const first = await request(app)

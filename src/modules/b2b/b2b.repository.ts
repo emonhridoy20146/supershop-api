@@ -27,6 +27,7 @@ import {
   products,
   variants,
 } from "../../db/schema";
+import { withPhone } from "../customers/sealed";
 
 export type BusinessCustomerRow = typeof businessCustomers.$inferSelect;
 export type BusinessAddressRow = typeof businessAddresses.$inferSelect;
@@ -103,20 +104,21 @@ export async function listBusinesses(
   return { ids: rows.map((row) => row.id), total: count?.total ?? 0 };
 }
 
-export function customerRefs(database: DbOrTx, ids: readonly string[]) {
-  if (ids.length === 0) return Promise.resolve([]);
-  return database
+export async function customerRefs(database: DbOrTx, ids: readonly string[]) {
+  if (ids.length === 0) return [];
+  const rows = await database
     .select({
       id: customers.id,
       code: customers.code,
       name: customers.name,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       isActive: customers.isActive,
       legalName: businessCustomers.legalName,
     })
     .from(customers)
     .leftJoin(businessCustomers, eq(businessCustomers.customerId, customers.id))
     .where(inArray(customers.id, [...new Set(ids)]));
+  return rows.map(withPhone);
 }
 
 export function userRefs(database: DbOrTx, ids: readonly (string | null)[]) {
@@ -710,16 +712,16 @@ export async function replaceBeatCustomers(tx: Tx, beatId: string, customerIds: 
   }
 }
 
-export function beatStops(database: DbOrTx, beatIds: readonly string[]) {
-  if (beatIds.length === 0) return Promise.resolve([]);
-  return database
+export async function beatStops(database: DbOrTx, beatIds: readonly string[]) {
+  if (beatIds.length === 0) return [];
+  const rows = await database
     .select({
       beatId: beatCustomers.beatId,
       position: beatCustomers.position,
       id: customers.id,
       code: customers.code,
       name: customers.name,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       legalName: businessCustomers.legalName,
     })
     .from(beatCustomers)
@@ -727,6 +729,7 @@ export function beatStops(database: DbOrTx, beatIds: readonly string[]) {
     .leftJoin(businessCustomers, eq(businessCustomers.customerId, customers.id))
     .where(inArray(beatCustomers.beatId, [...beatIds]))
     .orderBy(asc(beatCustomers.beatId), asc(beatCustomers.position));
+  return rows.map(withPhone);
 }
 
 /** The default delivery address of each company (where the rep goes). */

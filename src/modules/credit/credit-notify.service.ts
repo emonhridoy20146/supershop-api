@@ -36,6 +36,7 @@ import { logger } from "../../lib/logger";
 import { getSetting } from "../org/settings.service";
 import { sendSms, smsMoney } from "../sms/sms.service";
 import { statement } from "./credit-reports.service";
+import { openPhone } from "../customers/sealed";
 
 const LEDGER_ENTRY = "customer_ledger";
 const STATEMENT = "statement_link";
@@ -76,25 +77,30 @@ export async function sendActivitySms(): Promise<{
     balance: string;
     due_date: string | null;
     name: string;
-    phone: string;
+    phone_enc: string;
     invoice_no: string | null;
     receipt_no: string | null;
   }>(sql`
     select l.id, l.type::text as type, l.branch_id, l.debit_paisa::text as debit,
       l.credit_paisa::text as credit, l.balance_after_paisa::text as balance,
-      l.due_date::text, c.name, c.phone, si.invoice_no, p.number as receipt_no
+      l.due_date::text, c.name, c.phone_enc, si.invoice_no, p.number as receipt_no
     from customer_ledger l
     join customers c on c.id = l.customer_id
     left join sale_invoices si on l.ref_type = 'sale' and si.sale_id = l.ref_id
     left join customer_payments p on l.ref_type = 'customer_payment' and p.id = l.ref_id
     where l.type in ('sale', 'payment')
       and l.created_at >= now() - make_interval(hours => ${ACTIVITY_WINDOW_HOURS})
-      and c.phone is not null
+      and c.phone_enc is not null
       and not exists (select 1 from sms_messages m
         where m.related_type = ${LEDGER_ENTRY} and m.related_id = l.id)
     order by l.created_at, l.id
     limit ${ACTIVITY_BATCH}`);
-  for (const row of rows.rows) {
+  // CUS-12 (D-244): the numbers are sealed; opened only to send.
+  const opened = rows.rows.map(({ phone_enc: sealed, ...rest }) => ({
+    ...rest,
+    phone: openPhone(sealed) ?? "",
+  }));
+  for (const row of opened) {
     const status =
       row.type === "sale"
         ? await sendOnce({
@@ -148,9 +154,13 @@ export async function sendMonthlyStatements(
   const result = { month: period.label, customers: 0, sent: 0, failed: 0, skipped: 0 };
   if (!(await getSetting("credit.monthlyStatementSms"))) return result;
   const days = await getSetting("credit.statementLinkDays");
-  const candidates = await db.execute<{ customer_id: string; phone: string | null; name: string }>(
+  const candidates = await db.execute<{
+    customer_id: string;
+    phone_enc: string | null;
+    name: string;
+  }>(
     sql`
-    select a.customer_id, c.phone, c.name
+    select a.customer_id, c.phone_enc, c.name
     from credit_accounts a join customers c on c.id = a.customer_id
     where exists (select 1 from customer_ledger l where l.customer_id = a.customer_id
         and l.business_date between ${period.from}::date and ${period.to}::date)
@@ -158,7 +168,11 @@ export async function sendMonthlyStatements(
         where l.customer_id = a.customer_id and l.business_date <= ${period.to}::date), 0) <> 0
     order by c.code`,
   );
-  for (const candidate of candidates.rows) {
+  const opened = candidates.rows.map(({ phone_enc: sealed, ...rest }) => ({
+    ...rest,
+    phone: openPhone(sealed),
+  }));
+  for (const candidate of opened) {
     result.customers += 1;
     if (!candidate.phone) {
       result.skipped += 1;

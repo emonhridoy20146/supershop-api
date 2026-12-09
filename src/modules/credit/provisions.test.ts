@@ -9,6 +9,7 @@ import { newId } from "../../lib/ids";
 import { buildBranch, uniquePhone } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 import { applyAutoHolds, refreshAllOverdue } from "./credit-ledger.service";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/credit-accounts";
@@ -35,12 +36,14 @@ async function account(limitPaisa = 500_000) {
   const owner = await actor({ roles: ["owner"] }, branch.id);
   const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
   const customerId = newId();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Karim Traders",
-    phone: uniquePhone(),
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Karim Traders",
+      phone: uniquePhone(),
+    }),
+  );
   const opened = await request(app)
     .post(URL)
     .set(owner.headers)

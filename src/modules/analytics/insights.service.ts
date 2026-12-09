@@ -430,6 +430,7 @@ export async function churn(
     branchIds,
     risk: query.risk,
     q: query.q ? likePattern(query.q) : undefined,
+    qText: query.q,
     customerId: undefined,
     sort: query.sort.field,
     desc: query.sort.direction === "desc",

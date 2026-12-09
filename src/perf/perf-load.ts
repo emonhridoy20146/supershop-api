@@ -20,6 +20,7 @@ import { branches, roles, sessions, settings, terminals, userRoles, users } from
 import { newId } from "../lib/ids";
 import { hashSessionToken, newSessionToken } from "../modules/auth/session-tokens";
 import { assertPerfDatabase } from "./guard";
+import { openPhone } from "../modules/customers/sealed";
 
 const DEFAULT_URL = "http://localhost:4000";
 const DEFAULT_SECONDS = 60;
@@ -307,8 +308,12 @@ async function loadFixtures(baseUrl: string): Promise<Fixtures> {
       where p.name like ${`${ITEM_PREFIX} %`} order by random() limit ${SAMPLE_SIZE}`),
     customerIds: await ids(sql`select id::text as value from customers
       where name like ${`${CUSTOMER_PREFIX} %`} order by random() limit ${SAMPLE_SIZE}`),
-    customerPhones: await ids(sql`select phone as value from customers
-      where name like ${`${CUSTOMER_PREFIX} %`} order by random() limit ${SAMPLE_SIZE}`),
+    // Sealed numbers (CUS-12, D-244), opened here to ask for them by number.
+    customerPhones: (
+      await ids(sql`select phone_enc as value from customers
+      where name like ${`${CUSTOMER_PREFIX} %`} and phone_enc is not null
+      order by random() limit ${SAMPLE_SIZE}`)
+    ).flatMap((sealed) => openPhone(sealed) ?? []),
     saleIds: await ids(sql`select id::text as value from sales
       where branch_id in (select id from branches where code like 'PF%') order by random() limit ${SAMPLE_SIZE}`),
   };

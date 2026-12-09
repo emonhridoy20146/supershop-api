@@ -25,7 +25,7 @@ import { authedCtx } from "../../lib/request-context";
 import { requireAuth, requirePermission } from "../../middleware/auth";
 import { optionalBranch } from "../../middleware/optional-branch";
 import { input, validate } from "../../middleware/validate";
-import { PERSONAL_DATA_FIELDS } from "./data-map";
+import { PERSONAL_DATA_FIELDS, protectionOf } from "./data-map";
 import { blockersOf, eraseCustomer } from "./erasure.service";
 import * as governance from "./governance.service";
 import * as requests from "./requests.service";
@@ -50,6 +50,7 @@ privacyRouter.get("/data-map", view, (_req, res) => {
     onErase: field.onErase,
     keepReason: field.keepReason ?? null,
     readPermission: field.readPermission ?? null,
+    protection: protectionOf(field),
   }));
   res.json({ data });
 });

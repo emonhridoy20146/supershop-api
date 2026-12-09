@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
+import { openAddressLine } from "../customers/sealed";
 
 function branchFilter(column: SQL, branchIds: readonly string[] | "all"): SQL {
   if (branchIds === "all") return sql`true`;
@@ -52,12 +53,17 @@ export async function largeSales(
   database: DbOrTx,
   scope: { branchIds: readonly string[] | "all"; from: string; to: string; above: number },
 ): Promise<Mushak610SourceRow[]> {
-  const result = await database.execute<Mushak610SourceRow>(sql`
+  const result = await database.execute<
+    Omit<Mushak610SourceRow, "party_address"> & {
+      buyer_address: string | null;
+      address_enc: string | null;
+    }
+  >(sql`
     select s.id as document_id, s.invoice_no as document_number, s.invoice_no,
       s.business_date::text as invoice_date, s.branch_id, b.code as branch_code,
       b.name as branch_name, coalesce(s.buyer_name, c.name) as party_name,
-      coalesce(s.buyer_address, (select a.line from customer_addresses a
-        where a.customer_id = c.id order by a.is_default desc, a.created_at limit 1)) as party_address,
+      s.buyer_address, (select a.line_enc from customer_addresses a
+        where a.customer_id = c.id order by a.is_default desc, a.created_at limit 1) as address_enc,
       s.buyer_bin as party_bin, s.net_paisa::text as value, s.vat_paisa::text as vat
     from sales s
     join branches b on b.id = s.branch_id
@@ -65,7 +71,11 @@ export async function largeSales(
     where s.status = 'completed' and s.business_date between ${scope.from}::date and ${scope.to}::date
       and s.net_paisa > ${scope.above} and ${branchFilter(sql`s.branch_id`, scope.branchIds)}
     order by s.business_date, s.invoice_no`);
-  return result.rows;
+  // The customer's address is sealed (CUS-12); the bill's own buyer address comes first.
+  return result.rows.map(({ buyer_address: buyerAddress, address_enc: sealed, ...row }) => ({
+    ...row,
+    party_address: buyerAddress ?? openAddressLine(sealed, null),
+  }));
 }
 
 export async function businessIdentity(database: DbOrTx) {

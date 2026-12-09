@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../db/client";
 import { creditAccounts, creditInvoices, customerLedger, heldCarts } from "../../db/schema";
+import { openPhone } from "../customers/sealed";
 
 export type CreditAccountRow = typeof creditAccounts.$inferSelect;
 export type CreditItemRow = typeof creditInvoices.$inferSelect;
@@ -189,7 +190,7 @@ export async function dueStates(
   const result = await database.execute<{
     customer_id: string;
     name: string;
-    phone: string | null;
+    phone_enc: string | null;
     due_date: string;
     amount: string;
     balance: string;
@@ -202,7 +203,7 @@ export async function dueStates(
     ), firsts as (
       select customer_id, min(due_date) as earliest from open_items group by customer_id
     )
-    select f.customer_id, c.name, c.phone, f.earliest::text as due_date,
+    select f.customer_id, c.name, c.phone_enc, f.earliest::text as due_date,
       (select sum(o.remaining) from open_items o where o.customer_id = f.customer_id
         and o.due_date <= greatest(f.earliest, ${today}::date))::text as amount,
       coalesce((select sum(l.debit_paisa - l.credit_paisa) from customer_ledger l
@@ -212,7 +213,7 @@ export async function dueStates(
   return result.rows.map((row) => ({
     customerId: String(row.customer_id),
     name: String(row.name),
-    phone: row.phone === null ? null : String(row.phone),
+    phone: openPhone(row.phone_enc),
     dueDate: String(row.due_date),
     amountPaisa: Number(row.amount),
     balancePaisa: Number(row.balance),

@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { customers, dataRequests } from "../../db/schema";
 import { PERSONAL_DATA_FIELDS } from "./data-map";
+import { unseal } from "../../lib/secret-box";
 
 export type DataRequestRow = typeof dataRequests.$inferSelect;
 
@@ -123,18 +124,32 @@ export async function personalValues(
   database: DbOrTx,
   customerId: string,
 ): Promise<{ table: string; label: string; value: string }[]> {
-  const fields = PERSONAL_DATA_FIELDS.filter((field) => field.customerKey !== null);
+  // Search indexes cannot be read back, so they are not the customer's data to hand over.
+  const fields = PERSONAL_DATA_FIELDS.filter(
+    (field) => field.customerKey !== null && !field.searchIndex,
+  );
   const parts = fields.map(
-    (field) => sql`select ${field.table}::text as table_name, ${field.label}::text as label,
-      ${sql.identifier(field.column)}::text as value
+    (field, index) => sql`select ${index}::int as field, ${field.table}::text as table_name,
+      ${field.label}::text as label, ${sql.identifier(field.column)}::text as value
       from ${sql.identifier(field.table)}
       where ${sql.identifier(field.customerKey ?? "customer_id")} = ${customerId}::uuid
         and ${sql.identifier(field.column)} is not null`,
   );
-  const result = await database.execute<{ table_name: string; label: string; value: string }>(
-    sql.join(parts, sql` union all `),
-  );
-  return result.rows.map((row) => ({ table: row.table_name, label: row.label, value: row.value }));
+  const result = await database.execute<{
+    field: number;
+    table_name: string;
+    label: string;
+    value: string;
+  }>(sql.join(parts, sql` union all `));
+  // CUS-12 (D-244): sealed columns are opened for the customer's own copy.
+  return result.rows.map((row) => {
+    const purpose = fields[row.field]?.sealedWith;
+    return {
+      table: row.table_name,
+      label: row.label,
+      value: purpose ? unseal(purpose, row.value) : row.value,
+    };
+  });
 }
 
 /** The customer's purchases (invoice, date, branch, total paisa) for the export. */

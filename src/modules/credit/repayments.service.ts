@@ -47,6 +47,7 @@ import { autoDebitOf } from "./mandates.service";
 import { bookRemotePayment, lockOwed, repaymentBranchOf } from "./remote-payments";
 import * as repository from "./repayments.repository";
 import type { ClaimListed } from "./repayments.repository";
+import { maskReference } from "../customers/sealed";
 
 /** Attempts and claims shown on the pay page. */
 const PAGE_HISTORY = 5;
@@ -249,8 +250,8 @@ async function createClaim(
           customerId,
           source,
           amountPaisa: body.amountPaisa,
-          bankName: body.bankName,
-          reference: body.reference,
+          // CUS-12 (D-244): the bank and reference are sealed on the claim, not copied here.
+          reference: maskReference(body.reference),
           transferredOn: body.transferredOn,
         },
       });
@@ -265,7 +266,10 @@ async function createClaim(
       });
     });
   } catch (error) {
-    if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "credit_transfer_claims_reference_uq")) {
+    if (
+      isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "credit_transfer_claims_reference_uq") ||
+      isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "credit_transfer_claims_reference_hash_uq")
+    ) {
       throw duplicateError("reference", "This transfer reference was already sent");
     }
     throw error;

@@ -20,6 +20,7 @@ import { RETENTION_POLICIES, applyRetention } from "../system/retention.service"
 import { HOLD_SCOPES, monthHeld, notHeld } from "./hold-scope";
 import { findSubject } from "./legal-holds.repository";
 import { assertNotHeld } from "./legal-holds.service";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 const URL = "/api/v1/legal-holds";
@@ -28,12 +29,14 @@ beforeEach(() => resetRateLimits());
 
 async function buildCustomer(): Promise<string> {
   const id = newId();
-  await db.insert(customers).values({
-    id,
-    code: `C${id.slice(-7).toUpperCase()}`,
-    name: "Rahima Store",
-    phone: uniquePhone(),
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id,
+      code: `C${id.slice(-7).toUpperCase()}`,
+      name: "Rahima Store",
+      phone: uniquePhone(),
+    }),
+  );
   return id;
 }
 

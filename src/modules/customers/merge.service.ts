@@ -9,6 +9,7 @@
 import {
   BUSINESS_RULES,
   businessDateOf,
+  maskPhone,
   type CustomerDuplicateDto,
   type CustomerMergeSideDto,
 } from "@supershop/shared";
@@ -22,11 +23,17 @@ import * as audit from "../audit/audit.service";
 import { num, rowsOf } from "../reports/report-kit";
 import * as pointsService from "./points.service";
 import * as storeCreditService from "./store-credit.service";
+import { openPhone, sealPhone } from "./sealed";
 
 const SIDE = sql`
-  c.id, c.code, c.name, c.phone, c.email, c.created_at,
+  c.id, c.code, c.name, c.phone_enc, c.email, c.created_at,
   coalesce(cp.balance, 0)::int as points, coalesce(sc.balance_paisa, 0)::text as store_credit,
   ca.balance_paisa::text as credit_balance`;
+
+function maskedPhone(sealed: string | null): string | null {
+  const phone = openPhone(sealed);
+  return phone === null ? null : maskPhone(phone);
+}
 
 function sideOf(row: Record<string, unknown>, prefix = ""): CustomerMergeSideDto {
   const get = (key: string) => row[`${prefix}${key}`];
@@ -34,7 +41,7 @@ function sideOf(row: Record<string, unknown>, prefix = ""): CustomerMergeSideDto
     id: String(get("id")),
     code: String(get("code")),
     name: String(get("name")),
-    phone: get("phone") === null ? null : String(get("phone")),
+    phone: openPhone(get("phone_enc") === null ? null : String(get("phone_enc"))),
     email: get("email") === null ? null : String(get("email")),
     createdAt: new Date(String(get("created_at"))).toISOString(),
     points: num(get("points")),
@@ -115,7 +122,7 @@ export async function merge(
     const locked = await rowsOf(
       tx,
       sql`
-      select id, name, phone, email, is_active, merged_into_id from customers
+      select id, name, phone_enc, phone_hash, phone_tail, email, is_active, merged_into_id from customers
       where id in (${targetId}::uuid, ${body.sourceId}::uuid) order by id for update`,
     );
     const target = locked.find((row) => row.id === targetId);
@@ -222,9 +229,12 @@ export async function merge(
         .where(eq(creditAccounts.customerId, body.sourceId));
     }
     const now = new Date();
+    // CUS-12 (D-244): the number moves sealed, with its blind indexes.
+    const phoneFrom = target.phone_enc === null ? source : target;
     const moveContact = {
-      phone:
-        target.phone === null ? (source.phone as string | null) : (target.phone as string | null),
+      phoneEnc: phoneFrom.phone_enc as string | null,
+      phoneHash: phoneFrom.phone_hash as string | null,
+      phoneTail: phoneFrom.phone_tail as string | null,
       email:
         target.email === null ? (source.email as string | null) : (target.email as string | null),
     };
@@ -235,7 +245,7 @@ export async function merge(
         mergedIntoId: targetId,
         mergedAt: now,
         mergedBy: context.actor.id,
-        phone: null,
+        ...sealPhone(null),
         updatedAt: now,
         updatedBy: context.actor.id,
       })
@@ -254,7 +264,7 @@ export async function merge(
         mergeId,
         pointsMoved,
         storeCreditMovedPaisa,
-        phone: moveContact.phone,
+        phone: maskedPhone(moveContact.phoneEnc),
         email: moveContact.email,
       },
       reason: body.reason,

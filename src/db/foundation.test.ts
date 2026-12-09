@@ -18,6 +18,7 @@ import {
   users,
 } from "./schema";
 import { buildBranch, buildTerminal } from "../test/builders";
+import { sealCustomer } from "../modules/customers/sealed";
 
 async function insertStaff(tx: Tx, phone = "01712345678") {
   const [user] = await tx
@@ -225,12 +226,14 @@ describe("constraints", () => {
       await insertStaff(tx, "01812345678");
       // A customer's sign-in account belongs to a customer record (AUTH-04, D-118).
       const customerId = newId();
-      await tx.insert(customers).values({
-        id: customerId,
-        code: `C${customerId.slice(-7).toUpperCase()}`,
-        name: "Same person",
-        phone: "01812345678",
-      });
+      await tx.insert(customers).values(
+        sealCustomer({
+          id: customerId,
+          code: `C${customerId.slice(-7).toUpperCase()}`,
+          name: "Same person",
+          phone: "01812345678",
+        }),
+      );
       await tx.insert(users).values({
         id: newId(),
         type: "customer",

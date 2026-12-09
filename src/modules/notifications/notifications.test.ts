@@ -18,6 +18,7 @@ import { notify } from "./notify";
 import * as pointsService from "../customers/points.service";
 import * as storeCreditService from "../customers/store-credit.service";
 import { businessDateOf } from "@supershop/shared";
+import { openCustomer, phoneHash, sealCustomer } from "../customers/sealed";
 
 describe("notification centre (NTF-03)", () => {
   it("shows a user their own and their role's notifications at their branches, read per user", async () => {
@@ -130,7 +131,7 @@ describe("duplicate customers (CUS-06)", () => {
       const id = newId();
       await db
         .insert(customers)
-        .values({ id, code: `C${id.slice(-7).toUpperCase()}`, name, phone, email });
+        .values(sealCustomer({ id, code: `C${id.slice(-7).toUpperCase()}`, name, phone, email }));
       return id;
     };
     const tag = newId().slice(-6);
@@ -181,9 +182,16 @@ describe("duplicate customers (CUS-06)", () => {
     expect(merged.status, JSON.stringify(merged.body)).toBe(200);
     expect(merged.body.data).toMatchObject({ pointsMoved: 120, storeCreditMovedPaisa: 5_000 });
     const [after] = await db.select().from(customers).where(eq(customers.id, target));
-    expect(after).toMatchObject({ phone, email });
+    // The number moved sealed, with its search index (CUS-12).
+    expect(after && openCustomer(after)).toMatchObject({ phone, email });
+    expect(after?.phoneHash).toBe(phoneHash(phone));
     const [gone] = await db.select().from(customers).where(eq(customers.id, source));
-    expect(gone).toMatchObject({ isActive: false, mergedIntoId: target, phone: null });
+    expect(gone).toMatchObject({
+      isActive: false,
+      mergedIntoId: target,
+      phoneEnc: null,
+      phoneHash: null,
+    });
     const [points] = await db
       .select()
       .from(customerPoints)

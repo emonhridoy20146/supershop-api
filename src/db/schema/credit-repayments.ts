@@ -48,8 +48,14 @@ export const creditTransferClaims = pgTable(
       .references(() => branches.id, restrict),
     source: creditRepaymentSource().notNull(),
     amountPaisa: paisaColumn().notNull(),
-    bankName: text().notNull(),
-    reference: text().notNull(),
+    /** Plain bank and reference from before CUS-12 (D-244); the migrator seals and empties them. */
+    legacyBankName: text("bank_name"),
+    legacyReference: text("reference"),
+    /** CUS-12 (D-244): the customer's bank and the transfer reference, sealed. */
+    bankNameEnc: text(),
+    referenceEnc: text(),
+    /** Blind index of the lower-cased reference: a receipt is not claimed twice. */
+    referenceHash: text(),
     transferredOn: date({ mode: "string" }).notNull(),
     slipFileId: uuid().references(() => files.id, restrict),
     note: text(),
@@ -69,8 +75,15 @@ export const creditTransferClaims = pgTable(
     index("credit_transfer_claims_decided_by_idx").on(t.decidedBy),
     // One live claim per bank reference: a receipt is not claimed twice.
     uniqueIndex("credit_transfer_claims_reference_uq")
-      .on(sql`lower(${t.reference})`)
+      .on(sql`lower(${t.legacyReference})`)
       .where(sql`${t.status} <> 'rejected'`),
+    uniqueIndex("credit_transfer_claims_reference_hash_uq")
+      .on(t.referenceHash)
+      .where(sql`${t.status} <> 'rejected'`),
+    check(
+      "credit_transfer_claims_sealed_ck",
+      sql`num_nonnulls(${t.legacyBankName}, ${t.bankNameEnc}) = 1 and num_nonnulls(${t.legacyReference}, ${t.referenceEnc}) = 1 and (${t.referenceEnc} is null) = (${t.referenceHash} is null)`,
+    ),
     uniqueIndex("credit_transfer_claims_payment_uq")
       .on(t.customerPaymentId)
       .where(sql`${t.customerPaymentId} is not null`),

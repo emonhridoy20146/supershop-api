@@ -382,8 +382,17 @@ function phoneTaken(existing: CustomerRow): AppError {
   );
 }
 
+/** An audit change set with its mobile number masked (CUS-12, D-244). */
+function maskedPhoneIn(values: Record<string, unknown>): Record<string, unknown> {
+  const { phone } = values;
+  return typeof phone === "string" ? { ...values, phone: maskPhone(phone) } : values;
+}
+
 function mapCustomerViolation(error: unknown): never {
-  if (isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "customers_phone_uq")) {
+  if (
+    isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "customers_phone_uq") ||
+    isPgError(error, PG_ERROR.UNIQUE_VIOLATION, "customers_phone_hash_uq")
+  ) {
     throw conflictError(
       CONFLICT_REASONS.DUPLICATE,
       "This phone number belongs to another customer",
@@ -495,7 +504,8 @@ export async function create(
         after: {
           code,
           name: row.name,
-          phone: row.phone,
+          // CUS-12 (D-244): the number is sealed on the customer; the audit keeps it masked.
+          phone: row.phone === null ? null : maskPhone(row.phone),
           groupId: row.groupId,
           marketingConsent: row.marketingConsent,
           addresses: body.addresses.length,
@@ -564,8 +574,8 @@ export async function update(
           entityType: "customer",
           entityId: id,
           branchId: context.branchId,
-          before: Object.fromEntries(changed.map((key) => [key, current[key]])),
-          after: values,
+          before: maskedPhoneIn(Object.fromEntries(changed.map((key) => [key, current[key]]))),
+          after: maskedPhoneIn(values),
         });
       }
       // Consents after the change, so a new birth date counts for the guardian rule (CUS-13).

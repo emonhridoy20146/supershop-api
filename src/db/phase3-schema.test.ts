@@ -24,6 +24,7 @@ import {
   sales,
   shifts,
 } from "./schema";
+import { sealCustomer, type CustomerInsert } from "../modules/customers/sealed";
 
 async function scene(tx: Tx) {
   const branch = await buildBranch(tx);
@@ -122,11 +123,18 @@ function monthSuffix(at: Date): string {
   return businessDateOf(at).slice(0, 7).replace("-", "");
 }
 
-async function insertCustomer(tx: Tx, overrides: Partial<typeof customers.$inferInsert> = {}) {
+async function insertCustomer(tx: Tx, overrides: Partial<CustomerInsert> = {}) {
   const id = newId();
   const [row] = await tx
     .insert(customers)
-    .values({ id, code: `C${id.slice(-8).toUpperCase()}`, name: "Rahima Begum", ...overrides })
+    .values(
+      sealCustomer({
+        id,
+        code: `C${id.slice(-8).toUpperCase()}`,
+        name: "Rahima Begum",
+        ...overrides,
+      }),
+    )
     .returning();
   if (!row) throw new Error("insert failed");
   return row;
@@ -330,19 +338,24 @@ describe("shifts and cash", () => {
 });
 
 describe("customers, points and credit", () => {
-  it("keeps one customer per phone number and only valid Bangladeshi mobile numbers", () =>
+  it("keeps one customer per phone number (by its blind index) and only valid plain numbers", () =>
     withRollback(async (tx) => {
       await insertCustomer(tx, { phone: "01711000001" });
       await expectPgError(tx, PG_ERROR.UNIQUE_VIOLATION, (sp) =>
-        sp.insert(customers).values({
-          id: newId(),
-          code: "C-DUP",
-          name: "Someone else",
-          phone: "01711000001",
-        }),
+        sp.insert(customers).values(
+          sealCustomer({
+            id: newId(),
+            code: "C-DUP",
+            name: "Someone else",
+            phone: "01711000001",
+          }),
+        ),
       );
       await expectPgError(tx, PG_ERROR.CHECK_VIOLATION, (sp) =>
-        sp.insert(customers).values({ id: newId(), code: "C-BAD", name: "X", phone: "0171100" }),
+        // Plain numbers from before CUS-12 are still checked; sealed ones are checked by the API.
+        sp
+          .insert(customers)
+          .values({ id: newId(), code: "C-BAD", name: "X", legacyPhone: "0171100" }),
       );
       // Customers are deactivated, never deleted (they are synced to the desktop POS).
       const customer = await insertCustomer(tx);

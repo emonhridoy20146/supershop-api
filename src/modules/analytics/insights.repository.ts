@@ -7,6 +7,8 @@ import type { LossSubject } from "@supershop/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { inBranches, num, rowsOf, soldWithin, type SqlRow } from "../reports/report-kit";
+import { phoneCondition } from "../customers/customers.repository";
+import { openPhoneIn } from "../customers/sealed";
 
 type Branches = readonly string[] | "all";
 
@@ -292,6 +294,8 @@ export async function churnRows(
     readonly branchIds: Branches;
     readonly risk: string | undefined;
     readonly q: string | undefined;
+    /** The text typed, for the customer's sealed number (CUS-12). */
+    readonly qText?: string | undefined;
     readonly customerId: string | undefined;
     readonly sort: string;
     readonly desc: boolean;
@@ -300,10 +304,15 @@ export async function churnRows(
   },
 ): Promise<{ rows: SqlRow[]; total: number }> {
   const order = CHURN_SORT[input.sort] ?? sql`lifetime`;
+  const byPhone = input.qText
+    ? await phoneCondition(database, input.qText, { hash: sql`c.phone_hash`, id: sql`c.id` })
+    : null;
   const filters = [
     ...(input.risk ? [sql`risk = ${input.risk}`] : []),
     ...(input.q
-      ? [sql`(c.name ilike ${input.q} or c.phone ilike ${input.q} or c.code ilike ${input.q})`]
+      ? [
+          sql`(c.name ilike ${input.q}${byPhone ? sql` or ${byPhone}` : sql``} or c.code ilike ${input.q})`,
+        ]
       : []),
     ...(input.customerId ? [sql`c.id = ${input.customerId}::uuid`] : []),
   ];
@@ -336,7 +345,7 @@ export async function churnRows(
       from (select *, coalesce(greatest(usual_gap, ${CHURN.minGapDays}::int), ${CHURN.defaultGapDays}::int) as gap
             from scored) sc
     )
-    select c.id::text, c.name, c.phone, r.purchases, r.first_day::text, r.last_day::text, r.since_last,
+    select c.id::text, c.name, c.phone_enc, r.purchases, r.first_day::text, r.last_day::text, r.since_last,
       r.usual_gap, r.lifetime::text, r.last_year::text, r.risk,
       case r.risk when 'lost' then 3 when 'high' then 2 when 'medium' then 1 else 0 end as risk_rank,
       count(*) over ()::int as total
@@ -345,7 +354,10 @@ export async function churnRows(
     order by ${order} ${input.desc ? sql`desc` : sql`asc`}, c.name, c.id
     limit ${input.limit} offset ${input.offset}`,
   );
-  return { rows, total: num(rows[0]?.total) };
+  return {
+    rows: rows.map((row) => openPhoneIn(row, "phone_enc", "phone")),
+    total: num(rows[0]?.total),
+  };
 }
 
 export async function customerExists(database: DbOrTx, customerId: string): Promise<boolean> {

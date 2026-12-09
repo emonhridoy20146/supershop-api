@@ -2,6 +2,7 @@ import type { MessageChannel, MessageStatus, SmsPurpose } from "@supershop/share
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { channelMessages, customers, pushDevices, users, whatsappTemplates } from "../../db/schema";
+import { withPhone } from "../customers/sealed";
 
 export type ChannelMessageRow = typeof channelMessages.$inferSelect;
 export type PushDeviceRow = typeof pushDevices.$inferSelect;
@@ -38,13 +39,13 @@ export async function customerContact(database: DbOrTx, customerId: string) {
   const [row] = await database
     .select({
       id: customers.id,
-      phone: customers.phone,
+      phoneEnc: customers.phoneEnc,
       email: customers.email,
       isActive: customers.isActive,
     })
     .from(customers)
     .where(eq(customers.id, customerId));
-  return row ?? null;
+  return row ? withPhone(row) : null;
 }
 
 /** The sign-in of a customer (the app account its push devices belong to). */

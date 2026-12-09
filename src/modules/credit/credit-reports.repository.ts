@@ -2,6 +2,7 @@ import type { SortSpec } from "@supershop/shared";
 import { and, asc, desc, eq, inArray, lte, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "../../db/client";
 import { branches, business, creditAccounts, creditInvoices, customers } from "../../db/schema";
+import { withPhone } from "../customers/sealed";
 
 const outstanding = sql<number>`(${creditInvoices.amountPaisa} - ${creditInvoices.paidPaisa} - ${creditInvoices.creditedPaisa})`;
 
@@ -19,7 +20,7 @@ function itemSelect(database: DbOrTx) {
         id: customers.id,
         code: customers.code,
         name: customers.name,
-        phone: customers.phone,
+        phoneEnc: customers.phoneEnc,
       },
       branch: { id: branches.id, code: branches.code, name: branches.name },
     })
@@ -28,14 +29,19 @@ function itemSelect(database: DbOrTx) {
     .innerJoin(branches, eq(branches.id, creditInvoices.branchId));
 }
 
+/** The customer's sealed number opened (CUS-12). */
+function opened<T extends { customer: { phoneEnc: string | null } }>(row: T) {
+  return { ...row, customer: withPhone(row.customer) };
+}
+
 export type OpenItemView = Awaited<ReturnType<typeof openItems>>[number];
 
 /** Open bills (made on or before `asOf`) of the branches, oldest first. */
-export function openItems(
+export async function openItems(
   database: DbOrTx,
   filters: { branchIds: readonly string[] | "all"; asOf: string; customerId?: string },
 ) {
-  return itemSelect(database)
+  const rows = await itemSelect(database)
     .where(
       and(
         eq(creditInvoices.status, "open"),
@@ -45,6 +51,7 @@ export function openItems(
       ),
     )
     .orderBy(asc(creditInvoices.businessDate), asc(creditInvoices.id));
+  return rows.map(opened);
 }
 
 const OVERDUE_SORT = { dueDate: creditInvoices.dueDate, outstandingPaisa: outstanding } as const;
@@ -72,7 +79,11 @@ export async function overdueItems(
     })
     .from(creditInvoices)
     .where(where);
-  return { rows, total: count?.total ?? 0, outstandingPaisa: Number(count?.amount ?? 0) };
+  return {
+    rows: rows.map(opened),
+    total: count?.total ?? 0,
+    outstandingPaisa: Number(count?.amount ?? 0),
+  };
 }
 
 export async function statementParties(database: DbOrTx, customerId: string) {
@@ -82,7 +93,7 @@ export async function statementParties(database: DbOrTx, customerId: string) {
         id: customers.id,
         code: customers.code,
         name: customers.name,
-        phone: customers.phone,
+        phoneEnc: customers.phoneEnc,
       },
       limitPaisa: creditAccounts.limitPaisa,
     })
@@ -99,6 +110,6 @@ export async function statementParties(database: DbOrTx, customerId: string) {
     .from(business)
     .limit(1);
   return row
-    ? { ...row, business: shop ?? { name: "", address: null, phone: null, bin: null } }
+    ? { ...opened(row), business: shop ?? { name: "", address: null, phone: null, bin: null } }
     : undefined;
 }

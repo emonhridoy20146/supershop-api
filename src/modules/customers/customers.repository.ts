@@ -14,10 +14,22 @@ import {
   tiers,
 } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
+import {
+  openAddress,
+  openCustomer,
+  openPhone,
+  phoneIs,
+  phoneSearchOf,
+  sealAddress,
+  sealCustomer,
+  type CustomerAddressInsert,
+  type CustomerAddressRow,
+  type CustomerInsert,
+  type CustomerRow,
+} from "./sealed";
 
 export type CustomerGroupRow = typeof customerGroups.$inferSelect;
-export type CustomerRow = typeof customers.$inferSelect;
-export type CustomerAddressRow = typeof customerAddresses.$inferSelect;
+export type { CustomerAddressRow, CustomerRow } from "./sealed";
 
 // ---------------------------------------------------------------------------------------------
 // Groups
@@ -140,45 +152,118 @@ export async function nextCode(tx: Tx): Promise<string> {
 
 export async function findCustomer(database: DbOrTx, id: string): Promise<CustomerRow | undefined> {
   const [row] = await database.select().from(customers).where(eq(customers.id, id));
-  return row;
+  return row && openCustomer(row);
+}
+
+/** Customers by id, opened (any order). */
+export async function findCustomers(
+  database: DbOrTx,
+  ids: readonly string[],
+): Promise<CustomerRow[]> {
+  if (ids.length === 0) return [];
+  const rows = await database
+    .select()
+    .from(customers)
+    .where(inArray(customers.id, [...ids]));
+  return rows.map(openCustomer);
 }
 
 export async function lockCustomer(tx: Tx, id: string): Promise<CustomerRow | undefined> {
   const [row] = await tx.select().from(customers).where(eq(customers.id, id)).for("update");
-  return row;
+  return row && openCustomer(row);
 }
 
+/** CUS-12 (D-244): found by the number's blind index, never by the number itself. */
 export async function findByPhone(database: DbOrTx, phone: string, exceptId?: string) {
   const [row] = await database
     .select()
     .from(customers)
-    .where(and(eq(customers.phone, phone), exceptId ? ne(customers.id, exceptId) : undefined));
-  return row;
+    .where(
+      and(
+        phoneIs(sql`${customers.phoneHash}`, phone),
+        exceptId ? ne(customers.id, exceptId) : undefined,
+      ),
+    );
+  return row && openCustomer(row);
 }
 
 export async function findByCode(database: DbOrTx, code: string) {
   const [row] = await database.select().from(customers).where(eq(customers.code, code));
-  return row;
+  return row && openCustomer(row);
 }
 
-export async function insertCustomer(tx: Tx, row: typeof customers.$inferInsert) {
-  const [customer] = await tx.insert(customers).values(row).returning();
+export async function insertCustomer(tx: Tx, row: CustomerInsert): Promise<CustomerRow> {
+  const [customer] = await tx.insert(customers).values(sealCustomer(row)).returning();
   if (!customer) throw new Error("customer insert returned nothing");
   await tx
     .insert(customerPoints)
     .values({ customerId: customer.id, balance: 0 })
     .onConflictDoNothing();
-  return customer;
+  return openCustomer(customer);
 }
 
 export async function updateCustomer(
   tx: Tx,
   id: string,
-  values: Partial<typeof customers.$inferInsert>,
+  values: Partial<CustomerInsert>,
 ): Promise<CustomerRow> {
-  const [customer] = await tx.update(customers).set(values).where(eq(customers.id, id)).returning();
+  const [customer] = await tx
+    .update(customers)
+    .set(sealCustomer(values))
+    .where(eq(customers.id, id))
+    .returning();
   if (!customer) throw new Error("customer update returned nothing");
-  return customer;
+  return openCustomer(customer);
+}
+
+/** The opened mobile numbers of customers by id (customers without one are left out). */
+export async function phonesOf(
+  database: DbOrTx,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await database
+    .select({ id: customers.id, phoneEnc: customers.phoneEnc })
+    .from(customers)
+    .where(inArray(customers.id, [...ids]));
+  return new Map(
+    rows.flatMap((row) => {
+      const phone = openPhone(row.phoneEnc);
+      return phone === null ? [] : [[row.id, phone] as const];
+    }),
+  );
+}
+
+/**
+ * CUS-12 (D-244): the condition a free-text search puts on mobile numbers, or null when the text
+ * is not a number. A whole number matches its blind index; four or more digits match the index
+ * of the last four, then only the customers whose opened number ends with every digit typed.
+ * `columns` names the hash and id columns when the query aliases `customers`.
+ */
+export async function phoneCondition(
+  database: DbOrTx,
+  text: string,
+  columns: { readonly hash: SQL; readonly id: SQL } = {
+    hash: sql`${customers.phoneHash}`,
+    id: sql`${customers.id}`,
+  },
+): Promise<SQL | null> {
+  const search = phoneSearchOf(text);
+  if (search === null) return null;
+  if (search.kind === "whole") return sql`${columns.hash} = ${search.hash}`;
+  const candidates = await database
+    .select({ id: customers.id, phoneEnc: customers.phoneEnc })
+    .from(customers)
+    .where(eq(customers.phoneTail, search.tail));
+  const ids = candidates
+    .filter((row) => (openPhone(row.phoneEnc) ?? "").endsWith(search.digits))
+    .map((row) => row.id);
+  return ids.length === 0
+    ? sql`false`
+    : sql`${columns.id} in (${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})`;
 }
 
 /** What a customer card shows besides the row: group, home branch, points and credit. */
@@ -211,13 +296,17 @@ export function customerFacts(database: DbOrTx, ids: readonly string[]) {
     .where(inArray(customers.id, [...ids]));
 }
 
-export function addressesOf(database: DbOrTx, customerIds: readonly string[]) {
-  if (customerIds.length === 0) return Promise.resolve([]);
-  return database
+export async function addressesOf(
+  database: DbOrTx,
+  customerIds: readonly string[],
+): Promise<CustomerAddressRow[]> {
+  if (customerIds.length === 0) return [];
+  const rows = await database
     .select()
     .from(customerAddresses)
     .where(inArray(customerAddresses.customerId, [...customerIds]))
     .orderBy(desc(customerAddresses.isDefault), asc(customerAddresses.createdAt));
+  return rows.map(openAddress);
 }
 
 export async function listCustomers(
@@ -239,10 +328,10 @@ export async function listCustomers(
 ) {
   let search: SQL | undefined;
   if (filters.q) {
-    const digits = filters.q.replace(/\D/g, "");
     const pattern = likePattern(filters.q);
+    const byPhone = await phoneCondition(database, filters.q);
     search = sql`(${customers.name} ilike ${pattern} or ${customers.code} ilike ${pattern}${
-      digits.length >= 4 ? sql` or ${customers.phone} like ${`%${digits}%`}` : sql``
+      byPhone ? sql` or ${byPhone}` : sql``
     })`;
   }
   const where = and(
@@ -268,7 +357,7 @@ export async function listCustomers(
       .from(customers)
       .where(where),
   ]);
-  return { rows, total: count?.total ?? 0 };
+  return { rows: rows.map(openCustomer), total: count?.total ?? 0 };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -279,7 +368,7 @@ export async function findAddress(database: DbOrTx, customerId: string, id: stri
     .select()
     .from(customerAddresses)
     .where(and(eq(customerAddresses.id, id), eq(customerAddresses.customerId, customerId)));
-  return row;
+  return row && openAddress(row);
 }
 
 export async function addressCount(database: DbOrTx, customerId: string): Promise<number> {
@@ -303,24 +392,27 @@ export async function clearDefaultAddress(tx: Tx, customerId: string, exceptId?:
     );
 }
 
-export async function insertAddress(tx: Tx, row: typeof customerAddresses.$inferInsert) {
-  const [address] = await tx.insert(customerAddresses).values(row).returning();
+export async function insertAddress(
+  tx: Tx,
+  row: CustomerAddressInsert,
+): Promise<CustomerAddressRow> {
+  const [address] = await tx.insert(customerAddresses).values(sealAddress(row)).returning();
   if (!address) throw new Error("address insert returned nothing");
-  return address;
+  return openAddress(address);
 }
 
 export async function updateAddress(
   tx: Tx,
   id: string,
-  values: Partial<typeof customerAddresses.$inferInsert>,
-) {
+  values: Partial<CustomerAddressInsert>,
+): Promise<CustomerAddressRow> {
   const [address] = await tx
     .update(customerAddresses)
-    .set(values)
+    .set(sealAddress(values))
     .where(eq(customerAddresses.id, id))
     .returning();
   if (!address) throw new Error("address update returned nothing");
-  return address;
+  return openAddress(address);
 }
 
 export async function deleteAddress(tx: Tx, id: string): Promise<void> {

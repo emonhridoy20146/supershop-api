@@ -49,6 +49,7 @@ import {
   users,
 } from "./schema";
 import { seedNumberSeries } from "./seed";
+import { phoneHash } from "../modules/customers/sealed";
 
 /** One seed cashier per branch: a cashier holds one open shift at a time. */
 const SEED_USERNAME = "history-seed";
@@ -195,7 +196,7 @@ async function creditCustomerId(idOrPhone: string): Promise<string> {
   const [row] = await db
     .select({ id: customers.id, mergedIntoId: customers.mergedIntoId })
     .from(customers)
-    .where(isId ? eq(customers.id, idOrPhone) : eq(customers.phone, idOrPhone));
+    .where(isId ? eq(customers.id, idOrPhone) : eq(customers.phoneHash, phoneHash(idOrPhone)));
   const id = row?.mergedIntoId ?? row?.id;
   if (!id) throw new Error(`No customer ${idOrPhone}`);
   const [account] = await db

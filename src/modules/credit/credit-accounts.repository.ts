@@ -10,14 +10,21 @@ import {
   users,
 } from "../../db/schema";
 import { likePattern, pageWindow } from "../../lib/pagination";
+import { phoneCondition } from "../customers/customers.repository";
+import { openPhone } from "../customers/sealed";
 
 export const accountColumns = {
   account: creditAccounts,
   customerCode: customers.code,
   customerName: customers.name,
-  customerPhone: customers.phone,
+  /** Sealed (CUS-12); opened before it leaves the repository. */
+  customerPhone: customers.phoneEnc,
   customerActive: customers.isActive,
 };
+
+function opened(row: AccountWithCustomer): AccountWithCustomer {
+  return { ...row, customerPhone: openPhone(row.customerPhone) };
+}
 
 export type AccountWithCustomer = {
   account: typeof creditAccounts.$inferSelect;
@@ -36,7 +43,7 @@ export async function findWithCustomer(
     .from(creditAccounts)
     .innerJoin(customers, eq(customers.id, creditAccounts.customerId))
     .where(eq(creditAccounts.customerId, customerId));
-  return row;
+  return row && opened(row);
 }
 
 export async function findCustomer(database: DbOrTx, id: string) {
@@ -115,9 +122,9 @@ export async function listAccounts(
   let search: SQL | undefined;
   if (filters.q) {
     const pattern = likePattern(filters.q);
-    const digits = filters.q.replace(/\D/g, "");
+    const byPhone = await phoneCondition(database, filters.q);
     search = sql`(${customers.name} ilike ${pattern} or ${customers.code} ilike ${pattern}${
-      digits.length >= 4 ? sql` or ${customers.phone} like ${`%${digits}%`}` : sql``
+      byPhone ? sql` or ${byPhone}` : sql``
     })`;
   }
   const where = and(
@@ -157,7 +164,7 @@ export async function listAccounts(
       .innerJoin(customers, eq(customers.id, creditAccounts.customerId))
       .where(where),
   ]);
-  return { rows, total: count?.total ?? 0 };
+  return { rows: rows.map(opened), total: count?.total ?? 0 };
 }
 
 // ---------------------------------------------------------------------------------------------

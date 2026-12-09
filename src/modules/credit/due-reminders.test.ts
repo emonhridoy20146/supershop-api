@@ -10,6 +10,7 @@ import { resetRateLimits } from "../../middleware/rate-limit";
 import { buildBranch } from "../../test/builders";
 import { actor } from "../inventory/doc-test-helpers";
 import { dueReminderToday, sendDueReminders } from "./credit-notify.service";
+import { sealCustomer } from "../customers/sealed";
 
 const app = createApp();
 
@@ -25,13 +26,15 @@ async function scene(phone: string | null, dueDate: string | null) {
   const owner = await actor({ roles: ["owner"] }, branch.id);
   const manager = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
   const customerId = newId();
-  await db.insert(customers).values({
-    id: customerId,
-    code: `C${customerId.slice(-7).toUpperCase()}`,
-    name: "Rahim",
-    phone,
-    homeBranchId: branch.id,
-  });
+  await db.insert(customers).values(
+    sealCustomer({
+      id: customerId,
+      code: `C${customerId.slice(-7).toUpperCase()}`,
+      name: "Rahim",
+      phone,
+      homeBranchId: branch.id,
+    }),
+  );
   await request(app)
     .post("/api/v1/credit-accounts")
     .set(owner.headers)
