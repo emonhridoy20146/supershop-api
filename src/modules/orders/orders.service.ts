@@ -59,6 +59,7 @@ import { assertDispatchReady } from "../cold-chain/cold-chain.service";
 import * as authRepository from "../auth/auth.repository";
 import * as creditLedger from "../credit/credit-ledger.service";
 import * as customersRepository from "../customers/customers.repository";
+import { namedAs } from "../customers/naming";
 import { findCustomer } from "../customers/customers.repository";
 import { issueNumber } from "../org/number-series.service";
 import { notify } from "../notifications/notify";
@@ -1777,7 +1778,10 @@ async function riderCashInHand(tx: Tx, riderId: string): Promise<number> {
 async function customerForStaffOrder(
   tx: Tx,
   context: AuthedContext,
-  body: { customerId?: string | undefined; customer?: { phone: string; name: string } | undefined },
+  body: {
+    customerId?: string | undefined;
+    customer?: { phone: string; name: string | null } | undefined;
+  },
 ) {
   if (body.customerId) {
     let customer = await findCustomer(tx, body.customerId);
@@ -1806,7 +1810,7 @@ async function customerForStaffOrder(
   const created = await customersRepository.insertCustomer(tx, {
     id: newId(),
     code,
-    name: caller.name,
+    ...namedAs(caller.name, caller.phone),
     phone: caller.phone,
     createdBy: context.actor.id,
     updatedBy: context.actor.id,
@@ -1827,7 +1831,7 @@ export async function createStaffOrder(
     source: "phone" | "whatsapp" | "facebook";
     conversationId?: string | undefined;
     customerId?: string | undefined;
-    customer?: { phone: string; name: string } | undefined;
+    customer?: { phone: string; name: string | null } | undefined;
     lines: readonly { variantId: string; qtyMilli: number }[];
   },
 ): Promise<{ order: OrderDto; created: boolean }> {

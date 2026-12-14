@@ -1,0 +1,2 @@
+ALTER TABLE "customers" ADD COLUMN "name_given" boolean DEFAULT true NOT NULL;--> statement-breakpoint
+ALTER TABLE "customers" ADD CONSTRAINT "customers_named_ck" CHECK ("customers"."name_given" or "customers"."phone_hash" is not null);

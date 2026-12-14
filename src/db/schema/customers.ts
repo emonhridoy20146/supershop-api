@@ -61,7 +61,13 @@ export const customers = pgTable(
   {
     id: id(),
     code: text().notNull().unique("customers_code_uq"),
+    /**
+     * How the customer is shown everywhere. For a customer who gave only a mobile number
+     * (`nameGiven` false, D-276) it is the masked number, `0171****678` (`customerLabel`).
+     */
     name: text().notNull(),
+    /** D-276: false while the customer is known only by a mobile number. */
+    nameGiven: boolean().notNull().default(true),
     /**
      * The plain mobile number from before CUS-12 (D-244); the migrator seals it into `phone_enc`
      * and empties it. A later release drops the column.
@@ -116,6 +122,8 @@ export const customers = pgTable(
       "customers_phone_sealed_ck",
       sql`num_nulls(${t.phoneEnc}, ${t.phoneHash}, ${t.phoneTail}) in (0, 3) and (${t.legacyPhone} is null or ${t.phoneEnc} is null)`,
     ),
+    // A customer without a name is found by their number, so they must have one.
+    check("customers_named_ck", sql`${t.nameGiven} or ${t.phoneHash} is not null`),
     index("customers_name_trgm_idx").using("gin", sql`${t.name} gin_trgm_ops`),
     index("customers_group_id_idx").on(t.groupId),
     index("customers_home_branch_id_idx").on(t.homeBranchId),

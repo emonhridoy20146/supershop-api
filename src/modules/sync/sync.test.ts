@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import {
   businessDateOf,
   formatTerminalInvoiceNo,
+  maskPhone,
   syncSigningInput,
   unsentExportSigningInput,
   type SyncChangesDto,
@@ -666,6 +667,61 @@ describe("push (docs/08 §5–6, DSK-04)", () => {
     expect(sale?.customerId).toBe(known.body.data.id);
     const made2 = await db.select().from(customers).where(eq(customers.id, offlineId));
     expect(made2).toEqual([]);
+  });
+
+  it("takes a customer made offline with only a number, and links a known number (D-276)", async () => {
+    const { owner, cashier, terminal } = await scene();
+    const tea = await buildProduct(db, { variant: { pricePaisa: 5000 } });
+    const key = await register(owner.headers, terminal.id);
+    const { meta } = await pullAll(key);
+    if (!meta) throw new Error("no meta");
+    const number = () => `019${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`;
+    const fresh = number();
+    const knownPhone = number();
+    const known = await request(app)
+      .post("/api/v1/customers")
+      .set(owner.headers)
+      .send({ id: newId(), phone: knownPhone });
+    expect(known.status).toBe(201);
+
+    const offline = (id: string, phone: string, minutesAgo: number) =>
+      signed(key, {
+        id,
+        docType: "customer",
+        createdAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+        cashierId: cashier.id,
+        payload: { id, phone },
+      });
+    const freshId = newId();
+    const knownId = newId();
+    const docs = shiftAndSale(key, meta, cashier.id, {
+      at: new Date(Date.now() - 30 * 60_000),
+      number: 1,
+      customerId: freshId,
+      lines: [{ variantId: tea.variant.id, qtyMilli: 1000, counterUnitPricePaisa: 5000 }],
+      totalPaisa: 5000,
+    });
+    const out = await push(key, [
+      offline(freshId, fresh, 70),
+      offline(knownId, knownPhone, 65),
+      docs.opened,
+      docs.sale,
+    ]);
+    expect(out.results[0]).toMatchObject({ status: "accepted", customerId: freshId, flags: [] });
+    expect(out.results[1]).toMatchObject({
+      status: "accepted",
+      customerId: known.body.data.id,
+      flags: ["customer_merged"],
+    });
+    expect(out.results[3]?.status).toBe("accepted");
+    const [made] = await db.select().from(customers).where(eq(customers.id, freshId));
+    expect(made).toMatchObject({ name: maskPhone(fresh), nameGiven: false });
+    const [sale] = await db.select().from(sales).where(eq(sales.id, docs.saleId));
+    expect(sale?.customerId).toBe(freshId);
+    const merged = await db.select().from(syncFlags).where(eq(syncFlags.kind, "customer_merged"));
+    const note = merged.find((flag) => JSON.stringify(flag.details).includes(knownId));
+    expect(note?.message).toContain(maskPhone(knownPhone));
+    expect(note?.message).not.toContain("null");
   });
 
   it("takes a manager's offline approval and a signed export of unsent documents", async () => {

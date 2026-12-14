@@ -30,6 +30,7 @@ import { loyaltyMembers } from "../messaging/consents.service";
 import { findConsent } from "../messaging/consents.repository";
 import { recordConsentIn } from "../messaging/messaging.service";
 import * as customersRepository from "./customers.repository";
+import { namedAs } from "./naming";
 import type { CustomerAddressRow, CustomerGroupRow, CustomerRow } from "./customers.repository";
 import * as pointsRepository from "./points.repository";
 import * as pointsService from "./points.service";
@@ -240,7 +241,9 @@ export function canSeeDetails(context: AuthedContext): boolean {
 function maskCustomer(dto: CustomerDto): CustomerDto {
   return {
     ...dto,
-    name: maskName(dto.name),
+    // A customer without a name already shows a masked number (D-276).
+    name: dto.givenName === null ? dto.name : maskName(dto.name),
+    givenName: dto.givenName === null ? null : maskName(dto.givenName),
     phone: dto.phone === null ? null : maskPhone(dto.phone),
     email: null,
     notes: null,
@@ -270,6 +273,7 @@ async function customerDtos(
       id: row.id,
       code: row.code,
       name: row.name,
+      givenName: row.nameGiven ? row.name : null,
       phone: row.phone,
       email: row.email,
       group:
@@ -439,7 +443,8 @@ export async function create(
   context: AuthedContext,
   body: {
     readonly id: string;
-    readonly name: string;
+    /** `null`: a retail customer who gave only a mobile number (D-276). */
+    readonly name: string | null;
     readonly phone: string | null;
     readonly email: string | null;
     readonly groupId: string | null;
@@ -453,7 +458,10 @@ export async function create(
 ): Promise<{ customer: CustomerDto; created: boolean }> {
   const existing = await customersRepository.findCustomer(db, body.id);
   if (existing) {
-    if (existing.name !== body.name || existing.phone !== body.phone) {
+    if (
+      (existing.nameGiven ? existing.name : null) !== body.name ||
+      existing.phone !== body.phone
+    ) {
       throw conflictError(CONFLICT_REASONS.ID_MISMATCH, "A different customer has this id");
     }
     return { customer: await customerDto(context, body.id), created: false };
@@ -462,6 +470,7 @@ export async function create(
     const owner = await customersRepository.findByPhone(db, body.phone);
     if (owner) throw phoneTaken(owner);
   }
+  const named = namedAs(body.name, body.phone);
   try {
     await db.transaction(async (tx) => {
       if (body.groupId !== null) await useActiveGroup(tx, body.groupId);
@@ -470,7 +479,7 @@ export async function create(
       const row = await customersRepository.insertCustomer(tx, {
         id: body.id,
         code,
-        name: body.name,
+        ...named,
         phone: body.phone,
         email: body.email,
         groupId: body.groupId,
@@ -528,6 +537,8 @@ export async function create(
   return { customer: await customerDto(context, body.id), created: true };
 }
 
+type Field = "phone" | "email" | "groupId" | "marketingConsent" | "notes" | "birthDate";
+
 async function lockForChange(tx: Tx, id: string, ifUnmodifiedSince?: string) {
   const row = await customersRepository.lockCustomer(tx, id);
   if (!row) throw notFound("Customer");
@@ -541,7 +552,8 @@ export async function update(
   context: AuthedContext,
   id: string,
   body: {
-    readonly name?: string | undefined;
+    /** `null` clears the name; the customer is then shown by their masked number (D-276). */
+    readonly name?: string | null | undefined;
     readonly phone?: string | null | undefined;
     readonly email?: string | null | undefined;
     readonly groupId?: string | null | undefined;
@@ -561,7 +573,6 @@ export async function update(
     await db.transaction(async (tx) => {
       const current = await lockForChange(tx, id, body.ifUnmodifiedSince);
       const fields = [
-        "name",
         "phone",
         "email",
         "groupId",
@@ -569,11 +580,23 @@ export async function update(
         "notes",
         "birthDate",
       ] as const;
-      const changed = fields.filter((key) => body[key] !== undefined && body[key] !== current[key]);
+      const changed: string[] = fields.filter(
+        (key) => body[key] !== undefined && body[key] !== current[key],
+      );
+      // D-276: the name as given, or the masked number that stands for it.
+      const givenBefore = current.nameGiven ? current.name : null;
+      const givenAfter = body.name === undefined ? givenBefore : body.name;
+      const phoneAfter = body.phone === undefined ? current.phone : body.phone;
+      const named = namedAs(givenAfter, phoneAfter);
+      const nameChanged = named.name !== current.name || named.nameGiven !== current.nameGiven;
+      if (nameChanged) changed.unshift("name");
       const guardian = body.guardian ?? null;
       if (changed.length > 0) {
         if (changed.includes("groupId") && body.groupId) await useActiveGroup(tx, body.groupId);
-        const values = Object.fromEntries(changed.map((key) => [key, body[key]]));
+        const values: Record<string, unknown> = Object.fromEntries(
+          fields.filter((key) => changed.includes(key)).map((key) => [key, body[key]]),
+        );
+        if (nameChanged) Object.assign(values, named);
         await customersRepository.updateCustomer(tx, id, {
           ...values,
           updatedAt: new Date(),
@@ -584,7 +607,11 @@ export async function update(
           entityType: "customer",
           entityId: id,
           branchId: context.branchId,
-          before: maskedPhoneIn(Object.fromEntries(changed.map((key) => [key, current[key]]))),
+          before: maskedPhoneIn(
+            Object.fromEntries(
+              changed.map((key) => [key, key === "name" ? current.name : current[key as Field]]),
+            ),
+          ),
           after: maskedPhoneIn(values),
         });
       }

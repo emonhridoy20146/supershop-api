@@ -84,7 +84,7 @@ async function toDtos(
 interface CreditScope {
   readonly accountType: "institutional" | "staff" | "partner" | "household";
   readonly allowedBranchIds: readonly string[];
-  readonly allowedChannels: readonly (SaleChannel)[];
+  readonly allowedChannels: readonly SaleChannel[];
   readonly maxPerSalePaisa: number | null;
 }
 
@@ -159,6 +159,13 @@ export async function open(
     }
     if (!customer.isActive) {
       throw ruleError(BUSINESS_RULES.CUSTOMER_INACTIVE, "The customer is deactivated");
+    }
+    // D-276: a credit account and its statements need a person's name, not only a number.
+    if (!customer.nameGiven) {
+      throw ruleError(
+        BUSINESS_RULES.CUSTOMER_NAME_REQUIRED,
+        "Add the customer's name before opening a credit account",
+      );
     }
     const now = new Date();
     await accountsRepository.insertAccount(tx, {

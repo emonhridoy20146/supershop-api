@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
+  customerLabel,
   SYNC_DOCUMENT_TYPES,
   SYNC_FLAG_KIND_LABELS,
   SYNC_FUTURE_TOLERANCE_MS,
@@ -711,7 +712,7 @@ async function createCustomer(
       flags: [
         {
           kind: "customer_merged",
-          message: `The new customer ${body.name} has the phone of ${existing.code}; their bills go to ${existing.code}`,
+          message: `The new customer ${customerLabel(body.name, body.phone)} has the phone of ${existing.code}; their bills go to ${existing.code}`,
           details: { offlineId: body.id, customerId: existing.id, code: existing.code },
         },
       ],

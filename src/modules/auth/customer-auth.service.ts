@@ -16,6 +16,7 @@ import type { RequestContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
 import * as b2bRepository from "../b2b/b2b.repository";
 import * as customersRepository from "../customers/customers.repository";
+import { namedAs } from "../customers/naming";
 import { sendSms } from "../sms/sms.service";
 import { buildMe } from "./auth.service";
 import * as authRepository from "./auth.repository";
@@ -83,7 +84,8 @@ async function customerFor(tx: Tx, context: RequestContext, phone: string, name?
   const created = await customersRepository.insertCustomer(tx, {
     id: newId(),
     code,
-    name: name ?? `Customer ${phone.slice(-4)}`,
+    // D-276: known by the number until the customer gives a name.
+    ...namedAs(name ?? null, phone),
     phone,
   });
   await audit.record(tx, context, {

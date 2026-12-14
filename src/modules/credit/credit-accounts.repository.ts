@@ -57,7 +57,7 @@ export async function findCustomer(database: DbOrTx, id: string) {
 /** Locks the customer row so the account is opened once, by one request. */
 export async function lockCustomer(tx: Tx, id: string) {
   const [row] = await tx
-    .select({ id: customers.id, isActive: customers.isActive })
+    .select({ id: customers.id, isActive: customers.isActive, nameGiven: customers.nameGiven })
     .from(customers)
     .where(eq(customers.id, id))
     .for("update");

@@ -59,12 +59,14 @@ export async function duplicates(query: {
     db,
     sql`
     select a.id as a_id, b.id as b_id,
-      round(similarity(lower(a.name), lower(b.name)) * 100)::int as score,
-      lower(a.name) = lower(b.name) as same_name,
+      case when a.name_given and b.name_given
+        then round(similarity(lower(a.name), lower(b.name)) * 100)::int else 0 end as score,
+      (a.name_given and b.name_given and lower(a.name) = lower(b.name)) as same_name,
       (a.email is not null and lower(a.email) = lower(b.email)) as same_email
     from customers a
     join customers b on a.id < b.id
-      and (similarity(lower(a.name), lower(b.name)) >= ${threshold}
+      -- D-276: a customer without a name shows a masked number, which is not a name to match.
+      and ((a.name_given and b.name_given and similarity(lower(a.name), lower(b.name)) >= ${threshold})
         or (a.email is not null and lower(a.email) = lower(b.email)))
     where a.is_active and b.is_active and a.merged_into_id is null and b.merged_into_id is null
     order by score desc, a.id
