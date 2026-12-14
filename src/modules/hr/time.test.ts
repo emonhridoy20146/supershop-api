@@ -238,7 +238,9 @@ describe("rosters and attendance (HRM-03, HRM-04, HRM-13, INT-07)", () => {
 describe("leave and holidays (HRM-05)", () => {
   it("requests, checks balance and overlap, decides and cancels", async () => {
     const { owner, branch, rahima } = await world();
-    const year = 2026;
+    // A year with 2026's calendar, far enough ahead that every leave is still in the future
+    // (the approver may cancel only before leave starts).
+    const year = 2037;
     const annual = newId();
     await post(owner.headers, "/leave-types", {
       id: annual,
@@ -248,7 +250,7 @@ describe("leave and holidays (HRM-05)", () => {
     }).expect(201);
     await post(owner.headers, "/holidays", {
       id: newId(),
-      date: "2026-12-16",
+      date: "2037-12-16",
       name: "Victory Day",
     }).expect(201);
     expect((await get(rahima.headers, `/holidays?year=${year}`)).body.data).toHaveLength(1);
@@ -256,23 +258,23 @@ describe("leave and holidays (HRM-05)", () => {
     const ask = (body: object) =>
       post(rahima.headers, "/leave", { id: newId(), leaveTypeId: annual, ...body });
     const first = await ask({
-      fromDate: "2026-12-15",
-      toDate: "2026-12-17",
+      fromDate: "2037-12-15",
+      toDate: "2037-12-17",
       reason: "Family visit",
     });
     expect(first.status, JSON.stringify(first.body)).toBe(201);
     expect(first.body.data).toMatchObject({ days: 2, status: "requested" });
     expect(
-      (await ask({ fromDate: "2026-12-17", toDate: "2026-12-18" })).body.error.details.rule,
+      (await ask({ fromDate: "2037-12-17", toDate: "2037-12-18" })).body.error.details.rule,
     ).toBe("LEAVE_OVERLAP");
-    expect((await ask({ fromDate: "2026-12-20", toDate: "2027-01-02" })).status).toBe(400);
-    const tooMuch = await ask({ fromDate: "2026-12-18", toDate: "2026-12-30" });
+    expect((await ask({ fromDate: "2037-12-20", toDate: "2038-01-02" })).status).toBe(400);
+    const tooMuch = await ask({ fromDate: "2037-12-18", toDate: "2037-12-30" });
     expect(tooMuch.body.error.details).toMatchObject({
       rule: "LEAVE_BALANCE",
       availableDays: 12,
       requestedDays: 13,
     });
-    const half = await ask({ fromDate: "2026-12-31", toDate: "2026-12-31", halfDay: true });
+    const half = await ask({ fromDate: "2037-12-31", toDate: "2037-12-31", halfDay: true });
     expect(half.body.data.days).toBe(0.5);
 
     expect(
