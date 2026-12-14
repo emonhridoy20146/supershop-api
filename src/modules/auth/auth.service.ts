@@ -122,13 +122,15 @@ export async function buildMe(
   if (!user || !session)
     throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
   const access = await loadAccess(user, database);
-  const [branches, business, customer, impersonation, ownerMayApproveOwn] = await Promise.all([
-    authRepository.activeBranchesOf(database, access.branchIds),
-    businessSummary(),
-    user.customerId ? findCustomer(database, user.customerId) : undefined,
-    bannerOf(sessionId),
-    access.isOwner ? getSetting("security.ownerMayApproveOwn", undefined, database) : false,
-  ]);
+  const [branches, business, customer, impersonation, ownerMayApproveOwn, smallTeamMode] =
+    await Promise.all([
+      authRepository.activeBranchesOf(database, access.branchIds),
+      businessSummary(),
+      user.customerId ? findCustomer(database, user.customerId) : undefined,
+      bannerOf(sessionId),
+      access.isOwner ? getSetting("security.ownerMayApproveOwn", undefined, database) : false,
+      user.type === "staff" ? getSetting("security.smallTeamMode", undefined, database) : false,
+    ]);
   return {
     user: {
       id: user.id,
@@ -147,8 +149,9 @@ export async function buildMe(
     roles: access.roles,
     permissions: [...access.permissions].sort(),
     isOwner: access.isOwner,
-    // D-272: the owner in person (never while someone views as them).
-    mayApproveOwn: access.isOwner && impersonation === null && ownerMayApproveOwn,
+    // D-272/D-273: the owner in person, or anyone in small-team mode (never while viewed as).
+    mayApproveOwn:
+      impersonation === null && ((access.isOwner && ownerMayApproveOwn) || smallTeamMode),
     branches,
     session: {
       id: session.id,

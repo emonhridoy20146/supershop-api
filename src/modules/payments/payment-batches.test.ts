@@ -2,7 +2,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { newId } from "../../lib/ids";
 import { app, scene, supplierBalance, type Headers } from "../purchasing/test-support";
-import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
   request(app).post(`/api/v1${path}`).set(headers).send(body);
@@ -88,8 +88,8 @@ describe("supplier payment batches (PAY-08, PAY-09)", () => {
     expect(batch.byRail.rtgs).toEqual({ count: 1, amountPaisa: 15_000_000 });
 
     // Approval is someone else's; nothing is paid before the export.
-    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
-    await setOwnerMayApproveOwn(owner.headers, false);
+    // D-272/D-273: with both exemptions off, every maker (the owner too) needs a second person.
+    await requireSecondPerson(owner.headers);
     expect(
       (await post(headers, `/payment-batches/${batchId}/approve`)).body.error.details.rule,
     ).toBe("SELF_APPROVAL");

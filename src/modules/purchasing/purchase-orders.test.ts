@@ -19,7 +19,7 @@ import {
   scene,
   staff,
 } from "./test-support";
-import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const URL = "/api/v1/purchase-orders";
 
@@ -166,8 +166,8 @@ describe("purchase order approval and status (PUR-03, docs/06 §12a)", () => {
     const { owner, approver, branch, body } = await twoLineOrder();
     await api.createOrder(owner.headers, body);
 
-    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
-    await setOwnerMayApproveOwn(owner.headers, false);
+    // D-272/D-273: with both exemptions off, every maker (the owner too) needs a second person.
+    await requireSecondPerson(owner.headers);
     const self = await api.approveOrder(owner.headers, body.id);
     expect(self.status).toBe(422);
     expect(self.body.error.details.rule).toBe("SELF_APPROVAL");

@@ -9,6 +9,7 @@ import { buildProduct, buildSession, buildUser } from "../../test/builders";
 import { cookieHeaders } from "../../test/http";
 import { applyDue } from "./price-changes.service";
 import { systemContext } from "../../lib/request-context";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const app = createApp();
 const HOUR_MS = 60 * 60 * 1000;
@@ -33,6 +34,8 @@ describe("price change maker-checker (AUTH-16, D-188)", () => {
     const maker = await actor({ roles: ["manager"] });
     const checker = await actor({ roles: ["owner"] });
     const cashier = await actor({ roles: ["cashier"] });
+    // D-272/D-273: with both exemptions off, every maker needs a second person.
+    await requireSecondPerson(checker.headers);
     const { variant } = await buildProduct(db, {
       variant: { mrpPaisa: 12_000, pricePaisa: 10_000 },
     });

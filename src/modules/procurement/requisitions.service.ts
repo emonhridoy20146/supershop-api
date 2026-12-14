@@ -18,7 +18,7 @@ import {
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx, type Tx } from "../../db/client";
-import { AppError, conflictError, forbidden, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
@@ -38,6 +38,7 @@ import { checkLineVariants, supplierRefs, userRefs } from "../purchasing/common"
 import * as purchaseOrders from "../purchasing/purchase-orders.service";
 import * as repository from "./procurement.repository";
 import type { RequisitionRow } from "./procurement.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 type ListQuery = z.output<typeof requisitionListQuerySchema>;
 
@@ -282,9 +283,14 @@ export async function approve(
     const row = await lockVisible(tx, context, id);
     if (row.status !== "submitted")
       throw invalidState("Only a sent requisition can be approved", row.status);
-    if (row.requestedBy === context.actor.id) {
-      throw forbidden("Someone other than the requester approves a requisition");
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [row.requestedBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "Someone other than the requester approves a requisition",
+      entityType: "requisition",
+      entityId: id,
+      branchId: row.branchId,
+    });
     const items = await repository.requisitionItemsOf(tx, [id]);
     const given = new Map(body.lines.map((line) => [line.itemId, line.approvedMilli]));
     for (const [index, line] of body.lines.entries()) {

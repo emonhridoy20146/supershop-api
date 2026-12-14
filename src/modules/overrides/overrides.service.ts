@@ -23,6 +23,7 @@ import { resolveBranchId } from "../inventory/scope";
 import { loadAccess } from "../users/access.service";
 import * as usersRepository from "../users/users.repository";
 import { SUPERVISOR_CARD_PURPOSE } from "../users/users.service";
+import { recordSelfApproval, selfApprovalBasis } from "../workflow/self-approval";
 import * as overridesRepository from "./overrides.repository";
 import type { OverrideRow } from "./overrides.repository";
 
@@ -173,6 +174,17 @@ export async function create(
       after: { type: body.type, approvedBy: approver.id, method, details: body.details },
       reason: body.reason,
     });
+    // D-273: a cashier who holds the permission approving their own sale is recorded as such.
+    if (approver.id === context.actor.id) {
+      await recordSelfApproval(tx, context, {
+        basis: (await selfApprovalBasis(context.actor, tx)) ?? "own_permission",
+        rule: BUSINESS_RULES.OVERRIDE_REFUSED,
+        entityType: "override",
+        entityId: body.id,
+        branchId,
+        extra: { type: body.type, method },
+      });
+    }
   });
   return { override: await toDto(body.id), created: true };
 }
@@ -242,6 +254,16 @@ export async function recordOffline(
       },
       reason: body.reason,
     });
+    if (approver.id === context.actor.id) {
+      await recordSelfApproval(tx, context, {
+        basis: (await selfApprovalBasis(context.actor, tx)) ?? "own_permission",
+        rule: BUSINESS_RULES.OVERRIDE_REFUSED,
+        entityType: "override",
+        entityId: body.id,
+        branchId,
+        extra: { type: body.type, method: body.method, offline: true },
+      });
+    }
   });
   return { override: await toDto(body.id), allowed };
 }

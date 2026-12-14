@@ -16,6 +16,7 @@ import {
   type Headers,
 } from "./doc-test-helpers";
 import { insertTestVariant } from "./test-helpers";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const app = createApp();
 
@@ -120,7 +121,9 @@ describe("starting a count (INV-06)", () => {
   });
 
   it("is posted by someone other than the person who started it (D-159, Q-P2e)", async () => {
-    const { manager } = await stocked();
+    const { manager, owner } = await stocked();
+    // D-272/D-273: with both exemptions off, every maker needs a second person.
+    await requireSecondPerson(owner.headers);
     const created = await start(manager.headers, { type: "full" });
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;

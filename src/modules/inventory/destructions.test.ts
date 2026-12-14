@@ -15,6 +15,7 @@ import {
   type Headers,
 } from "./doc-test-helpers";
 import { insertTestVariant } from "./test-helpers";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const app = createApp();
 const URL = "/api/v1/destructions";
@@ -29,6 +30,8 @@ function record(headers: Headers, body: object, id = newId()) {
 describe("destruction register (INV-12)", () => {
   it("records, approves by a second person and takes expired stock out at average cost", async () => {
     const { owner, manager, keeper, branch, location } = await branchScene();
+    // D-272/D-273: with both exemptions off, every maker needs a second person.
+    await requireSecondPerson(owner.headers);
     const second = await actor({ roles: ["manager"], branchIds: [branch.id] }, branch.id);
     const milk = await insertTestVariant(db, { trackExpiry: true, name: "Milk 1 L" });
     await openStock(app, owner.headers, [

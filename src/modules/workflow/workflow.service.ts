@@ -56,7 +56,7 @@ import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/s
 import { notify } from "../notifications/notify";
 import { userRefs } from "../purchasing/common";
 import * as repository from "./workflow.repository";
-import { mayApproveOwn } from "./self-approval";
+import { mayApproveOwn, recordSelfApproval, selfApprovalBasis } from "./self-approval";
 import type { ApprovalRequestRow, ApprovalRuleRow, PersonAccess } from "./workflow.repository";
 
 const HOUR_MS = 3_600_000;
@@ -246,6 +246,28 @@ function levelOf(request: ApprovalRequestRow): ApprovalLevel | null {
   return level ? approvalLevelSchema.parse(level) : null;
 }
 
+/**
+ * D-273: true when nobody but the owner can decide the request's current level in their own
+ * right (the approver role has no active holder at the branch), so the owner approves it.
+ */
+async function ownerApprovesLevel(database: DbOrTx, request: ApprovalRequestRow): Promise<boolean> {
+  const level = levelOf(request);
+  if (!level || request.status !== "pending") return false;
+  const roleIds = request.escalated
+    ? [...level.approverRoleIds, ...level.escalateToRoleIds]
+    : level.approverRoleIds;
+  const candidates = [
+    ...(await repository.holdersOfRoles(database, roleIds)),
+    ...level.approverUserIds,
+  ];
+  const access = await repository.accessOf(database, candidates);
+  return ![...access.values()].some(
+    (person) =>
+      !person.roleKeys.includes("owner") &&
+      qualifies(person, level, request.escalated, request.branchId),
+  );
+}
+
 /** May this person approve the level in their own right? */
 function qualifies(
   access: PersonAccess | undefined,
@@ -357,7 +379,10 @@ async function notifyLevel(
   const link = `/approvals/requests/${request.id}`;
   const key = `${request.id}:${String(request.currentLevel)}:${escalation ? "e" : "n"}`;
   const data = { requestId: request.id, docType: request.docType, refId: request.refId };
-  for (const role of roles) {
+  // D-273: a level whose role nobody holds goes to the owner instead of waiting forever.
+  const toOwner =
+    !roles.some((role) => role.key === "owner") && (await ownerApprovesLevel(database, request));
+  for (const role of toOwner ? [...roles, { key: "owner" }] : roles) {
     await notify(database, {
       audience: { roleKey: role.key },
       branchId: request.branchId,
@@ -536,20 +561,15 @@ export async function gate(
   const selfAllowed = own && (await mayApproveOwn(context.actor, tx));
   const outcome = await deciderFor(tx, context.actor.id, request, steps, excluded, selfAllowed);
   if ("refused" in outcome) throw outcome.refused;
-  if (own && outcome.decider.onBehalfOf === null) {
-    await audit.record(tx, context, {
-      action: "approval.self",
+  const basis = own ? await selfApprovalBasis(context.actor, tx) : null;
+  if (basis !== null && outcome.decider.onBehalfOf === null) {
+    await recordSelfApproval(tx, context, {
+      basis,
+      rule: BUSINESS_RULES.SELF_APPROVAL,
       entityType: "approval_request",
       entityId: request.id,
       branchId: request.branchId,
-      after: {
-        rule: BUSINESS_RULES.SELF_APPROVAL,
-        setting: "security.ownerMayApproveOwn",
-        docType: request.docType,
-        refId: request.refId,
-        level: request.currentLevel,
-      },
-      reason: "Approved by its own maker, the owner (D-272)",
+      extra: { docType: request.docType, refId: request.refId, level: request.currentLevel },
     });
   }
   const level = request.currentLevel ?? 1;
@@ -685,6 +705,7 @@ async function requestDtos(
       can(context.actor.permissions, WORKFLOW_DOC_PERMISSIONS[row.docType]) &&
       "decider" in
         (await deciderFor(db, context.actor.id, row, mine, row.excludedUserIds, selfAllowed));
+    const ownerOnly = await ownerApprovesLevel(db, row);
     result.push({
       id: row.id,
       docType: row.docType,
@@ -724,6 +745,7 @@ async function requestDtos(
       requestedAt: row.requestedAt.toISOString(),
       decidedAt: row.decidedAt?.toISOString() ?? null,
       canDecide,
+      ownerApprovesLevel: ownerOnly,
     });
   }
   return result;

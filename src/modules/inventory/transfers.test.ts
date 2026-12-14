@@ -16,6 +16,7 @@ import {
   type Headers,
 } from "./doc-test-helpers";
 import { insertTestVariant } from "./test-helpers";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const app = createApp();
 
@@ -521,6 +522,8 @@ describe("a transfer received short", () => {
 
   it("keeps the units on the receiver's books when the loss is rejected", async () => {
     const { a, b } = await twoBranches();
+    // D-272/D-273: with both exemptions off, every maker needs a second person.
+    await requireSecondPerson(a.owner.headers);
     const { variantId } = await insertTestVariant(db);
     await openStock(app, a.owner.headers, [{ variantId, qtyMilli: 5000, unitCostPaisa: 1000 }]);
     const created = await requestTransfer(a.keeper.headers, a.branch.id, b.branch.id, [

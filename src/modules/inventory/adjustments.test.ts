@@ -17,7 +17,7 @@ import {
   type Headers,
 } from "./doc-test-helpers";
 import { insertTestVariant } from "./test-helpers";
-import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const app = createApp();
 
@@ -248,8 +248,8 @@ describe("submission, approval and posting", () => {
     expect(await movementsOf("adjustment", id)).toHaveLength(0);
 
     // The owner wrote it, the keeper submitted it: neither may approve.
-    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
-    await setOwnerMayApproveOwn(owner.headers, false);
+    // D-272/D-273: with both exemptions off, every maker (the owner too) needs a second person.
+    await requireSecondPerson(owner.headers);
     const byOwner = await act(id, "approve", owner.headers);
     expect(byOwner.status).toBe(422);
     expect(byOwner.body.error.details.rule).toBe("SELF_APPROVAL");

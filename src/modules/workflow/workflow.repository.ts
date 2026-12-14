@@ -10,6 +10,7 @@ import {
   branches,
   delegations,
   roles,
+  userRoles,
   users,
 } from "../../db/schema";
 import { loadAccess } from "../users/access.service";
@@ -422,4 +423,17 @@ export async function selfApprovals(database: DbOrTx, filter: SelfApprovalFilter
       .where(where),
   ]);
   return { rows, total: count?.total ?? 0 };
+}
+
+/** D-273: staff who hold any of these roles (candidates for a level), active or not. */
+export async function holdersOfRoles(
+  database: DbOrTx,
+  roleIds: readonly string[],
+): Promise<string[]> {
+  if (roleIds.length === 0) return [];
+  const rows = await database
+    .selectDistinct({ userId: userRoles.userId })
+    .from(userRoles)
+    .where(inArray(userRoles.roleId, [...roleIds]));
+  return rows.map((row) => row.userId);
 }

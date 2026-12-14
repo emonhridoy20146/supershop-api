@@ -11,6 +11,7 @@ import { expectPgError, withRollback } from "../../test/db";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { actor, app, scene, type Headers } from "../purchasing/test-support";
 import { escalateDue } from "./workflow.service";
+import { requireSecondPerson } from "../../test/owner-self-approval";
 
 const get = (headers: Headers, path: string) => request(app).get(`/api/v1${path}`).set(headers);
 const post = (headers: Headers, path: string, body: object = {}) =>
@@ -30,6 +31,8 @@ async function workflowScene(options: { escalateAfterHours?: number } = {}) {
   const { branch, owner } = base;
   // Tests of one file share the database: earlier scenes' rules step aside.
   await db.update(approvalRules).set({ isActive: false });
+  // These tests prove full segregation of duties (D-272/D-273 exemptions off).
+  await requireSecondPerson(owner.headers);
   const buyerRole = await buildRole(db, {
     permissions: ["po.view", "po.create", "po.approve", "supplier.view", "approval.view"],
   });
