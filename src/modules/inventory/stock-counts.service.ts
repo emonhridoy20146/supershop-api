@@ -52,6 +52,7 @@ import {
 import * as countsRepository from "./stock-counts.repository";
 import type { StockCountItemRow, StockCountRow } from "./stock-counts.repository";
 import * as ledger from "./stock-ledger.service";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 const variance = (item: { expectedMilli: number; countedMilli: number | null }): number | null =>
   item.countedMilli === null ? null : item.countedMilli - item.expectedMilli;
@@ -545,11 +546,15 @@ export async function post(
     const count = await lockVisible(tx, context, id);
     assertStatus(count, ["review"], "Review the count before posting it");
     // D-159 (Q-P2e, docs/07 §12a): the person who started a count never posts it.
-    if (count.createdBy !== null && count.createdBy === context.actor.id) {
-      throw ruleError(BUSINESS_RULES.SELF_APPROVAL, "Someone else posts the count you started", {
-        startedBy: count.createdBy,
-      });
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [count.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "Someone else posts the count you started",
+      details: { startedBy: count.createdBy },
+      entityType: "stock_count",
+      entityId: id,
+      branchId: count.branchId,
+    });
     const businessDate = today();
     await ledger.assertPeriodOpen(tx, businessDate);
     if (uncounted === "zero") await countsRepository.zeroUncounted(tx, id, context.actor.id);

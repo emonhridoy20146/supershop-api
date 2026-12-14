@@ -17,6 +17,7 @@ import {
   type Headers,
 } from "./doc-test-helpers";
 import { insertTestVariant } from "./test-helpers";
+import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
 
 const app = createApp();
 
@@ -217,7 +218,7 @@ describe("submission, approval and posting", () => {
     await expectLevelsMatchMovements(variantId);
   });
 
-  it("waits for a second person above the threshold; the creator can never approve, the owner included", async () => {
+  it("waits for a second person above the threshold; the creator never approves (the owner only when allowed)", async () => {
     const { keeper, manager, owner, branch, variantId } = await stocked();
     // Default threshold ৳5,000: exactly ৳5,000 posts at once, one piece more waits.
     const atLimit = await draft(keeper.headers, "damage", [{ variantId, qtyMilli: -5000 }]);
@@ -247,6 +248,8 @@ describe("submission, approval and posting", () => {
     expect(await movementsOf("adjustment", id)).toHaveLength(0);
 
     // The owner wrote it, the keeper submitted it: neither may approve.
+    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
+    await setOwnerMayApproveOwn(owner.headers, false);
     const byOwner = await act(id, "approve", owner.headers);
     expect(byOwner.status).toBe(422);
     expect(byOwner.body.error.details.rule).toBe("SELF_APPROVAL");

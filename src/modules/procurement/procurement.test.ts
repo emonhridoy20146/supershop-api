@@ -7,6 +7,7 @@ import { newId } from "../../lib/ids";
 import { buildBranch, buildSupplier } from "../../test/builders";
 import { insertTestVariant } from "../inventory/test-helpers";
 import { app, scene, staff, type Headers } from "../purchasing/test-support";
+import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
   request(app).post(`/api/v1${path}`).set(headers).send(body);
@@ -232,6 +233,8 @@ describe("supplier price lists (SRM-11)", () => {
     const sent = await post(owner.headers, `/supplier-price-lists/${id}/submit`);
     expect(sent.body.data).toMatchObject({ status: "submitted", increases: 1, decreases: 0 });
     expect(sent.body.data.lines[0]).toMatchObject({ previousCostPaisa: 10_000, changeBp: 2000 });
+    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
+    await setOwnerMayApproveOwn(owner.headers, false);
     const self = await post(owner.headers, `/supplier-price-lists/${id}/approve`, {});
     expect(self.body.error.details.rule).toBe("SAME_PREPARER");
     const approved = await post(approver.headers, `/supplier-price-lists/${id}/approve`, {

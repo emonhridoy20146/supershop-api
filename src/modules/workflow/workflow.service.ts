@@ -18,6 +18,8 @@ import {
   BUSINESS_RULES,
   CONFLICT_REASONS,
   WORKFLOW_DOC_PERMISSIONS,
+  addBusinessDays,
+  businessDateStart,
   WORKFLOW_DOC_TYPE_LABELS,
   approvalConditionsSchema,
   approvalLevelSchema,
@@ -30,6 +32,8 @@ import {
   type ApprovalRequestDto,
   type ApprovalRuleDto,
   type DelegationDto,
+  type SelfApprovalDto,
+  type SelfApprovalListQuery,
   type SodConflictDto,
   type WorkflowDocType,
   type approvalRequestListQuerySchema,
@@ -52,6 +56,7 @@ import { assertBranchInScope, branchRefs, isBranchVisible } from "../inventory/s
 import { notify } from "../notifications/notify";
 import { userRefs } from "../purchasing/common";
 import * as repository from "./workflow.repository";
+import { mayApproveOwn } from "./self-approval";
 import type { ApprovalRequestRow, ApprovalRuleRow, PersonAccess } from "./workflow.repository";
 
 const HOUR_MS = 3_600_000;
@@ -276,7 +281,8 @@ function usedBy(steps: readonly repository.ApprovalStepRow[]): Set<string> {
 
 /**
  * How the user may decide the request's current level, or why not. Excluded users (the creator)
- * never decide, not even for someone else.
+ * never decide, not even for someone else; `selfAllowed` (D-272: the owner, when the setting
+ * allows) lets the user decide their own document in person, never through a delegation.
  */
 async function deciderFor(
   database: DbOrTx,
@@ -284,6 +290,7 @@ async function deciderFor(
   request: ApprovalRequestRow,
   steps: readonly repository.ApprovalStepRow[],
   excluded: readonly string[],
+  selfAllowed = false,
 ): Promise<{ decider: Decider } | { refused: AppError }> {
   const level = levelOf(request);
   if (!level || request.status !== "pending") {
@@ -291,7 +298,7 @@ async function deciderFor(
       refused: ruleError(BUSINESS_RULES.APPROVAL_STATE, "This approval is no longer pending"),
     };
   }
-  if (excluded.includes(userId)) {
+  if (excluded.includes(userId) && !selfAllowed) {
     return {
       refused: ruleError(
         BUSINESS_RULES.SELF_APPROVAL,
@@ -524,10 +531,27 @@ export async function gate(
   const request = await sync(tx, context, input);
   if (!request) return { complete: true, requestId: null };
   const steps = await repository.stepsOf(tx, [request.id]);
-  const outcome = await deciderFor(tx, context.actor.id, request, steps, [
-    ...new Set([...request.excludedUserIds, ...input.excludedUserIds]),
-  ]);
+  const excluded = [...new Set([...request.excludedUserIds, ...input.excludedUserIds])];
+  const own = excluded.includes(context.actor.id);
+  const selfAllowed = own && (await mayApproveOwn(context.actor, tx));
+  const outcome = await deciderFor(tx, context.actor.id, request, steps, excluded, selfAllowed);
   if ("refused" in outcome) throw outcome.refused;
+  if (own && outcome.decider.onBehalfOf === null) {
+    await audit.record(tx, context, {
+      action: "approval.self",
+      entityType: "approval_request",
+      entityId: request.id,
+      branchId: request.branchId,
+      after: {
+        rule: BUSINESS_RULES.SELF_APPROVAL,
+        setting: "security.ownerMayApproveOwn",
+        docType: request.docType,
+        refId: request.refId,
+        level: request.currentLevel,
+      },
+      reason: "Approved by its own maker, the owner (D-272)",
+    });
+  }
   const level = request.currentLevel ?? 1;
   const now = new Date();
   await repository.insertStep(tx, {
@@ -647,6 +671,7 @@ async function requestDtos(
       rows.map((row) => row.branchId),
     ),
   ]);
+  const selfAllowed = await mayApproveOwn(context.actor);
   const result: ApprovalRequestDto[] = [];
   for (const row of rows) {
     const mine = steps.filter((step) => step.requestId === row.id);
@@ -658,7 +683,8 @@ async function requestDtos(
     const canDecide =
       row.status === "pending" &&
       can(context.actor.permissions, WORKFLOW_DOC_PERMISSIONS[row.docType]) &&
-      "decider" in (await deciderFor(db, context.actor.id, row, mine, row.excludedUserIds));
+      "decider" in
+        (await deciderFor(db, context.actor.id, row, mine, row.excludedUserIds, selfAllowed));
     result.push({
       id: row.id,
       docType: row.docType,
@@ -790,7 +816,14 @@ export async function assertCanReject(
   request: ApprovalRequestRow,
 ): Promise<void> {
   const steps = await repository.stepsOf(db, [request.id]);
-  const outcome = await deciderFor(db, context.actor.id, request, steps, request.excludedUserIds);
+  const outcome = await deciderFor(
+    db,
+    context.actor.id,
+    request,
+    steps,
+    request.excludedUserIds,
+    await mayApproveOwn(context.actor),
+  );
   if ("refused" in outcome) throw outcome.refused;
 }
 
@@ -986,6 +1019,33 @@ export async function cancelDelegation(context: AuthedContext, id: string): Prom
 }
 
 // Segregation of duties --------------------------------------------------------------------------
+
+/** D-272: the owner's approvals of documents they created, for review beside the conflicts. */
+export async function selfApprovals(
+  query: SelfApprovalListQuery,
+): Promise<{ rows: SelfApprovalDto[]; total: number }> {
+  const { rows, total } = await repository.selfApprovals(db, {
+    from: query.from ? businessDateStart(query.from) : null,
+    before: query.to ? businessDateStart(addBusinessDays(query.to, 1)) : null,
+    page: query.page,
+    pageSize: query.pageSize,
+  });
+  return {
+    total,
+    rows: rows.map((row) => {
+      const after = (row.after ?? {}) as { rule?: unknown };
+      return {
+        id: row.id,
+        at: row.at.toISOString(),
+        user: { id: row.actorId ?? "", name: row.actorName ?? "Unknown" },
+        branch: row.branchId && row.branchCode ? { id: row.branchId, code: row.branchCode } : null,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        rule: typeof after.rule === "string" ? after.rule : BUSINESS_RULES.SELF_APPROVAL,
+      };
+    }),
+  };
+}
 
 /** WFL-04: active staff (owners aside) whose roles together hold a conflicting pair. */
 export async function sodReport(): Promise<SodConflictDto[]> {

@@ -16,7 +16,7 @@ import {
   type DestructionReason,
 } from "@supershop/shared";
 import { db, type Tx } from "../../db/client";
-import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import { stockValueLines } from "../accounting/document-postings";
@@ -59,6 +59,7 @@ import {
 } from "./scope";
 import * as serials from "../warehouse/serials.service";
 import * as ledger from "./stock-ledger.service";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 const OWNER_TYPE = "destruction";
 
@@ -429,12 +430,14 @@ export async function approve(
   await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertDraft(current, "approved");
-    if (current.createdBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.SELF_APPROVAL,
-        "You recorded this destruction; someone else must approve it",
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [current.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "You recorded this destruction; someone else must approve it",
+      entityType: "destruction",
+      entityId: id,
+      branchId: current.branchId,
+    });
     const items = await destructionsRepository.itemsOf(tx, [id]);
     const businessDate = today();
     await ledger.lockVariants(

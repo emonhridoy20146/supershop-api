@@ -58,6 +58,7 @@ import * as repository from "./payroll.repository";
 import type { AdvanceRow, PayrollRunRow, PayslipLineRow, PayslipRow } from "./payroll.repository";
 import * as timeRepository from "./time.repository";
 import { sellerIdentity } from "../org/seller-identity";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -632,9 +633,14 @@ export function sumOf(
 export async function approveRun(context: AuthedContext, id: string): Promise<PayrollRunDto> {
   await db.transaction(async (tx) => {
     const run = await draftRun(tx, context, id);
-    if (run.createdBy === context.actor.id) {
-      throw ruleError(BUSINESS_RULES.SELF_APPROVAL, "Someone else approves the run you prepared");
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [run.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "Someone else approves the run you prepared",
+      entityType: "payroll_run",
+      entityId: id,
+      branchId: run.branchId,
+    });
     const slips = await repository.payslipsOfRuns(tx, [id]);
     if (slips.length === 0) throw state("The run has no payslips");
     const lines = await repository.linesOfPayslips(

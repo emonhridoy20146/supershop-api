@@ -40,6 +40,7 @@ function toDto(
     description: definition.description,
     group: definition.group,
     branchOverride: definition.branchOverride,
+    ownerOnly: definition.ownerOnly === true,
     value,
     source,
     globalValue: global ? global.value : definition.defaultValue,
@@ -219,6 +220,10 @@ export async function update(
 ): Promise<SettingDto> {
   const key = assertKey(rawKey);
   const definition = settingDefinition(key);
+  // D-272: a control over the owner's own powers is changed by the owner in person only.
+  if (definition.ownerOnly && (!context.actor.isOwner || context.actor.apiKeyId !== undefined)) {
+    throw forbidden("Only the owner can change this setting");
+  }
   const branchId = body.branchId ?? null;
   if (branchId !== null) {
     if (!definition.branchOverride) {

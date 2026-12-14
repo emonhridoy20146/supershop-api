@@ -9,6 +9,7 @@ import {
   idParamSchema,
   milliQty,
   updateApprovalRuleBodySchema,
+  selfApprovalListQuerySchema,
 } from "@supershop/shared";
 import { Router } from "express";
 import { listMeta } from "../../lib/pagination";
@@ -63,6 +64,19 @@ workflowRouter.patch("/rules/:id", manageRules, validate(ruleUpdateSchemas), asy
 workflowRouter.get("/sod-conflicts", manageRules, async (_req, res) => {
   res.json({ data: await workflow.sodReport() });
 });
+
+// D-272: the owner's self-approvals, reviewed beside the duty conflicts.
+const selfApprovalSchemas = { query: selfApprovalListQuerySchema };
+workflowRouter.get(
+  "/self-approvals",
+  manageRules,
+  validate(selfApprovalSchemas),
+  async (req, res) => {
+    const { query } = input(req, selfApprovalSchemas);
+    const { rows, total } = await workflow.selfApprovals(query);
+    res.json({ data: rows, meta: listMeta(query, total) });
+  },
+);
 
 // Requests (the inbox)
 

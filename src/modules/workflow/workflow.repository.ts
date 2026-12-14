@@ -6,6 +6,8 @@ import {
   approvalRequests,
   approvalRules,
   approvalSteps,
+  auditLog,
+  branches,
   delegations,
   roles,
   users,
@@ -375,4 +377,49 @@ export async function activeStaffPermissions(
     roleKey: row.role_key,
     permission: row.permission,
   }));
+}
+
+// Self-approvals (D-272) ------------------------------------------------------------------------
+
+export interface SelfApprovalFilter {
+  readonly from: Date | null;
+  /** Exclusive. */
+  readonly before: Date | null;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+/** `approval.self` audit rows, newest first, with who approved and where. */
+export async function selfApprovals(database: DbOrTx, filter: SelfApprovalFilter) {
+  const where = and(
+    eq(auditLog.action, "approval.self"),
+    filter.from ? gte(auditLog.at, filter.from) : undefined,
+    filter.before ? sql`${auditLog.at} < ${filter.before}` : undefined,
+  );
+  const [rows, [count]] = await Promise.all([
+    database
+      .select({
+        id: auditLog.id,
+        at: auditLog.at,
+        actorId: auditLog.actorId,
+        actorName: users.name,
+        branchId: auditLog.branchId,
+        branchCode: branches.code,
+        entityType: auditLog.entityType,
+        entityId: auditLog.entityId,
+        after: auditLog.after,
+      })
+      .from(auditLog)
+      .leftJoin(users, eq(users.id, auditLog.actorId))
+      .leftJoin(branches, eq(branches.id, auditLog.branchId))
+      .where(where)
+      .orderBy(sql`${auditLog.at} desc`, sql`${auditLog.seq} desc`)
+      .limit(filter.pageSize)
+      .offset((filter.page - 1) * filter.pageSize),
+    database
+      .select({ total: sql<number>`count(*)::int` })
+      .from(auditLog)
+      .where(where),
+  ]);
+  return { rows, total: count?.total ?? 0 };
 }

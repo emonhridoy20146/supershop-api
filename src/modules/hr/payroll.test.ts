@@ -15,6 +15,7 @@ import { db } from "../../db/client";
 import { newId } from "../../lib/ids";
 import { uniqueBranchCode } from "../../test/builders";
 import { app, scene, staff, type Headers } from "../purchasing/test-support";
+import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
 
 const post = (headers: Headers, path: string, body: object = {}) =>
   request(app).post(`/api/v1${path}`).set(headers).send(body);
@@ -291,6 +292,8 @@ describe("payroll (HRM-06, HRM-07, HRM-08, HRM-16)", () => {
     expect(again.body.data.netPaisa).toBe(rahimaGross - 225_000 + jamalBasic + 50_000);
 
     // The preparer does not approve; someone else does, and it posts.
+    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
+    await setOwnerMayApproveOwn(owner.headers, false);
     const self = await post(owner.headers, `/payroll-runs/${runId}/approve`);
     expect(self.body.error.details.rule).toBe("SELF_APPROVAL");
     const approved = await post(approver.headers, `/payroll-runs/${runId}/approve`);
@@ -548,6 +551,8 @@ describe("payroll (HRM-06, HRM-07, HRM-08, HRM-16)", () => {
       ).status,
     ).toBe(400);
 
+    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
+    await setOwnerMayApproveOwn(owner.headers, false);
     expect(
       (await post(owner.headers, `/final-settlements/${id}/approve`)).body.error.details.rule,
     ).toBe("SELF_APPROVAL");

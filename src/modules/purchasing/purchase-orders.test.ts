@@ -19,6 +19,7 @@ import {
   scene,
   staff,
 } from "./test-support";
+import { setOwnerMayApproveOwn } from "../../test/owner-self-approval";
 
 const URL = "/api/v1/purchase-orders";
 
@@ -161,10 +162,12 @@ describe("purchase order drafts (PUR-03)", () => {
 });
 
 describe("purchase order approval and status (PUR-03, docs/06 §12a)", () => {
-  it("is never approved by its creator, the owner included; the number is issued at approval", async () => {
+  it("is never approved by its creator (the owner only when allowed); the number is issued at approval", async () => {
     const { owner, approver, branch, body } = await twoLineOrder();
     await api.createOrder(owner.headers, body);
 
+    // D-272: with the owner's exemption switched off, the owner is a maker like anyone else.
+    await setOwnerMayApproveOwn(owner.headers, false);
     const self = await api.approveOrder(owner.headers, body.id);
     expect(self.status).toBe(422);
     expect(self.body.error.details.rule).toBe("SELF_APPROVAL");

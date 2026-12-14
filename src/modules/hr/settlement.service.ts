@@ -49,6 +49,7 @@ import * as repository from "./payroll.repository";
 import type { SettlementRow } from "./payroll.repository";
 import { balances } from "./time.service";
 import * as timeRepository from "./time.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -419,12 +420,14 @@ export async function approve(context: AuthedContext, id: string): Promise<Final
   await db.transaction(async (tx) => {
     const row = await lockVisible(tx, context, id);
     if (row.status !== "draft") throw wrongState(row, "draft");
-    if (row.createdBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.SELF_APPROVAL,
-        "Someone else approves the settlement you prepared",
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [row.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "Someone else approves the settlement you prepared",
+      entityType: "final_settlement",
+      entityId: id,
+      branchId: row.branchId,
+    });
     const employee = await hrRepository.lockEmployee(tx, row.employeeId);
     if (!employee) throw notFound("Employee");
     if (employee.status === "separated") throw blocked(`${employee.name} has already left`);

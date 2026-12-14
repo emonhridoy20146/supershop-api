@@ -19,7 +19,7 @@ import {
 } from "@supershop/shared";
 import type { z } from "zod";
 import { db, type DbOrTx } from "../../db/client";
-import { AppError, conflictError, notFound, ruleError } from "../../lib/errors";
+import { AppError, conflictError, notFound } from "../../lib/errors";
 import { newId } from "../../lib/ids";
 import type { AuthedContext } from "../../lib/request-context";
 import * as audit from "../audit/audit.service";
@@ -30,6 +30,7 @@ import { checkLineVariants, supplierRefs, userRefs } from "../purchasing/common"
 import { requireActiveSupplier } from "../suppliers/suppliers.service";
 import * as repository from "./procurement.repository";
 import type { PriceListRow } from "./procurement.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 function changeBp(cost: number, previous: number | null): number | null {
   if (previous === null || previous === 0) return null;
@@ -241,12 +242,14 @@ async function decide(
     if (!row) throw notFound("Price list");
     if (row.status !== "submitted")
       throw invalidState("Only a sent price list can be decided", row.status);
-    if (row.createdBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.SAME_PREPARER,
-        "Someone other than its preparer decides a price list",
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [row.createdBy],
+      rule: BUSINESS_RULES.SAME_PREPARER,
+      message: "Someone other than its preparer decides a price list",
+      entityType: "supplier_price_list",
+      entityId: id,
+      branchId: null,
+    });
     if (approve) {
       const items = await repository.priceListItemsOf(tx, [id]);
       await repository.linkSupplierProducts(

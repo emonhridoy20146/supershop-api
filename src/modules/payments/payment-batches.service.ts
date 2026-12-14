@@ -46,6 +46,7 @@ import * as repository from "./payment-batches.repository";
 import type { PaymentBatchRow } from "./payment-batches.repository";
 import * as payments from "./supplier-payments.service";
 import { findPayment, openBills } from "./supplier-payments.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 function invalid(path: string, message: string): AppError {
   return new AppError("VALIDATION_FAILED", "Check the highlighted fields", [{ path, message }]);
@@ -271,9 +272,14 @@ export async function approve(
     const row = await repository.lockBatch(tx, id);
     if (!row || !isBranchVisible(context, row.branchId)) throw notFound("Payment batch");
     if (row.status !== "draft") throw state(row, "draft");
-    if (row.createdBy === context.actor.id) {
-      throw ruleError(BUSINESS_RULES.SELF_APPROVAL, "Someone else approves the batch you prepared");
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [row.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "Someone else approves the batch you prepared",
+      entityType: "payment_batch",
+      entityId: id,
+      branchId: row.branchId,
+    });
     // WFL-01 (D-164): an approval rule may ask for more levels.
     const gated = await workflow.gate(
       tx,

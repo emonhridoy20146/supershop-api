@@ -56,6 +56,7 @@ import * as openToBuy from "./open-to-buy.service";
 import * as ordersRepository from "./purchase-orders.repository";
 import type { PurchaseOrderItemRow, PurchaseOrderRow } from "./purchase-orders.repository";
 import { sellerIdentity } from "../org/seller-identity";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 export interface OrderLineInput {
   readonly variantId: string;
@@ -506,12 +507,14 @@ export async function approve(
     if (current.status !== "draft") {
       throw invalidState("Only a draft purchase order can be approved", current.status);
     }
-    if (current.createdBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.SELF_APPROVAL,
-        "You created this purchase order; someone else must approve it",
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [current.createdBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "You created this purchase order; someone else must approve it",
+      entityType: "purchase_order",
+      entityId: id,
+      branchId: current.branchId,
+    });
     await requireActiveSupplier(tx, current.supplierId);
     const items = await ordersRepository.orderItems(tx, id);
     await checkLineVariants(

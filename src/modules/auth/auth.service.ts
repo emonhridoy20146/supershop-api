@@ -122,10 +122,12 @@ export async function buildMe(
   if (!user || !session)
     throw new AppError("UNAUTHENTICATED", "Your session has ended. Sign in again.");
   const access = await loadAccess(user, database);
-  const [branches, business, customer] = await Promise.all([
+  const [branches, business, customer, impersonation, ownerMayApproveOwn] = await Promise.all([
     authRepository.activeBranchesOf(database, access.branchIds),
     businessSummary(),
     user.customerId ? findCustomer(database, user.customerId) : undefined,
+    bannerOf(sessionId),
+    access.isOwner ? getSetting("security.ownerMayApproveOwn", undefined, database) : false,
   ]);
   return {
     user: {
@@ -145,6 +147,8 @@ export async function buildMe(
     roles: access.roles,
     permissions: [...access.permissions].sort(),
     isOwner: access.isOwner,
+    // D-272: the owner in person (never while someone views as them).
+    mayApproveOwn: access.isOwner && impersonation === null && ownerMayApproveOwn,
     branches,
     session: {
       id: session.id,
@@ -155,7 +159,7 @@ export async function buildMe(
     customer: customer
       ? { id: customer.id, code: customer.code, name: customer.name, phone: customer.phone }
       : null,
-    impersonation: await bannerOf(sessionId),
+    impersonation,
   };
 }
 

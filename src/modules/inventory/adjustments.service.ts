@@ -62,6 +62,7 @@ import {
 import * as serials from "../warehouse/serials.service";
 import * as ledger from "./stock-ledger.service";
 import { documentNumbers } from "./stock.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 const OWNER_TYPE = "adjustment";
 /** Losses that always wait for a second person, whatever they are worth. */
@@ -674,12 +675,14 @@ export async function approve(
   await db.transaction(async (tx) => {
     const current = await lockVisible(tx, context, id);
     assertStatus(current, "pending", "approved");
-    if (current.createdBy === context.actor.id || current.submittedBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.SELF_APPROVAL,
-        "You created this adjustment; someone else must approve it",
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [current.createdBy, current.submittedBy],
+      rule: BUSINESS_RULES.SELF_APPROVAL,
+      message: "You created this adjustment; someone else must approve it",
+      entityType: "adjustment",
+      entityId: id,
+      branchId: current.branchId,
+    });
     const items = await adjustmentsRepository.itemsOf(tx, [id]);
     const gated = await workflow.gate(
       tx,

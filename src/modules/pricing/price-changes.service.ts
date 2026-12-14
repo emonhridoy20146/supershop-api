@@ -24,6 +24,7 @@ import * as priceChangesRepository from "./price-changes.repository";
 import * as groupsRepository from "./price-groups.repository";
 import { assertCompanyWide } from "./price-groups.service";
 import type { PriceChangeRow, PriceChangeView } from "./price-changes.repository";
+import { assertNotOwnDocument } from "../workflow/self-approval";
 
 /**
  * Selling prices (PRC-01, PRC-02). Every change of a base price or of a branch override is a
@@ -575,13 +576,15 @@ export async function approve(context: AuthedContext, id: string): Promise<Price
   const now = new Date();
   const due = await db.transaction(async (tx) => {
     const current = await lockPending(tx, id);
-    if (current.createdBy === context.actor.id) {
-      throw ruleError(
-        BUSINESS_RULES.MAKER_CHECKER,
-        "The person who asked for a price change cannot approve it",
-        { createdBy: current.createdBy },
-      );
-    }
+    await assertNotOwnDocument(tx, context, {
+      makers: [current.createdBy],
+      rule: BUSINESS_RULES.MAKER_CHECKER,
+      message: "The person who asked for a price change cannot approve it",
+      details: { createdBy: current.createdBy },
+      entityType: "price_change",
+      entityId: id,
+      branchId: current.branchId,
+    });
     const effectiveAt = current.effectiveAt.getTime() > now.getTime() ? current.effectiveAt : now;
     await priceChangesRepository.updateChange(tx, id, {
       status: "scheduled",
