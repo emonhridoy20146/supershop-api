@@ -1,7 +1,6 @@
 /** RPT-07: any report as XLSX (every row) or an A4 landscape PDF, from the same response. */
 import {
   formatBDT,
-  formatPercentBp,
   formatQty,
   formatTakaPlain,
   milliQty,
@@ -9,6 +8,7 @@ import {
   type ReportCell,
   type ReportColumnDto,
   type ReportDto,
+  formatSignedPercentBp,
 } from "@supershop/shared";
 import PDFDocument from "pdfkit";
 import { pdfFonts } from "../../lib/pdf";
@@ -28,7 +28,8 @@ function display(cell: ReportCell | undefined, column: ReportColumnDto, plain: b
     case "qty":
       return formatQty(milliQty(cell));
     case "percent_bp":
-      return formatPercentBp(cell);
+      // A margin or a variance can be negative ("-4.5").
+      return formatSignedPercentBp(cell);
     default:
       return String(cell);
   }

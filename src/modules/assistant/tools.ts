@@ -30,6 +30,7 @@ import {
   type AssistantSourceType,
   type AssistantTool,
   type ReportColumnKind,
+  formatSignedPercentBp,
 } from "@supershop/shared";
 import { z } from "zod";
 import { db } from "../../db/client";
@@ -150,8 +151,7 @@ function formatCell(kind: ReportColumnKind, value: number | null): string | null
   if (kind === "money") return formatBDT(paisa(value));
   if (kind === "qty") return formatQty(milliQty(value));
   if (kind === "percent_bp") {
-    const sign = value < 0 ? "-" : "";
-    return `${sign}${formatPercentBp(Math.abs(value))}%`;
+    return `${formatSignedPercentBp(value)}%`;
   }
   return String(value);
 }
