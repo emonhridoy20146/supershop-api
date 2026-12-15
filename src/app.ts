@@ -318,6 +318,7 @@ import { creditMandatesRouter, publicAutoDebitRouter } from "./modules/credit/ma
 import { rolesRouter } from "./modules/users/roles.routes";
 import { usersRouter } from "./modules/users/users.routes";
 import { whatsappInboxRouter } from "./modules/whatsapp-inbox/whatsapp-inbox.routes";
+import { handheldRouter } from "./modules/handheld/handheld.routes";
 
 export interface AppOptions {
   /** Mounts extra routers before the 404 handler. Tests only. */
@@ -489,6 +490,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/api/v1/quality-checks", qualityChecksRouter);
   app.use("/api/v1/replenishments", replenishmentsRouter);
   app.use("/api/v1/pick-lists", pickListsRouter);
+  app.use("/api/v1/handheld", handheldRouter);
   app.use("/api/v1/vehicles", vehiclesRouter);
   app.use("/api/v1/shipments", shipmentsRouter);
   app.use("/api/v1/count-plans", countPlansRouter);
