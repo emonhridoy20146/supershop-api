@@ -326,7 +326,7 @@ describe("supplier EDI (SRM-12, D-213)", () => {
       (
         await request(app)
           .get("/api/v1/edi-partner/outbox")
-          .set(bearer(`${key.slice(0, -1)}x`))
+          .set(bearer(`${key.slice(0, -1)}${key.endsWith("x") ? "y" : "x"}`))
       ).status,
     ).toBe(401);
     expect((await request(app).get("/api/v1/edi-partner/outbox")).status).toBe(401);
