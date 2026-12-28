@@ -99,6 +99,7 @@ import { repacksRouter } from "./modules/inventory/repacks.routes";
 import { stockCountsRouter } from "./modules/inventory/stock-counts.routes";
 import { transfersRouter } from "./modules/inventory/transfers.routes";
 import { healthRouter } from "./modules/health/health.routes";
+import { landing } from "./modules/health/landing";
 import { dataExportsRouter, systemRouter } from "./modules/system/system.routes";
 import { exportsRouter, importsRouter } from "./modules/imports/imports.routes";
 import { branchesRouter } from "./modules/org/branches.routes";
@@ -368,6 +369,8 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(originCheck(env.CORS_ORIGINS));
 
   // Module routers are mounted here, one line per module. See docs/02-architecture.md §4.
+  // D-279: the API's own address shows a small "API is running" page; only "/" exactly.
+  app.get("/", landing);
   app.use("/api/v1/health", healthRouter);
   app.use("/metrics", metricsRouter(options.metricsToken ?? env.METRICS_TOKEN));
   app.use("/api/v1/auth", authRouter);
